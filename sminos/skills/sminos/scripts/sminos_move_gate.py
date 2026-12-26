@@ -95,11 +95,11 @@ def compose(session, op, plan, here):
         # One that an earlier move left running on this very machine is followed itself, not by way of its stand-in on the other.
         stood = c.get("stands_for") or {}
         home = stood.get("machine") == target and not undone
-        at_hand, on = undone or home, target if home else source
+        at_hand, on = undone or home, stood.get("machine") or source
         x = stood if home else c
-        commands.append({"task": c["task"], "loop": loop, "description": name if at_hand else "%s (runs on %s)" % (name, source),
+        commands.append({"task": c["task"], "loop": loop, "description": name if at_hand else "%s (runs on %s)" % (name, on),
                          "run": run(c["task"])})
-        orders[c["task"]] = {"kind": "command", "task": c["task"], "machine": on, "reach": None if at_hand else plan.get("reach"),
+        orders[c["task"]] = {"kind": "command", "task": c["task"], "machine": on if home else source, "end": None if home else stood.get("end"), "reach": None if at_hand else plan.get("reach"),
                              "output": x["output"], "copy": None if at_hand else c["output"] or None, "pid": x["pid"], "start": x["start"],
                              "description": c["description"], "command": c["command"],
                              "changed": None if at_hand else (plan.get("changed") or {}).get(c["task"])}

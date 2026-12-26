@@ -171,6 +171,9 @@ describe('coming to rest', () => {
     const result = (text: string) => h.raise('session.append', { door: 'tool-result', message: { type: 'user', content: [{ type: 'tool_result', content: [{ type: 'text', text }] }] }, uuid: 'r', origin: { kind: 'engine' } }, () => ({ uuid: 'r' }))
     await result(`agents: ${A} running`)
     expect(await owed()).toBe(1)
+    await result('  all is done')
+    await result(`all is done\nbut not the rest\nagentId: ${A}`)
+    expect(await owed()).toBe(1)
     await result(`all is done\nand so on\nagentId: ${A}`)
     expect(await owed()).toBe(0)
   })
@@ -186,6 +189,9 @@ describe('coming to rest', () => {
     await h.op('move-rest', { ...REST, limitMs: 0 })
     expect(((await h.op('move-state')).result?.caught as { text: string }[]).map((c) => c.text)).toEqual(['two'])
     expect(h.files.get(`${HOME}/moves/${OP}/rest/caught.json`)).not.toContain('one')
+    await h.op('move-release')
+    await h.pass(40_000, 1_000)
+    expect(h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)).toEqual(['one', 'two', 'two'])
   })
 
   test('where no process can be started to wait on, the hold is let go rather than outlasted', async () => {

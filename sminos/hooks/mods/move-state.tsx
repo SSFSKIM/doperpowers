@@ -84,6 +84,8 @@ export type MoveState = {
   noticed: Set<string>
   /** What was caught in a hold that was let go, and is not given yet. */
   due: Caught[]
+  /** The giving of those, over once it settles. */
+  giving?: Promise<void>
 }
 
 const fresh = (): MoveState => ({ loops: new Map(), noticed: new Set(), due: [] })

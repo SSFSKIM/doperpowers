@@ -1,7 +1,7 @@
 import type { AgentInfo, EngineInterface } from 'claude-code'
 
 import { MAIN, caughtFile, given, homeOf, loopOf, moving, wakeAll, wakeLoop, writeList } from './move-state'
-import type { Caught, Loop, MoveCall, Owed, Rest } from './move-state'
+import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state'
 
 /**
  * A session brought to rest for its move, with nothing cut in the middle (the session-move spec, D3).
@@ -124,7 +124,9 @@ export function letGo($: EngineInterface) {
   wakeAll()
   if (rest !== undefined && rest.caught.length > 0) {
     moving.due.push(...rest.caught)
-    void giveDue($, rest.op).catch(() => undefined)
+    // One giver at a time: one that waits to try again may outlast the next hold.
+    const mine = moving
+    mine.giving = (mine.giving ?? Promise.resolve()).then(() => giveDue($, mine, rest.op)).catch(() => undefined)
   }
 }
 
@@ -136,8 +138,7 @@ export async function fileCaught($: EngineInterface, rest: Rest) {
 }
 
 /** One after the other. The file that holds them goes once all are taken in; a hold begun meanwhile takes over those that are not. */
-async function giveDue($: EngineInterface, op: string) {
-  const mine = moving
+async function giveDue($: EngineInterface, mine: MoveState, op: string) {
   const isStill = () => moving === mine && mine.rest === undefined
   while (isStill() && mine.due.length > 0) {
     const c = mine.due[0] as Caught
@@ -202,11 +203,13 @@ function standsIn(row: string, words: string, isCut: boolean): number {
   return n
 }
 
-/** A report known by what carries it (a hand-back's sender, a notification's task) or by its own first line: an id alone stands in any list of agents. */
+/** A report shorter than this says little by itself: its agent's id must stand beside it. */
+const SHORT = 80
+
+/** A report known by what carries it (a hand-back's sender, a notification's task), or by the whole of its text: an id alone stands in any list of agents. */
 function showsReport(row: string, o: Owed): number {
-  const first = o.text.split('\n').find((line) => line.trim() !== '')?.trim().slice(0, 200)
   const carried = row.split(`from="${o.mark}"`).length + row.split(`<task-id>${o.mark}</task-id>`).length - 2
-  return carried > 0 ? carried : Number(first !== undefined && row.includes(first))
+  return carried > 0 ? carried : Number((o.text.length >= SHORT || row.includes(o.mark)) && standsIn(row, o.text, false) > 0)
 }
 
 /**

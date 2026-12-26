@@ -426,7 +426,8 @@ def _work(session, transcript, loops, agents):
 
 
 def _stand_ins(session):
-    """{the engine's id: (loop, order)} of what an earlier move of the session started for its loops here (sminos_move_gate)."""
+    """{the engine's id: (loop, order)} of what an earlier move of the session started for its loops here (sminos_move_gate); the order's
+    `end` is where its stand-in leaves how the command ended."""
     folder, out = os.path.join(S.root(), "gate", session), {}
     try:
         made = S.json_at(os.path.join(folder, "revival.json")).get("commands") or {}
@@ -435,7 +436,8 @@ def _stand_ins(session):
     for task, c in made.items():
         with contextlib.suppress(OSError, ValueError, AttributeError):
             if c.get("id"):
-                out[c["id"]] = (c.get("loop") or MAIN, S.json_at(os.path.join(folder, "commands", task + ".json")))
+                out[c["id"]] = (c.get("loop") or MAIN, {**S.json_at(os.path.join(folder, "commands", task + ".json")),
+                                                        "end": os.path.join(folder, "ends", task + ".json")})
     return out
 
 
