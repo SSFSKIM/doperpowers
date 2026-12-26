@@ -210,7 +210,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
 - `awake`: two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
-- `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room.
+- `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room. `now.load_cores` (optional) is what work outside the
+  pool would use if it could, in processors, and may exceed the machine's.
 
 A repository's `devenv/pool.toml` (optional): `wrap` (a command prefix the shell line runs under), `prepare` (a command run in a workspace before the
 job when one of `prepare_on`'s files changed), `outputs` (kept from every job). The job's environment has `DEVCLOUD_JOB`,
