@@ -150,7 +150,12 @@ The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address
 generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine not `out` has sent a
 full report that states the new generation (a machine that is `out` with a grant open counts too, until it is declared lost). The new generation is higher
 than any the lost record can have given: the larger of the stored one plus one and the clock in microseconds, and job ids go on from a range of its own. An attempt a report names that the record doesn't have is entered from its grant, job and key included: a grant's submission keeps
-what was submitted beside what was filled in (`asked`).
+what was submitted beside what was filled in (`asked`). Grants are signed with a secret of the record, so a runner cannot bring in a
+job of its own. If a job of the same key was submitted meanwhile, the imported one stays and the newer id answers for it.
+
+A backup is this file alone, small enough to be copied every minute. After a restore a waiting job whose source state is not in the
+repositories ends as `lost`, saying that it has to be submitted again; the log of an ended attempt that the coordinator lacks is
+asked for again by leaving that attempt out of `acked`.
 
 ## Planning
 
