@@ -1,0 +1,917 @@
+#!/usr/bin/env python3
+"""sminos_move_worker — the process that carries a move at one end (D1 to D3
+and D9 of docs/doperpowers/specs/2026-12-26-session-move-design.md).
+
+One runs a side and move at a time, under the journal's lock, and it is always
+started by that machine's `sminos daemon run` (`duty`): the first start, a
+start after a crash and one that was put off are the same path. It reaches
+what the parts of the move do through one adapter (sminos_move_parts), so this
+file holds the order of the steps and nothing of how they are done.
+
+**The source** (`Source`). A worker that meets a journal nobody began goes
+forward to the commit; one that meets a journal somebody began and did not
+decide undoes it; one that meets a decision carries it to its end. Whatever
+goes wrong before the commit is a decision to undo, with the sentence the
+person is told. The commit is one write, and right before it, inside it, two
+things hold: B's proof is younger than `proof_age`, and nobody called the move
+off.
+
+- `finish` and `undo` are lists of steps. Each can be repeated, also where it
+  ran in part or, on the way back, never; one that succeeded is noted
+  (`did`), one that failed is tried again at a growing pace, and after
+  `worker_life` the worker leaves the rest to a later one.
+- A move is `undone` once the session runs here again and the asker was told,
+  whether or not B has heard: a B that never hears `committed` never opens.
+- A move is `done` once the session is open at B and the asker was told. What
+  the hub says of it can come later and stays owed.
+- The way back from `stopping` looks for the process first: alive, it is
+  thawed and let go, and must then still be there; gone, the session is
+  started again, gated, as at B.
+
+**The lease.** The session's hold is renewed by a thread (`Lease`). It is lost
+when a renewal began later than the hold's life after the last one, by either
+clock (a sleeping machine stops one of them), and a lost lease undoes: the
+loops may have gone on. The stop itself compares the last rows once more
+(rest.stop), so a worker paused between the two cannot stop a session at work.
+
+**The destination** (`Destination`) reads what is there and does the next
+thing: placed and started once A's `place` lies there, proven and `ready`,
+opened on A's `committed`, taken back on its `undone`. A failure is written
+for A to read, and A decides. Without a word for `ready_wait` it stops the
+process. Where nothing is left to do but wait, no worker stays: one comes
+now and then to ask A, over the way back or in its own copy of the log, and
+at once when a word lies there. When the word comes after that, the
+session is started and proven again before it opens. After `committed` nothing
+is undone here: a start that fails is tried until it works.
+
+**Bringing a session up** (`bring_up`), at B and at A after an undone move,
+has one order: main's transcript as it was at the stop, the agents' files
+aged so that the engine starts none by itself, the gate's plan written, the
+engine started with the session's id and no other option, and the gate's own
+word that it holds; anything else is stopped again.
+
+Times are in TIMES, in seconds; `SMINOS_MOVE_TIMES` (JSON) replaces some
+(tests).
+"""
+import contextlib
+import fcntl
+import importlib.util
+import json
+import os
+import shlex
+import sys
+import threading
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import sminos_move_journal as J  # noqa: E402
+import sminos_move_link as L  # noqa: E402
+from sminos_move_journal import Refused  # noqa: E402
+
+TIMES = {
+    "poll": 1.0,             # between looks at a session coming to rest, at B's answer, at B for a word
+    "renew": 5.0,            # the lease renewed
+    "ttl": 30.0,             # and what it is good for
+    "pass_s": 20.0,          # a copy pass shorter than this was the last one ahead
+    "quiet_s": 60.0,         # a call older than this is a long one
+    "patience": 300.0,       # how long a moment without one is waited for
+    "rest_grace": 120.0,     # past the limit on a running call, what coming to rest may still take
+    "settle": 3.0,           # a thawed process that is still there after this stays
+    "offer_wait": 1800.0,    # B's time to place, start and prove
+    "link_wait": 180.0,      # how long the link may be gone while B is asked
+    "proof_age": 30.0,       # the oldest proof a commit rests on
+    "proof_every": 5.0,      # B's proof looked at again while it waits
+    "start_wait": 180.0,     # from the engine's start to the gate's word
+    "ready_wait": 600.0,     # B gated without a word
+    "ask": 60.0,             # then A is asked, at a pace that doubles up to `ask_max`
+    "ask_max": 3600.0,
+    "revive_wait": 600.0,    # the agents going on
+    "live_wait": 60.0,       # one look of A's at B becoming live
+    "again": 2.0,            # a failed step tried again, doubling up to `again_max`
+    "again_max": 60.0,
+    "worker_life": 900.0,    # a worker's time with steps that fail, before it leaves them to a later one
+    "later": 300.0,          # when that one comes
+    "hub_wait": 3600.0,      # the hub's silence worth a word
+    "far": 120.0,            # one far verb
+    "keep": 7 * 86400.0,     # an undone move's journal; and a move at B that was never offered to be proven
+    "give_up": 14 * 86400.0,  # what is still owed to a machine that never came back
+}
+TIMES.update(json.loads(os.environ.get("SMINOS_MOVE_TIMES") or "{}"))
+PASS_BYTES = 64 << 20
+PASSES = 6
+STUCK_AT = 5                 # the failed rounds of a way back after which its asker is told
+LOCK_FD = 3                  # the journal's lock as `duty` hands it over
+OPTIONS = ("model", "effort", "permission_mode")
+
+# ------------------------------------------------------------ the parts
+
+SOURCE_CALLS = (
+    "check.again", "link.open", "cargo.copy", "home.hold", "rest.hold", "rest.state", "engine.process",
+    "engine.launch", "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send",
+    "link.place", "link.committed", "home.transfer", "home.transferred", "rest.thaw", "rest.release", "home.release",
+    "cargo.unfence", "home.retake", "tell", "link.undone")
+BRING_UP_CALLS = ("engine.keep", "engine.fresh", "gate.write", "gate.age", "engine.start", "gate.open")
+DESTINATION_CALLS = ("cargo.place", "home.install", "engine.options", "cargo.verify", "home.arrived", "engine.end",
+                     "gate.clear", "home.uninstall", "cargo.take_back")
+J.declare(*("a.call.%s" % c for c in SOURCE_CALLS + BRING_UP_CALLS),
+          *("b.call.%s" % c for c in DESTINATION_CALLS + BRING_UP_CALLS))
+J.declare_writes(J.SOURCE, "opening", "did-back", "did-opened", "did-tell", "did-peer", "did-word", "did-transfer",
+                 "did-live", "did-hub", "park")
+J.declare_writes(J.DESTINATION, "did-placed", "did-opened", "did-revived", "parked", "failure", "park")
+
+
+def load_parts():
+    """The adapter: sminos_move_parts, or the module `SMINOS_MOVE_PARTS` names (tests)."""
+    where = os.environ.get("SMINOS_MOVE_PARTS")
+    if not where:
+        import sminos_move_parts
+        return sminos_move_parts
+    spec = importlib.util.spec_from_file_location("move_parts_stand_in", where)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def words_of(e):
+    """An exception as the person reads it: a refusal's own sentence, else what broke."""
+    text = " ".join(str(e).split())
+    if isinstance(e, (Refused, L.NoRoute, L.NoFar, L.Broken)) or type(e).__name__ == "Refused":
+        return text
+    return "%s: %s" % (type(e).__name__, text) if text else type(e).__name__
+
+
+class Lease(threading.Thread):
+    def __init__(self, renew):
+        super().__init__(name="lease", daemon=True)
+        self.renew, self.over = renew, threading.Event()
+        self.last = self._now()   # when the last renewal that worked was begun
+        self.lost = ""
+
+    @staticmethod
+    def _now():
+        return time.time(), time.monotonic()
+
+    def _late(self):
+        return any(n - was > TIMES["ttl"] for n, was in zip(self._now(), self.last))
+
+    def run(self):
+        while not self.over.wait(TIMES["renew"]):
+            if self._late():
+                self.lost = self.lost or "the hold on the session was not renewed in time"
+                return
+            began = self._now()
+            try:
+                self.renew()
+            except (Exception, SystemExit) as e:  # noqa: BLE001 — tried again until its life is over
+                self.why = words_of(e)
+                continue
+            if not self._late():
+                self.last = began
+
+    def end(self):
+        """No renewal after this: one in flight would hold again what is about to be let go."""
+        self.over.set()
+        if self.is_alive():
+            self.join(TIMES["ttl"])
+
+    def check(self):
+        if self._late():
+            self.lost = self.lost or "the hold on the session was not renewed in time"
+        if self.lost:
+            raise Refused(self.lost + (" (%s)" % self.why if getattr(self, "why", "") else ""))
+
+
+# ------------------------------------------------------------ what both ends do
+
+
+class Worker:
+    why = "no reason known"   # the last step's that failed
+
+    def __init__(self, journal, parts=None):
+        self.j, self.P = journal, parts or load_parts()
+
+    rec = property(lambda self: self.j.rec)
+    op = property(lambda self: self.j.op)
+    s = property(lambda self: self.j.rec["session"])
+
+    def call(self, name, *a, **k):
+        """A part's function by its name, a fault point behind it."""
+        part, _, fn = name.partition(".")
+        got = getattr(getattr(self.P, part), fn)(*a, **k) if fn else getattr(self.P, part)(*a, **k)
+        J.fault("%s.call.%s" % (self.j.tag, name))
+        return got
+
+    def steps(self, steps, life=None):
+        """Run the steps not done yet, in order, until each is; one whose function gives False, or fails, is tried
+        again. Whether all are; when not, the journal is parked for a later worker."""
+        began, pause = time.monotonic(), TIMES["again"]
+        rounds = 0
+        while True:
+            left = 0
+            for name, fn, settles, needed in steps:
+                if name in self.rec["did"]:
+                    continue
+                try:
+                    ok = fn()
+                except (Exception, SystemExit) as e:  # noqa: BLE001 — each step's failure is its own
+                    self.j.reload()
+                    self.why = words_of(e)
+                    self.j.problem("%s: %s" % (name, self.why))
+                    traceback.print_exc()
+                    ok = False
+                if ok is False:
+                    left += 1
+                    if needed:
+                        break
+                else:
+                    self.j.did(name, settles)
+            if not left:
+                return True
+            rounds += 1
+            self.failing(rounds)
+            if time.monotonic() - began > (TIMES["worker_life"] if life is None else life):
+                since = time.time() - max(self.rec["at"].values())
+                self.j.park(max(TIMES["later"], min(TIMES["ask_max"], since / 4)))
+                return False
+            time.sleep(pause)
+            pause = min(pause * 2, TIMES["again_max"])
+
+    def failing(self, rounds):
+        pass
+
+    def bring_up(self, plan, launch):
+        """The session up here and gated, and the gate's word for it. One an earlier worker of this move brought up
+        is taken as it is."""
+        s, op = self.s, self.op
+        if self.P.engine.running(s):
+            proof = self.P.gate.proof(s, op) or {}
+            if proof.get("holds") or proof.get("open"):
+                return proof
+            self.P.engine.end(s)
+        self.call("engine.keep", s, op)
+        self.call("engine.fresh", s, op)
+        self.call("gate.write", s, op, plan)
+        self.call("gate.age", s)
+        got = self.call("engine.start", s, launch.get("cwd") or "", launch.get("settings") or "")
+        if got.get("session") != s:
+            raise Refused("the engine started another session (%s) in place of this one"
+                          % str(got.get("session") or got.get("short") or "?")[:8])
+        until = time.monotonic() + TIMES["start_wait"]
+        while True:
+            proof = self.P.gate.proof(s, op) or {}
+            if proof.get("holds"):
+                return proof
+            if time.monotonic() > until or not self.P.engine.running(s):
+                self.P.engine.end(s)
+                raise Refused(proof.get("why") or "the session came up and was not held back until the move is decided")
+            time.sleep(min(TIMES["poll"], 0.5))
+
+    def revive(self):
+        """Wait for the agents to go on; what became of them."""
+        until = time.monotonic() + TIMES["revive_wait"]
+        while True:
+            got = self.P.gate.revival(self.s, self.op) or {}
+            if got.get("done") or time.monotonic() > until:
+                return got
+            time.sleep(TIMES["poll"])
+
+
+# ------------------------------------------------------------ A
+
+
+class Source(Worker):
+    wake = lease = None
+
+    def run(self):
+        j = self.j
+        if j.final:
+            return self.settle()
+        if j.rec["undo"]:
+            return self.undo()
+        if j.state == "committed":
+            return self.finish()
+        if j.rec["begun"]:
+            j.undo("the process that carried the move ended while the session was %s" % DOING[j.state], "recovery")
+            return self.undo()
+        j.begin()
+        try:
+            self.forward()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — whatever it was, the disk says whether it was in time
+            traceback.print_exc()
+            if self.lease is not None:
+                self.lease.end()
+            j.reload()
+            if j.state != "committed":
+                j.undo(words_of(e), "cancel" if isinstance(e, Cancelled) else "failure")
+                return self.undo()
+        return self.finish()
+
+    # -------------------------------------------- the way there
+
+    @property
+    def link(self):
+        link = L.Link(self.rec["peer"]["ssh"])
+        link.machine = self.rec["peer"]["machine"]
+        return link
+
+    def far(self, verb, obj=None, timeout=None, tries=3):
+        return self.link.call(verb, {"op": self.op, **(obj or {})}, timeout or TIMES["far"], tries)
+
+    def cancelled(self):
+        if J.word(self.op, "cancel") is not None:
+            raise Cancelled("it was called off")
+
+    def again(self):
+        refusals = self.call("check.again", self.s, self.op, self.link, self.P)
+        if refusals:
+            raise Refused(" ".join(str(r.get("text") if isinstance(r, dict) else r) for r in refusals))
+
+    def forward(self):
+        j, s, op = self.j, self.s, self.op
+        self.cancelled()
+        self.again()
+        j.save("opening", owed={**j.rec["owed"], "peer": True})
+        self.far("open", {"v": J.MOVE_V, "session": s, "thread": j.rec["thread"], "alias": j.rec["alias"],
+                          "project": j.rec["project"], "peer": {**j.rec["self"], "ssh": j.rec["peer"].get("back") or ""}})
+        J.fault("a.call.link.open")
+        j.to("copying")
+        self.ahead()
+        j.to("resting")
+        self.rest()
+        self.again()
+        self.cancelled()
+        process = self.call("engine.process", s)
+        launch = self.call("engine.launch", s)
+        self.wake = self.call("engine.hold_wake", j.rec["thread"])
+        seal = self.at_rest()
+        self.lease.check()
+        j.to("stopping", process=process, launch=launch, seal=seal)
+        self.lease.check()
+        report = self.call("rest.stop", s, op, process, seal)
+        self.lease.end()
+        j.to("stopped", stop=report)
+        moved = self.call("cargo.fence", s, op)
+        if self.P.engine.running(s):
+            raise Refused("something started the session again while it was being moved")
+        self.call("home.export", s, op, transcripts=moved)
+        self.call("cargo.final", s, op, self.link)
+        self.link.send(op, "home", J.files(op, "home"))
+        J.fault("a.call.link.send")
+        j.to("offered")
+        self.far("place", {"plan": self.plan(), "launch": launch, "options": options_of(seal)})
+        J.fault("a.call.link.place")
+        self.proof = self.await_proof()
+        j.to("committed", check=self.fresh, proof=self.proof["proof"],
+             owed={**j.rec["owed"], "peer": True, "asker": True, "hub": True})
+
+    def ahead(self):
+        """The copy made while the session works: passes until one was short, then a moment with no long call."""
+        def one():
+            self.cancelled()
+            got = self.call("cargo.copy", self.s, self.op, self.link) or {}
+            return got.get("seconds") or 0, got.get("bytes") or 0
+        for _ in range(PASSES):
+            seconds, sent = one()
+            if seconds < TIMES["pass_s"] or sent < PASS_BYTES:
+                break
+        until, last = time.monotonic() + TIMES["patience"], time.monotonic()
+        while time.monotonic() < until:
+            calls = (self.P.rest.facts(self.s) or {}).get("calls") or []
+            if not any((c.get("seconds") or 0) > TIMES["quiet_s"] for c in calls):
+                break
+            self.cancelled()
+            time.sleep(TIMES["poll"])
+        if time.monotonic() - last > TIMES["quiet_s"]:
+            one()
+
+    def rest(self):
+        j, s, op, limit = self.j, self.s, self.op, self.rec["limit"]
+        self.call("home.hold", s, op, to={"machine": j.rec["peer"]["machine"], "ref": j.rec["peer"]["ref"]})
+        lease = Lease(lambda: self.P.rest.hold(s, op, limit, TIMES["ttl"]))
+        self.call("rest.hold", s, op, limit, TIMES["ttl"])
+        self.lease = lease
+        lease.start()
+        until = time.time() + limit + TIMES["rest_grace"]
+        while True:
+            self.cancelled()
+            got = self.at_rest(wait=True)
+            if got:
+                break
+            if time.time() > until:
+                raise Refused("the session did not come to rest in %d minutes" % ((limit + TIMES["rest_grace"]) // 60))
+            time.sleep(TIMES["poll"])
+        standing = got.get("commands") or [c for lo in got.get("loops") or () for c in lo.get("commands") or ()]
+        if standing and not j.rec["peer"].get("back"):
+            raise Refused("%d background command%s would go on running here, and %s cannot reach this machine by ssh to "
+                          "follow %s" % (len(standing), "" if len(standing) == 1 else "s", j.rec["peer"]["machine"],
+                                         "it" if len(standing) == 1 else "them"))
+        J.fault("a.call.rest.state")
+
+    def at_rest(self, wait=False):
+        self.lease.check()
+        got = self.P.rest.state(self.s, self.op) or {}
+        if got.get("cannot"):
+            raise Refused(got["cannot"])
+        if not got.get("at_rest"):
+            if wait:
+                return None
+            raise Refused("the session went on again before it could be stopped")
+        return got
+
+    def plan(self, undone=""):
+        """What the gate reads before the session can do anything (gate.write): every loop as it stood at rest, what
+        became of its commands, and the facts of the notice."""
+        rec = self.rec
+        return {"loops": rec["seal"].get("loops") or [], "stop": rec.get("stop") or {},
+                "facts": {"from": rec["self"]["machine"], "to": rec["peer"]["machine"],
+                          "at": rec["at"].get("resting"), "ssh": rec["peer"].get("back") or "", "undone": undone,
+                          "differs": rec.get("differs") or []}}
+
+    def await_proof(self):
+        """B's word that the session is up there and held, and that it is the one that stopped here."""
+        began = heard = time.monotonic()
+        while True:
+            self.cancelled()
+            asked = time.time(), time.monotonic()
+            try:
+                got = self.far("status", timeout=min(TIMES["far"], TIMES["link_wait"]), tries=1)
+                heard = time.monotonic()
+            except L.NoRoute as e:
+                if time.monotonic() - heard > TIMES["link_wait"]:
+                    raise Refused("%s was lost before it had the session: %s" % (self.rec["peer"]["machine"], e))
+                time.sleep(TIMES["poll"])
+                continue
+            if got.get("failure"):
+                raise Refused("%s could not bring it up: %s" % (self.rec["peer"]["machine"], got["failure"]))
+            if got.get("state") not in ("receiving", "ready"):
+                raise Refused("%s gave the move up (%s)" % (self.rec["peer"]["machine"], got.get("state")))
+            proof = got.get("proof")
+            if got["state"] == "ready" and proof and not got.get("parked") and got["age"] < TIMES["proof_age"] / 2:
+                wrong = self.judge(proof)
+                if wrong:
+                    raise Refused("what came up on %s is not the session as it stopped here: %s"
+                                  % (self.rec["peer"]["machine"], wrong))
+                return {"proof": proof, "seen": asked, "age": got["age"]}
+            if time.monotonic() - began > TIMES["offer_wait"]:
+                raise Refused("%s did not bring it up in %d minutes"
+                              % (self.rec["peer"]["machine"], TIMES["offer_wait"] // 60))
+            time.sleep(TIMES["poll"])
+
+    def judge(self, proof):
+        """What is wrong with B's proof, against what A stopped at; "" when nothing is."""
+        seal = self.rec["seal"]
+        if proof.get("session") != self.s:
+            return "another session"
+        if not proof.get("holds"):
+            return "it is not held back"
+        if proof.get("last") != seal.get("last"):
+            return "its conversation ends elsewhere"
+        for k, want in options_of(seal).items():
+            if (proof.get("options") or {}).get(k) != want:
+                return "%s is %s there and was %s here" % (k.replace("_", " "), (proof.get("options") or {}).get(k), want)
+        return "" if (proof.get("cargo") or {}).get("equal") else \
+            "its files differ: %s" % ", ".join((proof.get("cargo") or {}).get("differs") or ["not compared"])
+
+    def fresh(self):
+        self.cancelled()
+        wall, mono = self.proof["seen"]
+        if self.proof["age"] + max(time.time() - wall, time.monotonic() - mono) > TIMES["proof_age"]:
+            raise Refused("%s's word that it holds the session had grown old" % self.rec["peer"]["machine"])
+
+    # -------------------------------------------- after the commit
+
+    def finish(self):
+        """B is the home: tell it, tell the hub, wait for the session to be open there, tell the asker."""
+        all_done = self.steps([("transfer", self.transfer, (), False),
+                               ("word", self.word, ("peer",), True),
+                               ("live", self.live, (), True),
+                               ("tell", self.tell_done, ("asker",), True)])
+        if all_done:
+            self.let_wake_go()
+            self.j.to("done")
+            self.settle()
+
+    def transfer(self):
+        self.call("home.transfer", self.s, self.op)
+
+    def word(self):
+        self.far("committed", tries=1)
+        J.fault("a.call.link.committed")
+
+    def live(self):
+        until = time.monotonic() + TIMES["live_wait"]
+        while time.monotonic() < until:
+            got = self.far("status", tries=1)
+            if got.get("state") == "live":
+                self.j.rec["revival"] = got.get("revival") or {}
+                return True
+            time.sleep(TIMES["poll"])
+        raise Refused((got.get("problems") or ["%s is still bringing it up" % self.rec["peer"]["machine"]])[-1])
+
+    def tell_done(self):
+        rec = self.rec
+        missing = [str(a.get("name") or a.get("id")) for a in (rec.get("revival") or {}).get("agents") or ()
+                   if a.get("state") == "missing"]
+        text = "%s goes on on %s." % (rec["alias"], rec["peer"]["machine"])
+        if missing:
+            text += " Not every agent of it went on: %s." % ", ".join(missing)
+        return self.told("done" if not missing else "attention", text)
+
+    def told(self, kind, text):
+        """The asker told; a telling nobody can take is given up after a day, on the record."""
+        if self.call("tell", self.rec, kind, text) is False:
+            if time.time() - max(self.rec["at"].values()) < 86400:
+                return False
+            self.j.problem("the asker could not be told: %s" % text)
+        return True
+
+    def settle(self):
+        """What a move whose state is final still owes: B's hearing of an undone one, the hub's word on one done."""
+        owed = self.rec["owed"]
+        if owed.get("peer"):
+            self.steps([("peer", self.peer, ("peer",), True)], TIMES["again_max"])
+        elif owed.get("hub"):
+            self.steps([("hub", self.hub, ("hub",), True)], TIMES["again_max"])
+
+    def peer(self):
+        try:
+            self.far("undone", tries=1)
+            J.fault("a.call.link.undone")
+        except L.NoRoute:
+            if time.time() - self.rec["at"]["undone"] > TIMES["give_up"]:
+                return True
+            raise
+
+    def hub(self):
+        got = self.call("home.transferred", self.s, self.op) or {}
+        state, since = got.get("state"), time.time() - self.rec["at"]["committed"]
+        if state == "taken":
+            return True
+        late = state == "refused" or since > TIMES["hub_wait"]
+        if late and not self.rec.get("told_hub"):
+            text = "%s works on %s, but other machines still show it here: the hub %s." % (
+                self.rec["alias"], self.rec["peer"]["machine"],
+                "refused the change (%s)" % got.get("why") if state == "refused" else "has not answered for %s" % (
+                    "an hour" if since < 7200 else "%d hours" % (since // 3600)))
+            if self.told("attention", text) is not False:
+                self.j.rec["told_hub"] = True
+        if state == "refused":
+            self.far("let-up")
+            self.P.home.transfer(self.s, self.op)
+        return False
+
+    # -------------------------------------------- the way back
+
+    def undo(self):
+        if self.steps([("back", self.back, (), True), ("tell", self.tell_undone, ("asker",), True)]):
+            self.let_wake_go()
+            self.j.to("undone")
+            self.settle()
+
+    def failing(self, rounds):
+        """The person hears of it once when the session has been down for STUCK_AT rounds."""
+        rec, done = self.rec, self.rec["did"]
+        if rounds != STUCK_AT or rec.get("told_stuck") or self.j.final or "back" in done or "live" in done:
+            return
+        there, why = rec["peer"]["machine"], self.why
+        text = "Moving %s to %s was given up (%s), and it could not be started here again yet: %s." % (
+            rec["alias"], there, rec["undo"]["why"].rstrip("."), why.rstrip(".")) if rec["undo"] else \
+            "%s has moved to %s and does not work there yet: %s." % (rec["alias"], there, why.rstrip("."))
+        if self.told("stuck", text + " This is tried until it works."):
+            rec["told_stuck"] = True
+
+    def back(self):
+        """The session at work here again, however far the move had come."""
+        at, s, op = self.rec["at"], self.s, self.op
+        if "stopping" in at and ("stopped" in at or not self.still_here()):
+            self.start_again()
+        elif "resting" in at and "stopping" not in at and self.P.engine.running(s):
+            self.call("rest.release", s, op)
+        if "resting" in at:
+            self.call("home.release", s, op)
+
+    def still_here(self):
+        """Whether the process the stop was meant for goes on: thawed and let go, and there still a moment later (a
+        stop that had already reached the engine takes it then)."""
+        process = self.rec["process"]
+        if not self.P.engine.alive(process):
+            return False
+        try:
+            self.call("rest.thaw", process)
+            self.call("rest.release", self.s, self.op)
+        except Refused:
+            if self.P.engine.alive(process):
+                raise
+            return False
+        time.sleep(TIMES["settle"])
+        return self.P.engine.alive(process)
+
+    def start_again(self):
+        s, op, j = self.s, self.op, self.j
+        if self.wake is None:
+            self.wake = self.call("engine.hold_wake", j.rec["thread"])
+        self.call("cargo.unfence", s, op)
+        self.call("home.retake", s, op)
+        if "opened" not in j.rec["did"]:
+            self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"])
+        self.call("gate.open", s, op)
+        j.did("opened")
+        revival = self.revive()
+        missing = [a for a in revival.get("agents") or () if a.get("state") == "missing"]
+        if missing:
+            j.problem("agents that did not go on: %s" % ", ".join(str(a.get("name") or a.get("id")) for a in missing))
+
+    def tell_undone(self):
+        rec = self.rec
+        text = "%s was not moved to %s: %s. %s" % (
+            rec["alias"], rec["peer"]["machine"], rec["undo"]["why"].rstrip("."),
+            "It goes on here." if "resting" in rec["at"] else "Nothing was changed.")
+        return self.told("undone", text)
+
+    def let_wake_go(self):
+        if self.wake is not None:
+            with contextlib.suppress(Exception):
+                self.wake.release()
+            self.wake = None
+
+
+class Cancelled(Refused):
+    """Called off by the person."""
+
+
+# What a move's state is called where a sentence needs it.
+DOING = {"checking": "being checked", "copying": "being copied", "resting": "coming to rest", "stopping": "being stopped",
+         "stopped": "stopped", "offered": "being started at the other machine"}
+
+
+def options_of(seal):
+    return {k: v for k, v in (seal.get("options") or {}).items() if k in OPTIONS and v}
+
+
+# ------------------------------------------------------------ B
+
+
+class Destination(Worker):
+    def run(self):
+        while not self.j.final:
+            word = J.decision(self.op)
+            if word:
+                self.j.hear(word)
+                return self.open() if word == "committed" else self.drop()
+            if self.rec.get("failure") or self.rec.get("parked") or J.word(self.op, "place") is None:
+                if not self.ask():
+                    return self.leave()
+            elif self.j.state == "receiving":
+                self.receive()
+            else:
+                self.guard()
+
+    def place(self):
+        return J.word(self.op, "place")
+
+    def receive(self):
+        """What came put in place, the session started and proven: `ready`, or a failure for A to read."""
+        with self.failure():
+            place = self.place()
+            if "placed" not in self.rec["did"]:
+                self.call("cargo.place", self.op)
+                self.call("home.install", self.s, self.op)
+                self.call("engine.options", self.s, place["options"])
+                self.j.did("placed")
+            cargo = self.call("cargo.verify", self.op)
+            self.prove(self.bring_up(place["plan"], place["launch"]), cargo)
+            self.j.to("ready")
+
+    def guard(self):
+        """Gated and proven: the proof kept young until A decides, or READY_WAIT is over and the process is ended."""
+        with self.failure():
+            until = time.time() + TIMES["ready_wait"] - (time.time() - self.rec["at"]["ready"])
+            due = 0.0
+            while time.time() < until:
+                if time.monotonic() >= due:
+                    self.prove(self.bring_up(self.place()["plan"], self.place()["launch"]))
+                    due = time.monotonic() + TIMES["proof_every"]
+                time.sleep(min(TIMES["poll"], 0.25))
+                if J.decision(self.op):
+                    return
+            self.call("engine.end", self.s)
+            self.j.save("parked", parked=True)
+
+    @contextlib.contextmanager
+    def failure(self):
+        """What fails before the decision is written for A, which undoes on it; the process does not stay."""
+        try:
+            yield
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            traceback.print_exc()
+            self.j.reload()
+            with contextlib.suppress(Exception):
+                self.P.engine.end(self.s)
+            self.j.save("failure", failure=words_of(e))
+
+    def prove(self, proof, cargo=None):
+        """The proof as the far verb `status` reads it."""
+        p = J.files(self.op, "proof.json")
+        cargo = cargo or (J.get(p) or {}).get("cargo")
+        J.put(p, {**proof, "cargo": cargo, "at": time.time()}, durable=False)
+
+    def ask(self):
+        """A's decision fetched: over the way back, else from this machine's own copy of the project's log."""
+        rec, got = self.rec, ""
+        if rec["peer"].get("ssh"):
+            try:
+                got = L.Link(rec["peer"]["ssh"]).call("ask", {"op": self.op}, 60, 1).get("decision") or ""
+            except (L.NoRoute, L.NoFar, L.Broken, Refused) as e:
+                self.j.problem("asking %s: %s" % (rec["peer"]["machine"], words_of(e)))
+        if got not in J.DECIDED and self.j.state == "ready" and (self.P.home.moved_seen(self.s, self.op) or {}).get("seen"):
+            got = "committed"
+        if got not in J.DECIDED and self.j.state == "receiving" and time.time() - rec["created"] > TIMES["keep"]:
+            got = "undone"   # A commits on nothing but a proof, and none was given
+        if got in J.DECIDED:
+            J.say_word(self.op, got, {"by": "asked"})
+            return True
+        return False
+
+    def leave(self):
+        """No word yet: a later worker asks again, or one starts as soon as a word lies here."""
+        asked = min(TIMES["ask_max"], 2 * (self.rec.get("asked") or TIMES["ask"] / 2))
+        self.j.rec["asked"] = asked
+        self.j.park(asked)
+
+    def open(self):
+        """The commit was heard: from here on this is the session's home, and nothing is taken back."""
+        if self.steps([("opened", self.let_open, (), True), ("revived", self.revived, (), True)]):
+            self.j.to("live")
+
+    def let_open(self):
+        place = self.place()
+        proof = self.bring_up(place["plan"], place["launch"])
+        if proof.get("session") != self.s:
+            raise Refused("another session came up")
+        self.call("home.arrived", self.s, self.op, mail=False)
+        self.call("gate.open", self.s, self.op)
+
+    def revived(self):
+        """The tree first, then the mail (D9)."""
+        self.j.rec["revival"] = self.revive()
+        self.call("home.arrived", self.s, self.op)
+
+    def drop(self):
+        """A undid the move: nothing of it stays here."""
+        self.j.undo("A undid the move", "source")
+        until = time.monotonic() + TIMES["worker_life"]
+        pause = TIMES["again"]
+        while True:
+            try:
+                self.call("engine.end", self.s)
+                self.call("gate.clear", self.s, self.op)
+                self.call("home.uninstall", self.s, self.op)
+                self.call("cargo.take_back", self.op)
+                break
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                traceback.print_exc()
+                self.j.reload()
+                self.j.problem("taking it back: %s" % words_of(e))
+                if time.monotonic() > until:
+                    return self.j.park(TIMES["later"])
+                time.sleep(pause)
+                pause = min(pause * 2, TIMES["again_max"])
+        self.j.to("dropped")
+
+
+# ------------------------------------------------------------ the process and who starts it
+
+
+def run(op, fd=None):
+    """Carry the move as far as it goes now; False where another worker has it."""
+    journal = J.Journal.take(op, fd)
+    if journal is None:
+        return False
+    try:
+        (Source if journal.side == J.SOURCE else Destination)(journal).run()
+    finally:
+        journal.close()
+    return True
+
+
+def handed(op):
+    """The lock `duty` handed over, or None."""
+    try:
+        have, want = os.fstat(LOCK_FD), os.stat(J.path(op, "lock"))
+        if (have.st_dev, have.st_ino) == (want.st_dev, want.st_ino):
+            fd = fcntl.fcntl(LOCK_FD, fcntl.F_DUPFD_CLOEXEC, 10)   # no child of the worker keeps the move locked
+            os.close(LOCK_FD)
+            return fd
+    except OSError:
+        pass
+    return None
+
+
+def start(op, fd):
+    """A worker of its own, which outlives this process, with the lock `fd` in its hands."""
+    argv = [sys.executable, os.path.realpath(__file__), op]
+    src = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 10)
+    log = os.open(J.files(op, "worker.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+    log10 = fcntl.fcntl(log, fcntl.F_DUPFD_CLOEXEC, 10)
+    os.close(log)
+    try:
+        return os.posix_spawn(argv[0], argv, dict(os.environ), setsid=True, file_actions=[
+            (os.POSIX_SPAWN_DUP2, src, LOCK_FD), (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+            (os.POSIX_SPAWN_DUP2, log10, 1), (os.POSIX_SPAWN_DUP2, log10, 2)])
+    finally:
+        os.close(src)
+        os.close(log10)
+
+
+def duty(say=None):
+    """`daemon run`'s look at the moves: each that has something to do now and no worker gets one. The pids started."""
+    started = []
+    now = time.time()
+    for rec in J.records():
+        op = rec["op"]
+        if not J.due(rec, now):
+            if rec["state"] in J.UNDONE.values() and not J.owes(rec) and now - max(rec["at"].values()) > TIMES["keep"]:
+                fd = J.lock(op)
+                if fd is not None:
+                    J.forget(op)
+                    os.close(fd)
+            continue
+        fd = J.lock(op)
+        if fd is None:
+            continue
+        try:
+            fresh = J.read(op)
+            if fresh is not None and J.due(fresh, now):
+                started.append(start(op, fd))
+        except (OSError, Refused) as e:
+            if say:
+                say("move %s: no worker could be started: %s" % (op, e))
+        finally:
+            os.close(fd)
+    strays(say)
+    return started
+
+
+def strays(say=None):
+    """What sminos still holds back for a move that is no more (`moved/<session>.json`, sminos_marker) let go."""
+    d = os.path.join(J.home(), "moved")
+    try:
+        names = [n for n in os.listdir(d) if n.endswith(".json")]
+    except OSError:
+        return
+    for name in names:
+        try:
+            mark = J.get(os.path.join(d, name)) or {}
+            state, op = mark.get("state"), str(mark.get("op") or "")
+            if state not in ("moving", "gated") or not J.OP_RE.fullmatch(op):
+                continue
+            rec = J.read(op)
+            if rec is not None and rec["state"] not in J.UNDONE.values():
+                continue
+            here = rec["side"] == J.SOURCE if rec is not None else state == "moving"
+            home = load_parts().home
+            (home.release if here else home.uninstall)(name[:-5], op)
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — looked at again at the next pass
+            if say:
+                say("move: what is held back for %s could not be let go: %s" % (name[:8], words_of(e)))
+
+
+FAR = """#!/bin/sh
+# The way in for a session's move from another machine (sminos_move_link); written by `sminos daemon run`.
+%sexec %s %s "$@"
+"""
+
+
+def write_far():
+    """`$SMINOS_HOME/moves/far`: this process's interpreter, PATH and home for a shell opened by ssh."""
+    keep = {"SMINOS_HOME": J.home(), "PATH": os.environ.get("PATH") or os.defpath}
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        keep["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
+    text = FAR % ("".join("%s=%s\nexport %s\n" % (k, shlex.quote(v), k) for k, v in keep.items()),
+                  shlex.quote(sys.executable),
+                  shlex.quote(os.path.join(os.path.dirname(os.path.realpath(__file__)), "sminos_move_far.py")))
+    p = os.path.join(J.folder(), "far")
+    with contextlib.suppress(OSError):
+        with open(p, encoding="utf-8") as f:
+            if f.read() == text and os.access(p, os.X_OK):
+                return p
+    os.makedirs(J.folder(), mode=0o700, exist_ok=True)
+    tmp = p + ".tmp-%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o700)
+    os.replace(tmp, p)
+    return p
+
+
+def main(argv):
+    op = argv[0] if argv else ""
+    if not J.OP_RE.fullmatch(op):
+        sys.exit("usage: sminos_move_worker.py <op>")
+    print("%s pid %d: move %s" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), os.getpid(), op), flush=True)
+    run(op, handed(op))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
