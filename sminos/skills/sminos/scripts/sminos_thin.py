@@ -55,10 +55,22 @@ WORK = "bridge-work"      # a bridge child's (sminos_bridge.work_done): never a 
 # updates, for days, and every other verb of it takes today's path meanwhile. `registry` reads one JSON object and
 # prints text for a model, which no mod parses. Raise a verb's number with any change to what it takes (a key or a value
 # added, or read otherwise): a caller of another number, either way, takes today's path. One that names none is of 1.
-ANY_VERSION = {WORK: 1, "registry": 1}
+# `say` is served so in one shape alone, MessageAgent's (any_version): `--to` with `--json`, whose arguments and report
+# cmd_say_to's docstring states as a contract. Any other say, `who` and `list` stay the caller's own code's.
+ANY_VERSION = {WORK: 1, "registry": 1, "say": 1}
 EXIT_UNKNOWN = 4          # sminos.EXIT_UNKNOWN
 LINE_MAX = 1 << 16       # an answer longer than this is no answer
 FORWARDED = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
+
+
+def any_version(argv):
+    """The number of the form in which `argv` is served whatever version asks, or None: only the caller's own code
+    runs it."""
+    if argv[0] == "say":
+        head = argv[:argv.index("--")] if "--" in argv else argv
+        if "--json" not in head or "--to" not in head:
+            return None
+    return ANY_VERSION.get(argv[0])
 
 
 def home(env):
@@ -166,8 +178,8 @@ def _accepted(argv, passed):
                "scripts": os.path.dirname(os.path.realpath(__file__)), "executable": sys.executable,
                "argv0": sys.argv[0] if sys.argv else "", "stdio": _stdio()}
         req["fds"] = list(passed)
-        if argv[0] in ANY_VERSION:
-            req["form"] = ANY_VERSION[argv[0]]
+        if any_version(argv) is not None:
+            req["form"] = any_version(argv)
         data = (json.dumps(req, separators=(",", ":"), ensure_ascii=False, default=str) + "\n").encode(
             "utf-8", "surrogateescape")
         sent = s.sendmsg([data], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", passed.values()))])

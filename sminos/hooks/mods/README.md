@@ -1210,6 +1210,14 @@ goes through `run.tsx`'s `runCli`, which starts one again in the session's
 root when the session's directory is gone; the bridge's child, a process kept
 for the session, is started as before.
 
+A send to @ addresses answers within the time the call has: `runMessageAgent`
+gives `sminos say --to --json` the moment to answer by (`SMINOS_SAY_BY`, 100 s
+on), and the CLI then says of each address what was recorded (`daemon run`
+goes on with its delivery) and what was not, which never will be and is to be
+sent again (`sminos.py`'s `SayBound`). The 120 s limit on the process is for
+one that could not say even that: then the outcome is uncertain. Known limit:
+a broadcast has no such answer.
+
 A message to a subagent the session left behind when it was moved to the
 background (`/bg`, ←) is sent twice at most: the engine answers the first with
 `No transcript found for agent ID`, `sminos left-behind link <id>` links the

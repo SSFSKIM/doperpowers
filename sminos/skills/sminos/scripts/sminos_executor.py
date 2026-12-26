@@ -19,9 +19,9 @@ from a client, so no client can hold it up. It exits when `daemon run` goes
   and every `PYTHON*` that shapes an interpreter equal; the caller's
   scripts the same code as these (a digest of their `*.py`, kept by their
   stat keys in daemon/executor-digests.json), but for what has a form of its
-  own, the same at both (thin.ANY_VERSION: a bridge child's work,
-  sminos_bridge.work_done, and `registry -`), since a session keeps its
-  version across the daemon's updates; its directory one this process can
+  own, the same at both (thin.any_version: a bridge child's work,
+  sminos_bridge.work_done, `registry -` and MessageAgent's `say --to
+  --json`), since a session keeps its version across the daemon's updates; its directory one this process can
   enter;
 - then `ready`, and nothing is done without the caller's `go`;
 - then the caller's descriptors 0-2 (its streams rebuilt with its
@@ -651,7 +651,7 @@ def refusal(req, home, peer_uid, peer_pid, scripts_ok):
     for key in SAME_PYTHON:
         if env.get(key) != os.environ.get(key):
             return "%s differs from the executor's" % key
-    if not scripts_ok and req.get("form", 1) != thin.ANY_VERSION.get(argv[0]):
+    if not scripts_ok and req.get("form", 1) != thin.any_version(argv):
         return "the caller's scripts are not the executor's code"
     return ""
 
@@ -690,7 +690,19 @@ def _child(sminos, conn, home, own, layer):
     threading.Thread(target=_watch, args=(conn, os.getpid()), name="caller", daemon=True).start()
     _context(sminos, req, fds, ppid_)
     layer.enter()
+    answering = threading.Lock()
+
+    def leave(code):
+        """The call's exit code answered once, by whichever thread ends it: `_run`'s, or a say's whose time is up."""
+        answering.acquire()   # never released: the process ends with it
+        try:
+            _send(conn, {"t": "exit", "code": code})
+        except OSError:
+            pass
+        os._exit(0)
+    sminos.LEAVE[:] = [leave]
     code = _run(sminos, req["argv"])
+    answering.acquire()
     try:
         _send(conn, {"t": "exit", "code": code})
     except OSError:
@@ -774,7 +786,7 @@ def _context(sminos, req, fds, peer_pid):
         os.getppid = lambda: ppid   # the client's own word, of its own parent: nothing served reads it today
     here = os.path.dirname(os.path.realpath(sminos.__file__))
     # What is served whatever version asks is this copy's work, so its paths stay this copy's.
-    _SCRIPTS[:] = [here if req["argv"][0] in thin.ANY_VERSION else os.path.realpath(req["scripts"])]
+    _SCRIPTS[:] = [here if thin.any_version(req["argv"]) is not None else os.path.realpath(req["scripts"])]
     _reroot(here, _SCRIPTS[0])
     sminos.forget_caches()
     sminos.SERVED[:] = [Served(os.path.abspath(sminos.root()))]

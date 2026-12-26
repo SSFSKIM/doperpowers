@@ -149,11 +149,11 @@ Schema (`inputSchema`, 4 optional fields):
   - `"channels"`: declared channels with leads and rosters.
   - `"subagents"`: caller's own subagents.
   - `"self"`: caller's own identity, `@address`, project, machine, active channels, and commit attribution line.
-  - `"@<tag>"` (single string, e.g. `"@alice"`, `"@project/alias"`, `"@channel/alias"`, `"@short"`): inspects that thread (`who` status/summary/reachability) and, if it runs on this machine, appends its subagents below it. A subagent's own address (`"@<log>/<uuid>.<agentId>"`, as its row prints it) inspects its thread and lists that subagent alone, whatever its state.
+  - `"@<tag>"` (single string, e.g. `"@alice"`, `"@project/alias"`, `"@channel/alias"`, `"@short"`): inspects that thread (`who` status/summary/reachability) and, if it runs on this machine, appends its subagents below it. A subagent's own address (`"@<log>/<uuid>.<agentId>"`, as its row prints it) inspects its thread and lists that subagent alone, whatever its state. With `filter`, the thread's subagents it matches. A tag that reaches no thread and names a channel or a project (`"@<channel>"`, as ListEnv prints one) is that one's listing.
   - `"<project-or-channel>"` (string or array): resolves each name/id against projects and declared channels via shared `resolve_scope_names()` (refuses ambiguous project/channel names with `EXIT_UNKNOWN` and refuses mixing projects with channels in one array with `EXIT_USAGE`).
 - `host`: `string | string[]` — filter to machine(s): `"local"` (`--here`, exact local machine) or machine name/prefix(es).
 - `include`: `'stopped' | 'all'` — `"stopped"` adds wakeable stopped threads (`--stopped`); `"all"` includes retired/ended threads, retired channels, or all finished subagents (`--all`).
-- `filter`: `string` — whitespace-separated case-insensitive keyword filter over alias, short id, repo, branch, and work.
+- `filter`: `string` — whitespace-separated case-insensitive keyword filter over alias, short id, repo, branch, and work: the rows holding every word, else, said so, those holding any (a model names several threads in one filter).
 - *(Collapsed from earlier 13-field draft on human review: folded `view`, `org`, `projects`, `channels`, `who`, and `subagents_of` into `scope`; folded `here` into `host: "local"`; replaced `states` + `all` with `include`; simplified `words` to `filter`; dropped `done`, `depth`, `view: "threads"`, and git commit/PR provenance, which remain on `sminos list` / `sminos who <commit|PR>` in CLI.)*
 
 Formatting contract:

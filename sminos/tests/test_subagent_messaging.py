@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
@@ -376,6 +377,44 @@ class SubagentMessagingTests(unittest.TestCase):
         self.assertIn("not known", out)
         # Main inbox STILL has only the first message — no double delivery!
         self.assertEqual(len(ib_alice.frames), 1)
+
+    def test_a_send_out_of_time_mid_delivery_says_what_is_recorded_and_what_never_will_be(self):
+        """SayBound: the first subagent's bridge holds its answer past the time a send has. That message is recorded
+        and said so; the second, not come to, is said to need sending again, and is never recorded."""
+        s_alice = "11111111-1111-4111-8111-111111111114"
+        s_bob = "22222222-2222-4222-8222-222222222225"
+        self.add_live_session(self.proj, s_alice, "alice")
+        self.add_live_session(self.proj, s_bob, "bob")
+        handed, gone = os.path.join(self.repo, "handed"), threading.Event()
+
+        def slow(_req):
+            open(handed, "w").close()
+            gone.wait(30)
+            return 200, {"ok": True, "result": {"sent": True}}
+        self.add_bridge(s_alice, slow)
+        # The process's own bound, brought forward once the bridge holds the message: no clock to race.
+        code = ("import os, sys, threading, time; sys.path.insert(0, sys.argv[1]); import sminos\n"
+                "def hurry():\n"
+                "    while not os.path.exists(sys.argv[2]): time.sleep(0.05)\n"
+                "    sminos.SAY_TO['bound'].by = 0\n"
+                "threading.Thread(target=hurry, daemon=True).start()\n"
+                "a = sminos.build_parser().parse_args(sys.argv[3:]); a.fn(a)\n")
+        try:
+            r = subprocess.run([sys.executable, "-B", "-c", code, SCRIPTS, handed, "say", "--json", "--require-session",
+                                "--to", f"@{self.proj.id}/{s_alice}.a_one", "--to", f"@{self.proj.id}/{s_alice}.a_two",
+                                "hello"], cwd=self.repo, capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, CLAUDE_CODE_SESSION_ID=s_bob, SMINOS_SAY_BY=str(time.time() + 600)))
+        finally:
+            gone.set()
+        self.assertEqual(r.returncode, sminos.EXIT_PARTIAL, (r.stdout, r.stderr))
+        report = json.loads(r.stdout)
+        one, two = report["recipients"]
+        self.assertEqual((report["nothing_sent"], len(report["recorded"])), (False, 1))
+        self.assertEqual((one["failed"], two["failed"], two["status"]), (False, True, None), report)
+        self.assertIn("recorded, and its delivery goes on", one["status"])
+        self.assertIn("send it again", two["reason"])
+        sminos.forget_caches()
+        self.assertEqual([e["to"][0]["agent"] for e in sminos.log_read(self.proj) if e["kind"] == "say"], ["a_one"])
 
     def test_crash_after_pre_handoff_fence_recovers_as_uncertain_without_resending(self):
         s_alice = "11111111-1111-4111-8111-111111111113"

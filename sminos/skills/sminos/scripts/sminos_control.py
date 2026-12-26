@@ -375,7 +375,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None, car
                              str(origin or "") if event is not None else "", from_agent)
 
 
-AGENT_WAIT_MS = COMMAND_WAIT_MS
+AGENT_WAIT_MS = 30000   # an engine on a loaded machine often takes the message later than COMMAND_WAIT_MS
 AGENT_REFUSED = ("refused", "bad-request", B.LANE_B, B.LAUNCH)
 
 

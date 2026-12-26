@@ -743,6 +743,18 @@ describe('MessageAgent', () => {
   })
 })
 
+describe('a send has a moment to answer by', () => {
+  test('sminos is given it before the limit on its process, and its own answer is what the call says', async () => {
+    const report = { recipients: [{ to: '@a', status: null, failed: true, reason: 'nothing was recorded for it: send it again' }], recorded: [], copies: [], notes: [], nothing_sent: true }
+    const { $, runs } = mockEngine({ proc: [{ exitCode: 4, stdout: JSON.stringify(report) }] })
+    const before = Date.now() / 1000
+    const res = await runMessageAgent($, { to: '@a', message: 'x' })
+    const left = Number(runs[0]!.env?.SMINOS_SAY_BY) - before
+    expect(left > 90 && left < 115).toBe(true)
+    expect((res as { deny: string }).deny).toContain('send it again')
+  })
+})
+
 describe('a recipient list or address in the wrong spelling', () => {
   const report = (tos: string[]) =>
     JSON.stringify({ recipients: tos.map((to) => ({ to, alias: to.slice(1), status: 'sent', failed: false })), recorded: [], copies: [], notes: [], nothing_sent: false }) + '\n'
