@@ -6740,8 +6740,12 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
             busy.add(sid)   # nothing of it is this pass's: its move's (sminos_home)
             if sid in joined:
                 home_module().went_on(project, sid, joined[sid])
-        elif sid in joined and sid in local and sid not in busy:
-            out += home_module().rejoin(project, sid, joined[sid])
+        elif sid in joined and sid not in busy:
+            if latest[sid] == "joined" and (said := home_module().older_end(project, sid, joined[sid])):
+                out += said
+                busy.add(sid)   # the next pass sees it ended
+            elif sid in local:
+                out += home_module().rejoin(project, sid, joined[sid])
     out += older_writes(project, human, effect, joined, busy)
     out += older_hand_offs(project, human, effect, joined, busy)
     # The sessions of this machine's live human-opened records, not ended: when no process holds one, it is a
@@ -9520,7 +9524,8 @@ def _delivery_choice(project, member, o, log, locks):
         locks.enter_context(flocked(project_path(project, "delivered", reader_key(key) + ".lock")))
         if o is None:
             record = delivered_load_strict(project, session)
-            got = log.owed(session, record) if log is not None else None
+            got = log.owed(session, record) if log is not None and not home_module().caught_lately(
+                project, session) else None   # the log it was moved with may have been completed after `log` was drawn
             chosen = _owed(got if got is not None else log_read(project), session, record)
         else:
             got = _channel_choice(o)
@@ -9646,6 +9651,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     if gate is not None:
         result["gated"] = []
     with contextlib.ExitStack() as locks:
+        late = home_module().behind(project, session)   # before the log is read that is chosen from
         try:
             picked = _delivery_choice(project, member, o, log, locks)
         except (PositionsUnread, DeliveryUnreadable) as err:
@@ -9655,7 +9661,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
         if picked is None:
             return result
         record, chosen = picked
-        if marker_module().held(session) or home_module().behind(project, session):
+        if marker_module().held(session) or late:
             # Its move (D6): nothing settled, marked or handed over, an event for the live alone included, by this
             # call or on what an earlier one noted: the comparison the move makes with its transcripts decides.
             firsts = {}
@@ -10439,9 +10445,10 @@ def _verdict_choice(project, member, event, owing, log, locks):
     """A word applies only to the writer's first owed event, unchanged,
     on the same locked selection as an ordinary delivery. With them, whether
     nothing after it is one a wake is made for (holder_push's `last`)."""
-    got = _delivery_choice(project, member, owing, log, locks)
     whom = owing.session if owing else member.session
-    if got is None or moving_to(whom) or marker_module().held(whom) or home_module().behind(project, whom):
+    late = home_module().behind(project, whom)   # before the log is read that is chosen from
+    got = _delivery_choice(project, member, owing, log, locks)
+    if got is None or moving_to(whom) or marker_module().held(whom) or late:
         return None
     record, chosen = got
     e = next((e for e in chosen if e["writer"] == event["writer"]), None)
@@ -10715,7 +10722,10 @@ def reply_end(r):
     move = marker_module().moving(session)
     if move:   # it waits for the move's end (sminos_marker), or is passed on to the machine it went to
         there = home_module().left_for(session)
-        return "" if there is None or there["project"] == r["project"] else "ended"
+        if there is None:
+            return ""
+        project = known_project(r["project"]) if there["project"] == r["project"] else None
+        return "" if project is not None and home_module().member_there(project, session) else "ended"
     if moving_to(session):
         return "ended"   # the press proof binds this session alone, not its successor (H6 G7)
     try:
@@ -14470,6 +14480,14 @@ def _position_load(project, session, path=None):
     return None
 
 
+def position_furthest(session):
+    """The furthest export position the session holds in any project here, or None."""
+    key = reader_key(session) + ".json"
+    return max((pos for p in known_projects()
+                if (pos := _position_load(p, session, os.path.join(p.home, "cursors", "export", key))) is not None),
+               key=lambda pos: pos["offset"], default=None)
+
+
 def position_carry(project, session):
     """A session that joins the project — a move, a `join`, a return to a
     project it was in before — exports from where its exports stopped,
@@ -14481,12 +14499,7 @@ def position_carry(project, session):
     before the move that no export took yet goes to the project it is in
     now, not nowhere. (Other projects' positions are read in place, never
     through project_path, which would register their homes.)"""
-    key = reader_key(session) + ".json"
-    best = None
-    for p in known_projects():
-        pos = _position_load(p, session, os.path.join(p.home, "cursors", "export", key))
-        if pos is not None and (best is None or pos["offset"] > best["offset"]):
-            best = pos
+    best = position_furthest(session)
     if best is None:
         return
     with flocked(project_path(project, "cursors", "export", reader_key(session) + ".lock")):
@@ -22105,6 +22118,7 @@ class SendDelivery:
         except LockBusy:
             self.lock.close()
             raise
+        late = home_module().behind(project, session)   # before the log is read that is chosen from
         self.events = log_read(project)
         try:
             record = delivered_load_strict(project, session)
@@ -22117,7 +22131,7 @@ class SendDelivery:
         if moving_to(session) or fork_pending(record, session) or any(isinstance(e, CarriedEvent) for e in self.queue):
             self.held = "its delivery follows the conversation into the background job"
             return
-        if marker_module().held(session) or home_module().behind(project, session):
+        if marker_module().held(session) or late:
             self.held = "its session is being moved to another machine, and the daemon delivers it there"
             return
         # A send shares deliver_next's lock. Honor its writer's handoff

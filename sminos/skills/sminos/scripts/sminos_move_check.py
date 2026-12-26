@@ -1365,18 +1365,29 @@ def cargo_of(plan):
 def again(session, op, link, parts):
     """What must be true once more at the cut, as refusals alone: the
     session's owners, access, lane and openness (home.check), and that the other
-    machine still takes it, in the mode it is in now, and has room for what is still written."""
+    machine still takes it, by the facts as they are now (home.check_there) and in
+    the mode it is in now, and has room for what is still written."""
     looks = Looks(AGAIN_S)
     f = Findings()
     rec = sminos.sibling_module("sminos_move_journal").read(op) or {}
     to = (rec.get("peer") or {}).get("machine") or link.host
     looks.start("home", lambda: part_of(parts, "home", "check")(session, to, op))
+
+    def home_there():
+        facts = looks.value("home").get("facts")
+        got = link.call("facts", {"only": [], "takes": facts}, looks.left()) if facts else {"takes": {}}
+        if not isinstance(got.get("takes"), dict):
+            raise RuntimeError((got.get("unread") or {}).get("takes") or "no answer")
+        return got["takes"]
+    looks.start("home_there", home_there)
     looks.start("there", lambda: link.call("facts", {"only": ["policy", "disk", "daemon"]}, looks.left()))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
     got = looks.settle()
     for name, state in got.items():
         if name == "rest":
             continue   # for the mode alone, which the other machine judges itself before it starts anything (may_run)
+        if name == "home_there" and got["home"][0] != "ok":
+            continue   # it rests on that one, which is said
         if state[0] == "missing":
             f.refuse("part", "This sminos cannot move sessions yet: %s." % state[1])
         elif state[0] != "ok":
@@ -1385,6 +1396,8 @@ def again(session, op, link, parts):
                 ": " + state[1].rstrip(".") if state[0] == "failed" else ""))
     if got["home"][0] == "ok":
         f.fold("home", got["home"][1])
+    if got["home_there"][0] == "ok":
+        f.fold("home_there", got["home_there"][1])
     if got["there"][0] == "ok":
         far = got["there"][1]
         for name, why in (far.get("unread") or {}).items():

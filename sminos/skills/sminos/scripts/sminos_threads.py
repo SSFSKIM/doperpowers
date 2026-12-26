@@ -573,12 +573,13 @@ def _live_threads(fresh=False):
             stats.append(os.stat(d))
         except OSError:
             stats.append(None)
-    key = tuple((x.st_ino, x.st_mtime_ns) if x else None for x in stats)
+    moved = sminos.marker_module().generation()   # a session let in or out by its move (_human_held, sminos.seats)
+    key = (*((x.st_ino, x.st_mtime_ns) if x else None for x in stats), moved)
     if _LIVE_THREADS and _LIVE_THREADS[0] == key:
         return _LIVE_THREADS[1]
     live = _seat_threads() + _human_held()
     human = _HUMAN.get(dirs[0])
-    newest = max((x.st_mtime_ns for x in stats if x), default=0)
+    newest = max([x.st_mtime_ns for x in stats if x] + ([moved[1]] if moved else []), default=0)
     kept = (stats[0] is None or (human is not None and human[0] == key[0])) and before - newest >= RACY_NS
     _LIVE_THREADS[:] = [key, live] if kept else []
     return live
@@ -663,7 +664,8 @@ def _aside_index():
         st = os.stat(d)
     except OSError:
         return {}
-    key = (st.st_ino, st.st_mtime_ns)
+    moved = sminos.marker_module().generation()
+    key = (st.st_ino, st.st_mtime_ns, moved)
     if _ASIDE and _ASIDE[0] == key:
         return _ASIDE[1]
     index = {}
@@ -671,7 +673,7 @@ def _aside_index():
         for x in t["sessions"] + [t["current"]]:
             if x and t["thread"] not in index.setdefault(x, []):
                 index[x].append(t["thread"])
-    _ASIDE[:] = [key, index] if before - st.st_mtime_ns >= RACY_NS else []
+    _ASIDE[:] = [key, index] if before - max(st.st_mtime_ns, moved[1] if moved else 0) >= RACY_NS else []
     return index
 
 
@@ -908,7 +910,8 @@ def _live_index():
         rt = os.stat(sminos.root())
     except OSError:
         rt = None
-    key = tuple((x.st_ino, x.st_mtime_ns) if x else None for x in (st, rt))
+    moved = sminos.marker_module().generation()   # as _live_threads'
+    key = (*((x.st_ino, x.st_mtime_ns) if x else None for x in (st, rt)), moved)
     if _LIVE and _LIVE[1] == key:
         _LIVE[0] = gen
         return _LIVE[2]
@@ -921,7 +924,7 @@ def _live_index():
     index = {}
     for cur, records in by_current.items():
         index[cur] = _live_rule(cur, records) or records[0]
-    newest = max((x.st_mtime_ns for x in (st, rt) if x), default=0)
+    newest = max([x.st_mtime_ns for x in (st, rt) if x] + ([moved[1]] if moved else []), default=0)
     _LIVE[:] = [gen, key, index] if before - newest >= RACY_NS else []
     return index
 

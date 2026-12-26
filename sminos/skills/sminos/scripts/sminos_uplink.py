@@ -163,6 +163,7 @@ SEND_QUEUE_MAX = 16 << 20  # a lane holding more unsent than this: the endpoint 
 UPLOAD_AHEAD = 4 << 20    # an upload pass queues no more while the lane holds this much unsent
 LANE_ENTRY = 256 * 1024    # RL10: the host and words passes queue lane entries of at most this many bytes
 WORDS_WAIT = 10.0         # RL10: how long a `words?` waits for its verdict; past it, a failed attempt (O12 M6)
+HEAR_AGAIN = 0.5          # s until a move heard while its own step was at work is looked at again
 MOVE_ASK = 3.0            # s after a `moved` went up before the hub's `have` is asked for, which says whether it was taken
 WORDS_EVERY = 10.0        # RL10: how often the words pass looks for owed words when nothing asked for one
 REACH_WAIT = 10.0         # RL10: how long a `reach?` waits for its answer; past it, owed still, no attempt (P5 O18)
@@ -966,6 +967,8 @@ class Link:
     its local writes meet; a write that fails is kept and done on a later
     pass (settle_marks), so a disk error never holds the network back.
     `wake` asks the main thread for a react now."""
+
+    hear_again = None   # when (monotonic) hear_moves looks again at one whose own step was at work
 
     def __init__(self, cred, logs, ended=lambda: False, wake=lambda: None, bridges=None, reqs=None, rpcs=None,
                  warmer=None, *, transport, feed, words_index=None, watch=None):
@@ -2509,15 +2512,16 @@ class Link:
 
     def hear_moves(self):
         """The projects whose own events waited for the `moved` of a session that lives here now, and need not since
-        it is in this machine's log (sminos_home.held_from)."""
+        it is in this machine's log (sminos_home.held_from). One whose own step is at work is not waited for: this
+        thread answers what the endpoint asks."""
         home = sminos.home_module()
-        out = set()
+        out, self.hear_again = set(), None
         for sid, m in home.awaiting():
             if m["project"] in self.opened and home.heard(self.logs[m["project"]].project, sid, m["awaits"]):
                 try:
-                    home.moved_seen(sid, m["op"])
-                except home.Refused as e:
-                    log("the move of session %s is heard, and could not be noted yet: %s" % (sid[:8], e))
+                    home.moved_seen(sid, m["op"], wait=0.0)
+                except home.Refused:
+                    self.hear_again = time.monotonic() + HEAR_AGAIN
                     continue
                 out.add(m["project"])
         return out
@@ -3670,7 +3674,7 @@ class Link:
         reqs = self.requests
         cands += [reqs.retry_at[sid] for sid in reqs.followed if sid not in reqs.readers and sid in reqs.retry_at]
         cands += [since + requests.HOLD_MAX for pid, since in reqs.holding.items() if pid in reqs.stale]
-        cands += [due for due, _ in self.move_asks.values()]
+        cands += [due for due, _ in self.move_asks.values()] + ([self.hear_again] if self.hear_again else [])
         due = self.rpcs.next_due()
         if due is not None:
             # The RPCs' own clock (wall time by default): how long until then, on this one.

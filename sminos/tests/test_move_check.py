@@ -502,6 +502,19 @@ class Check(Stands):
         self.assertEqual([r["text"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],
                          ["beta could not say its policy: it does not parse."])
         self.far = {}
+        self.parts.home.check = lambda s, to, op: {"refusals": [], "facts": {"owners": "now", "op": op}}
+        asked = []
+
+        def takes(facts):
+            asked.append(facts)
+            return {"refusals": ["It belongs to other people."]}
+        self.far = {}
+        link = Link(self.answers)
+        real = link.call
+        link.call = lambda verb, body, *a, **kw: {"takes": takes(body["takes"])} if "takes" in body else real(
+            verb, body, *a, **kw)
+        self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, link, self.parts)], ["home_there"])
+        self.assertEqual(asked, [{"owners": "now", "op": "0" * 16}], "the facts of the cut, not the check's")
         self.parts.home.check = lambda s, to, op: time.sleep(9)
         with mock.patch.object(check, "AGAIN_S", 0.5):
             self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)][0], "home")

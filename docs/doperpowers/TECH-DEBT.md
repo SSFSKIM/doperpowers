@@ -1173,3 +1173,7 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — one hop back only: a subagent lost at one move and not brought back before the session moves again is found by neither the second move's notice nor a message, since only the folder of the session moved from is read. Trigger: a session seen moved twice with one still wanted.
 - **T3** — not named, though at work: one silent for over a day in a single call; after a restart, one whose old process wrote an interruption as it ended. A message by id brings each back all the same. Trigger: one seen missing from a notice.
 - **T3** — the original session, opened again after a link was made, resumes its own unfinished subagents by itself, the linked one among them: two processes on one transcript, as with every subagent the engine carries. sminos looks before it links and cannot watch after. Trigger: seen, or the engine fencing it.
+
+## A session moved to another machine (`sminos_home.py`)
+
+- **T3** — a blocking task on the board of the machine it left, done and then reopened, no longer keeps its thread from the three-day rule where it lives: a human's reopen tells nobody, another session's sends a comment, and the notice that said it was done still stands. Left because it would need a state of its own sent from board to board, and the thread is only ended after three idle days, its conversation kept. **Trigger:** seen once.
