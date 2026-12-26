@@ -10,7 +10,8 @@ The order, written by sminos_move_gate.write:
    "description", "changed": [argv] | null}
     `reach`: what runs, on the command's machine, the shell command appended to it (ssh); null: this machine.
     `copy`: where the log is kept here too, the path the agent knows it by. `changed`: prints the files the command's
-    machine has that this one does not, a line each, asked once it ended.
+    machine has that this one does not, a line each, asked once it ended. `end`: what is followed there is a stand-in itself, of a
+    command on a third machine, and leaves in this file, there, how that one ended.
   {"kind": "report", "task", "op", "agent", "description"}
     waits for an agent whose report the engine cannot bring to its parent (hooks/mods/move-gate.tsx, takeReport); nobody waits
     any more once the engine it runs under is gone, or the gate another move's.
@@ -184,6 +185,21 @@ def _above():
     return shell, subprocess.run(["ps", "-o", "ppid=", "-p", str(shell)], capture_output=True, text=True).stdout.strip()
 
 
+def relayed(order, sleep=time.sleep):
+    """How the command ended, as the stand-in on the other machine left it; None where it left nothing."""
+    for pause in (2, 10, 30, 0):
+        try:
+            r = subprocess.run([*(order.get("reach") or ["/bin/sh", "-c"]), "cat " + shlex.quote(order["end"])], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, errors="replace", timeout=60)
+            said = json.loads(r.stdout) if r.returncode == 0 else None
+            if isinstance(said, dict) and said.get("summary"):
+                return said
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        sleep(pause)
+    return None
+
+
 def main(argv):
     path = os.path.abspath(argv[1])
     above, looked = _above(), time.monotonic()
@@ -241,6 +257,13 @@ def main(argv):
                      "result": "It has not been seen to end. To go on following it, run this again in the background:\n%s" % " ".join(shlex.quote(a) for a in [sys.executable, *argv])})
         say(summary + ".")
         return 1
+    if order.get("end"):
+        said = relayed(order) or {
+            "status": "failed", "summary": 'Background command "%s" can no longer be followed: what followed it on %s ended and did not say how' % (name, where),
+            "result": "Whether it still runs, or how it ended, is not known."}
+        _write(end, {**said, "task": order["task"]})
+        print("\n[sminos] %s\n%s" % (said["summary"], said.get("result") or ""), flush=True)
+        return 0
     text = tail.decode(errors="replace").strip()
     result = "\n\n".join(t for t in (("The end of its output:\n%s" % text) if text else "It printed nothing." if order["output"] else "Its output went to a place of its own.", changed(order)) if t)
     _write(end, {"task": order["task"], "status": "completed", "result": result,

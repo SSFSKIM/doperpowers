@@ -96,7 +96,9 @@ class Compose(Home):
                          {"machine": "bee", "reach": None, "output": "/bee/b1.output", "copy": None, "pid": 3, "start": "then"},
                          "back where it runs, it is followed itself")
         self.assertIn("(b1) goes on running on bee", agents["d"]["text"])
-        _, _, orders = self.composed(loops, commands=[{**command, "stands_for": {**stood, "machine": "cee"}}])
+        gate, agents, orders = self.composed(loops, commands=[{**command, "stands_for": {**stood, "machine": "cee", "end": "/e.json"}}])
+        self.assertEqual(orders["b1"]["end"], "/e.json")
+        self.assertIn("runs on cee", gate["commands"][0]["description"])
         self.assertEqual((orders["b1"]["machine"], orders["b1"]["output"], orders["b1"]["pid"]), ("ay", "/ay/tasks/s1.output", 7), "else by way of what follows it there")
 
     def test_a_command_whose_agent_had_finished_is_mains(self):
@@ -328,6 +330,15 @@ class Follow(Home):
         out, _ = self.run_order({**order, "output": "", "copy": None}).communicate(timeout=20)
         self.assertIn("It ended on ay", out)
         self.assertIn("a place of its own", S.json_at(os.path.join(self.gate, "ends", "b1.json"))["result"])
+
+    def test_the_end_of_a_command_on_a_third_machine_is_the_one_told_between(self):
+        open(os.path.join(self.gate, "live"), "w").close()
+        there = os.path.join(self.dir, "there.json")
+        S.write_json(there, {"task": "b1", "status": "failed", "summary": "lost sight of it", "result": "Files on cee"})
+        p, order = self.command("echo the log")
+        p.wait()
+        self.run_order({**order, "end": there}).communicate(timeout=30)
+        self.assertEqual(S.json_at(os.path.join(self.gate, "ends", "b1.json")), {"task": "b1", "status": "failed", "summary": "lost sight of it", "result": "Files on cee"})
 
     REPORT = {"kind": "report", "task": "report-c", "op": "op1", "agent": "c", "description": "C"}
 
