@@ -142,6 +142,11 @@ export { FOLLOW_REASON, PANEL_REASON, SELF_REASON, UNKNOWN_REASON, UNMEASURED_RE
  *   which is no bridge module): a session that left this process for the
  *   background host (← in the terminal), said on the stream with where it
  *   goes on, and each delivery refused with that.
+ * - move.tsx (which takes `$`, with move-state.tsx, move-rest.tsx and
+ *   move-gate.tsx, none of them bridge modules): the session's move to
+ *   another machine. The bridge asks it before each request of any loop, on
+ *   its `turn.step` hook, answers its `move-…` ops with it, and refuses what
+ *   it says is not to be taken in.
  *
  * The desk's ops (spec 2026-10-22-desk-control-surface-design.md): `read`
  * answers from `$` at once (`status`, `catalog`, and bridge-reads.tsx's
