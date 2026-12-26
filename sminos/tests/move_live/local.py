@@ -160,7 +160,7 @@ def start():
         fields = {"identity": {"org": C.ORG, "hub": "http://127.0.0.1:9", "name": me["name"], "former": [],
                                "ref": "ref-%s" % me["name"], "enrolled": "2026-11-05T00:00:00.000Z"},
                   "verdict": "words", "reach_verdict": "deliver", "ask_legacy": False,
-                  "capabilities": ["channels", "reach"], "org": me["org"], **(me.get("endpoint") or {})}
+                  "capabilities": ["channels", "reach", "moved"], "org": me["org"], **(me.get("endpoint") or {})}
         C.spawn(ROOT, "endpoint", [py, "-B", os.path.join(SMINOS, "tests", "endpoint_standin.py"), "serve", EP,
                                    json.dumps(fields)], env)
         if not C.until(lambda: os.path.exists(os.path.join(EP, "ctl.sock")), 60, 0.1):

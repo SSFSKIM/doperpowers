@@ -63,6 +63,8 @@ the judges are content with the first and not with the second, which is how they
 
 - The stand-ins are no hub: they bind no session to a machine and admit everything, so the hub's part of the `moved`
   contract (X1), MAWS's views and the app are not shown here.
+- What a copy that was taken away again had asked a model is gone with its conversation; its commands are still in
+  its machine's `acts/`.
 - One person's machines, one organisation, no guards of other plugins: only sminos is installed.
 - An agent that is written to after its end runs again and reports again, in any session. The writers are therefore
   stopped before the agents' scripts end (`--write-for`).
