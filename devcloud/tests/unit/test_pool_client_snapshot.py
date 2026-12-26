@@ -13,6 +13,7 @@ from unittest import mock
 
 from pool_standin import ClientBase, git
 from pool.client import snapshot
+from pool.client.repository import Repository
 
 
 class SnapshotTest(ClientBase):
@@ -259,7 +260,7 @@ class SnapshotTest(ClientBase):
 
     def test_a_file_of_the_size_that_looks_like_a_submodule_is_none(self):
         (self.work / "blob").write_bytes(b"x" * 0xE000)
-        with mock.patch.object(snapshot.Repository, "git", autospec=True, side_effect=snapshot.Repository.git) as asked:
+        with mock.patch.object(Repository, "git", autospec=True, side_effect=Repository.git) as asked:
             self.submit()
         self.assertIn("ls-files", [call.args[1] for call in asked.call_args_list])
 

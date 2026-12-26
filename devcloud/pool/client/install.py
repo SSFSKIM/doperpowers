@@ -83,8 +83,7 @@ def add(link, args):
         entry["projects"] = projects(args.projects)
     if args.may or not known:
         entry["permissions"] = permissions(args.may or "nothing")
-    if args.owner or not known:
-        entry["owner"] = args.owner or ""
+    entry.update({name: value for name, value in (("owner", args.owner), ("kind", args.kind)) if value})
     say(f"copying the runner to {args.target}")
     there = order(args.target, {"do": "place", "dir": RUNNER_DIR}, package("runner"))
     if there["system"] != "Linux":

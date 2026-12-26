@@ -35,7 +35,7 @@ def held():
 def program(*words):
     done = subprocess.run([sys.executable, "-m", *words], cwd=app, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if done.returncode:
-        end((done.stderr.strip().splitlines() or [f"{words[0]} ended with {done.returncode}"])[-1])
+        end(((done.stderr.strip() or done.stdout.strip()).splitlines() or [f"{words[0]} ended with {done.returncode}"])[-1])
     return done.stdout
 
 

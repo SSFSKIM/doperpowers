@@ -114,7 +114,8 @@ def number(value):
 
 
 def size(count):
-    return f"{count / 1e9:.1f} GB" if count >= 1e9 else f"{count / 1e6:.1f} MB" if count >= 1e6 else f"{count / 1e3:.0f} kB"
+    return f"{count / 1e9:.1f} GB" if count >= 1e9 else f"{count / 1e6:.1f} MB" if count >= 1e6 else \
+        f"{count / 1e3:.0f} kB" if count >= 1000 else f"{count} bytes"
 
 
 def short(text, width):

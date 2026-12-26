@@ -7,28 +7,18 @@ what is changed or untracked is read, and nothing carried over from an earlier r
 has been ignored since. It also means that two runs of one worktree share nothing they could disturb.
 
 Each program started costs up to 0.1 s on a loaded Mac, so there are three one after another (`add`, `write-tree`,
-`pack-objects`) after three at once, and the commit is written here."""
+`pack-objects`) after three at once (repository.py), and the commit is written here."""
 
 import fcntl
 import hashlib
 import os
-import pathlib
 import re
-import secrets
-import shutil
-import subprocess
-import tempfile
 import time
 import zlib
 
-from .common import REFUSED, ClientError, cache, project_of, size
+from .common import REFUSED, ClientError, cache, size
+from .repository import said
 
-# What a git hook or alias puts into the environment to select a repository, and would select it for us too.
-SELECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-           "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
-# A split index would put its other half into the repository, a hook would run at every write of the copy.
-QUIET = ("-c", "core.splitIndex=false", "-c", "index.sparse=false", "-c", "core.hooksPath=/dev/null",
-         "-c", "core.safecrlf=false", "-c", "advice.addEmbeddedRepo=false")
 GITLINK = b"\x00\x00\xe0\x00"       # mode 160000 as an index holds it
 HELD = 24                           # how many commits known to be at the coordinator are remembered
 TREES = 4                           # and of how many of them the trees are compared
@@ -37,65 +27,6 @@ KEEP_OBJECTS = 6700                 # or with this many objects, git's own measu
 ABANDONED_S = 14 * 86400            # another repository's store unused this long goes
 BIG = 20_000_000
 LOOKS = 6                           # at a worktree whose files come and go
-
-
-def _said(stderr):
-    """git's own words, the first line that names a failure."""
-    lines = [line.strip() for line in stderr.decode(errors="replace").splitlines() if line.strip()]
-    named = [line for line in lines if line.startswith(("error:", "fatal:"))]
-    return (named or lines or ["git said nothing"])[0]
-
-
-class Reading:
-    """What is read about the repository, begun when made: three questions to git, at once."""
-
-    def __init__(self, cwd=None):
-        self._asked = [subprocess.Popen(["git", *words], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"})
-                       for words in (["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir",
-                                      "--git-common-dir", "--show-prefix"],
-                                     ["-c", "log.showSignature=false", "log", "-1", "--format=%H%n%T%n%ct", "HEAD"],
-                                     ["config", "--get", "remote.origin.url"])]
-
-    def done(self):
-        (where, where_err), (head, head_err), (url, _) = (asked.communicate() for asked in self._asked)
-        if self._asked[0].returncode:
-            raise ClientError(REFUSED, f"no git worktree here ({_said(where_err)}). A job runs a worktree's files: "
-                                       "change into one first")
-        if self._asked[1].returncode:
-            raise ClientError(REFUSED, f"HEAD can't be read ({_said(head_err)}). Commit something first: a job's source "
-                                       "is a commit on top of HEAD")
-        return Repository(where, head, url)
-
-
-class Repository:
-    def __init__(self, where, head, url):
-        paths = where.decode(errors="surrogateescape").split("\n")
-        self.top, self.git_dir, self.common = paths[:3]
-        self.cwd = paths[3].rstrip("/")
-        self.head, self.tree, self.date = head.decode().split()
-        self.worktree = os.path.basename(self.top)
-        self.project = project_of(url.decode(errors="replace"))     # None where there is no origin
-
-    @classmethod
-    def again(cls, record):
-        """The repository a submission was made in, for a command that takes it up."""
-        repo = cls.__new__(cls)
-        repo.top, repo.git_dir, repo.common = record["top"], record["git_dir"], record["common"]
-        return repo
-
-    def record(self):
-        return {"top": self.top, "git_dir": self.git_dir, "common": self.common}
-
-    def git(self, *args, input=None, stdout=subprocess.PIPE, objects=None, index=None):
-        env = {name: value for name, value in os.environ.items() if name not in SELECTS}
-        env.update(LC_ALL="C", GIT_DIR=self.git_dir, GIT_WORK_TREE=self.top, GIT_NO_REPLACE_OBJECTS="1")
-        if objects:
-            env["GIT_OBJECT_DIRECTORY"] = str(objects)
-        if index:
-            env["GIT_INDEX_FILE"] = str(index)
-        return subprocess.run(["git", *QUIET, *args], cwd=self.top, env=env, stdout=stdout, stderr=subprocess.PIPE,
-                              **({"input": input} if input is not None else {"stdin": subprocess.DEVNULL}))
 
 
 class Store:
@@ -116,7 +47,7 @@ class Store:
         alternates = self.objects / "info/alternates"
         if not alternates.exists():
             alternates.parent.mkdir(parents=True, exist_ok=True)
-            aside = alternates.with_name(f"alternates.{secrets.token_hex(4)}")
+            aside = alternates.with_name(f"alternates.{os.urandom(4).hex()}")
             aside.write_text(os.path.join(self.common, "objects") + "\n")
             os.replace(aside, alternates)
         return self
@@ -138,6 +69,7 @@ class Store:
             return 256 * len(os.listdir(self.objects / "17")) if (self.objects / "17").is_dir() else 0
         if time.time() - (self.objects / "info/alternates").stat().st_mtime < KEEP_S and count() < KEEP_OBJECTS:
             return
+        import shutil
         try:
             fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -159,7 +91,7 @@ class Store:
         path = self.objects / name[:2] / name[2:]
         if not path.exists():
             path.parent.mkdir(exist_ok=True)
-            aside = path.with_name(f"tmp_obj_{secrets.token_hex(6)}")
+            aside = path.with_name(f"tmp_obj_{os.urandom(6).hex()}")
             aside.write_bytes(zlib.compress(whole, 1))
             os.replace(aside, path)
         return name
@@ -176,7 +108,7 @@ class Store:
     def remember(self, url, commits):
         """`commits`, newest first, are what the coordinator at `url` holds."""
         path = self._held_path(url)
-        aside = path.with_name(f"{path.name}.{secrets.token_hex(4)}")
+        aside = path.with_name(f"{path.name}.{os.urandom(4).hex()}")
         aside.write_text("\n".join(list(dict.fromkeys(commits))[:HELD]) + "\n")
         os.replace(aside, path)
 
@@ -191,7 +123,9 @@ class Snapshot:
     def pack(self, held):
         """A file with the pack of everything of the snapshot that `held` commits don't bring, empty when they do or when
         `held` is None, which asks what is held. Those that are not in this clone are left out of `self.known`."""
-        out, self.known = tempfile.TemporaryFile(), held or []
+        path = self.store.path / f"pack.{os.urandom(4).hex()}"
+        out, self.known = open(path, "w+b"), held or []
+        path.unlink()
         if self.commit is None or held is None or self.commit in held:
             return out
         for known in (held, None):
@@ -208,7 +142,7 @@ class Snapshot:
                 self.known = known
                 return out
             out.truncate()
-        raise ClientError(REFUSED, f"the source can't be packed ({_said(done.stderr)}). `git fsck` tells what the "
+        raise ClientError(REFUSED, f"the source can't be packed ({said(done.stderr)}). `git fsck` tells what the "
                                    "repository misses")
 
     def present(self, commits):
@@ -222,7 +156,7 @@ def take(repo, store):
     if os.path.exists(os.path.join(repo.common, "shallow")):
         raise ClientError(REFUSED, "this is a shallow clone, whose commits can't be sent whole. "
                                    "Fetch the rest once with: git fetch --unshallow")
-    index = store.path / f"index.{os.getpid()}.{secrets.token_hex(4)}"
+    index = store.path / f"index.{os.getpid()}.{os.urandom(4).hex()}"
     try:
         _copy_index(os.path.join(repo.git_dir, "index"), index)
         for left in range(LOOKS, 0, -1):
@@ -231,12 +165,12 @@ def take(repo, store):
                 break
             gone = re.search(rb"unable to stat|No such file|does not exist|short read|changed", done.stderr)
             if left == 1 or not gone:   # a file that went away while git looked is one more look's, any other is told
-                raise ClientError(REFUSED, f"git can't take the worktree as it is ({_said(done.stderr)}). Remove or "
+                raise ClientError(REFUSED, f"git can't take the worktree as it is ({said(done.stderr)}). Remove or "
                                            "ignore what it names")
         _refuse_nested(repo, store, index)
         done = repo.git("write-tree", objects=store.objects, index=index)
         if done.returncode:
-            raise ClientError(REFUSED, f"git can't write the worktree as a tree ({_said(done.stderr)}). `git fsck` "
+            raise ClientError(REFUSED, f"git can't write the worktree as a tree ({said(done.stderr)}). `git fsck` "
                                        "tells what the repository misses")
         tree = done.stdout.decode().strip()
     finally:
@@ -253,7 +187,7 @@ def _copy_index(path, copy):
     try:
         with open(path, "rb") as f, open(copy, "wb") as to:
             stat = os.fstat(f.fileno())
-            shutil.copyfileobj(f, to, 1 << 20)
+            to.write(f.read())
     except FileNotFoundError:       # a worktree without one: everything counts as untracked
         copy.unlink(missing_ok=True)
         return

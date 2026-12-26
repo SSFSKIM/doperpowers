@@ -68,7 +68,7 @@ class ShowTest(ClientBase):
         one = self.client("ps", "412")[1]
         for words in ("job 412 runs on blue, for 2m1", "make -j8", "someone/thing work ", "8 cores, 16 GB", "5.2 cores, 9 GB"):
             self.assertIn(words, one)
-        self.assertIn("job 414: exit 1 on green", self.client("ps", "414")[1])
+        self.assertIn("job 414 on green: exit 1", self.client("ps", "414")[1])
         code, out, err = self.client("ps", "--project", "no/body")
         self.assertEqual((code, out), (0, ""))
         self.assertIn("--all", err)

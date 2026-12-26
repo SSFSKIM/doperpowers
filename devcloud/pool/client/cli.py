@@ -55,6 +55,7 @@ def parser():
     p.add_argument("--alone", action="store_true", help="nothing else on its machine, for timings")
     p.add_argument("--risky", action="store_true", help="alone on its GPU: for a program not yet seen to run clean")
     p.add_argument("--on", metavar="MACHINE|KIND")
+    p.add_argument("--os", choices=("linux", "macos"), default="linux")
     p.add_argument("--after", action="append", default=[], metavar="JOB[:PATH]",
                    help="once that job succeeded, with that output of it at the same path")
     p.add_argument("--in", dest="within", type=int, metavar="JOB",
@@ -111,6 +112,7 @@ def parser():
     p.add_argument("--name", required=True)
     p.add_argument("--projects", metavar="OWNER/REPO,…|all", help="whose jobs may go there; needed the first time")
     p.add_argument("--may", metavar="start,stop,delete|nothing")
+    p.add_argument("--kind", metavar="TEXT", help="what `run --on` can call machines like this one")
     p.add_argument("--owner", metavar="TEXT")
     p.add_argument("--renew", action="store_true", help="give it a new token")
     p.add_argument("--wait", type=int, default=60, help="seconds to wait for its first report")

@@ -32,10 +32,10 @@ class RunTest(ClientBase):
         self.assertEqual((code, out), (3, "one\ntwo\n"), err)
         lines = err.splitlines()
         self.assertEqual(lines[0], "job 412 waits: blue's cores are held by job 398")
-        self.assertEqual(lines[1:3], ["job 412 goes to blue", "job 412 runs on blue"])
-        self.assertEqual(lines[3], "job 412: exit 3 on blue; used 5.2 of 8 cores, 9.1 of 16 GB; waited 3s, prepared the tree "
+        self.assertEqual(lines[1], "job 412 goes to blue")
+        self.assertEqual(lines[2], "job 412 on blue: exit 3; used 5.2 of 8 cores, 9.1 of 16 GB; waited 3s, prepared the tree "
                                    "of job 398 11s, ran 2m10s")
-        self.assertEqual(len(lines), 4)
+        self.assertEqual(len(lines), 3)
         asked = self.job()["submission"]
         self.assertRegex(asked.pop("key"), "^[0-9a-f]{32}$")
         head = git(self.work, "rev-parse", "HEAD").decode().strip()
@@ -183,8 +183,10 @@ class RunTest(ClientBase):
                 ({"exit": None, "why": "cancelled"}, 242, "cancelled")):
             self.assertEqual(self.ending(end=end)[0], code)
             self.assertIn(words, self.ending(end=end)[1])
-        self.assertEqual(self.ending(state="lost", end=None, why="blue was lost.")[0], 242)
-        self.assertIn("lost: blue was lost. Run it again if", self.ending(state="lost", end=None, why="blue was lost.")[1])
+        lost = self.ending(state="lost", end=None, why="blue was lost.", began=5)
+        self.assertEqual(lost[0], 242)
+        self.assertIn("lost: blue was lost. Run it again if", lost[1])
+        self.assertIn("did not run: Job 4 did not succeed", self.ending(state="lost", end=None, why="Job 4 did not succeed.")[1])
         self.assertEqual(self.ending(state="cancelled", end=None)[0], 242)
 
     def test_figures_far_too_high_are_told(self):

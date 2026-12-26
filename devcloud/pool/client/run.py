@@ -9,14 +9,15 @@ import signal
 import sys
 import time
 
-from . import snapshot      # before the network's modules: git reads the repository while they load
 from .common import (LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, cache, clock, number, seconds, session,
                      settings, span)
+from .repository import Reading, Repository
 
 SUBMIT_S = 120      # how long an unanswered submission is repeated before it is left to who asked
 FOLLOW_S = 900      # and a stream, awake: the clock this is taken from stands still while a Mac sleeps
 WAIT_S = 25         # how long the coordinator may hold a request for output
 REASON_S = 600      # a wait whose reason stays the same is told again after this
+SOON_S = 20         # a start after a preparation this short is not told
 REST_S = 30         # how long the end of the output may trail the end of the job
 JOINED = 1 << 20    # a pack up to this size goes out in one piece with its submission
 OVER = ("finished", "cancelled", "lost")
@@ -105,7 +106,7 @@ def request(args, command):
             raise ClientError(REFUSED, f"--out {path}: name a file or directory below the checkout, such as build/report")
     return {"command": shell_line(command), "name": args.name or "", "by": session(),
             "needs": {"cores": args.cores, "gb": args.gb, "gpu": args.gpu or args.gpu_gb is not None, "gpu_gb": args.gpu_gb,
-                      "alone": args.alone, "risky": args.risky, "os": "linux"},
+                      "alone": args.alone, "risky": args.risky, "os": args.os},
             "limit_s": seconds(args.limit) if args.limit else None, "background": args.background, "once": args.once,
             "on": args.on, "after": [dict(zip(("job", "path"), named_job(text))) for text in args.after],
             "in": args.within, "out": [os.path.normpath(path) for path in args.out], "env": environment(args.env)}
@@ -135,19 +136,20 @@ class Handover:
     def job(self):
         """The Job, once the coordinator holds it on its disk."""
         from .. import wire
+        from .snapshot import weight
         key, url = self.asked["key"], self.link.url
         head = json.dumps(self.asked).encode() + b"\n"
         held = self.snap.store.held(url) or None    # None asks first: a whole history is not sent on a guess
         missed, until, pause = 0, None, 0.5
         while True:
             with self.snap.pack(held) as pack:
-                size, heavy = snapshot.weight(pack)
+                size, heavy = weight(pack)
                 if heavy:
                     say(heavy)
                 self.sent = True
                 try:
                     data = self.link.ask("POST", "/v1/jobs", head + pack.read() if size <= JOINED else head,
-                                         more=pack if size > JOINED else None, timeout=60 + size / 50_000)[1]
+                                         more=pack if size > JOINED else None, timeout=30 + size / 50_000)[1]
                     job = json.loads(data)
                     Later.hold()
                     self.snap.store.remember(url, [c for c in (self.snap.commit, self.snap.base) if c] + self.snap.known)
@@ -227,8 +229,8 @@ def run(args, command):
             raise ClientError(REFUSED, "no command. Write it after --, as one shell line in quotes: "
                                        "devcloud run --cores 8 --gb 16 -- 'make && make test'")
         asked, where = kept["submission"] if kept else request(args, command), settings()
-        reading = None if kept else snapshot.Reading()
-        from .link import Link
+        reading = None if kept else Reading()
+        from .link import Link          # and what else is only loaded once git is at work
         link = Link(*where)
         link.open()
         job = _again(link, kept) if kept else _submit(link, args, asked, reading)
@@ -247,6 +249,7 @@ def run(args, command):
 
 
 def _submit(link, args, asked, reading):
+    from . import snapshot
     repo = reading.done()
     with snapshot.Store(repo.common) as store:
         # In another job's workspace the files are what that job left, so there is nothing to send.
@@ -256,7 +259,8 @@ def _submit(link, args, asked, reading):
 
 def _again(link, kept):
     """What an earlier command could not hand over, as it was then."""
-    asked, repo = kept["submission"], snapshot.Repository.again(kept["repository"])
+    from . import snapshot
+    asked, repo = kept["submission"], Repository.again(kept["repository"])
     with snapshot.Store(repo.common) as store:
         return _hand(Handover(link, asked, snapshot.Snapshot(repo, store, asked["commit"], asked["base"], asked["dirty"])))
 
@@ -316,6 +320,8 @@ class Follow:
             return
         news = (state, job.get("machine"), [reason.get(name) for name in ("kind", "machine", "holders")]
                 if state == "queued" else None)
+        if self.told and state == "running" and self.told[0][:2] == ("granted", job["machine"]) and now - self.told[1] < SOON_S:
+            return              # it went there a moment ago: that it runs is what was to be expected
         if not self.told or self.told[0] != news or state == "queued" and now - self.told[1] > REASON_S:
             self.told = news, now
             say(standing(job))
@@ -426,7 +432,7 @@ def outcome(job):
     end, needs = job.get("end") or {}, job.get("needs") or {}
     kind = end.get("why")
     if job["state"] == "cancelled" or kind == "cancelled":
-        return "cancelled" + (f": {job['why']}" if job.get("why") else "")
+        return "cancelled"
     if kind == "memory":
         gb = needs.get("gb")
         return f"ended for taking more than its {number(gb)} GB; run it again with --gb {round((gb or 8) * 1.5)}"
@@ -434,6 +440,8 @@ def outcome(job):
         return f"ended at its limit of {span(job.get('limit_s') or 0)}; run it again with a longer --limit"
     if kind == "gpu-fault":
         return "ended by a fault on its GPU; run it again with --risky, which gives it the card alone"
+    if job["state"] == "lost" and not job.get("began"):
+        return f"did not run: {(job.get('why') or 'the coordinator has not said why').rstrip('. ')}"
     if job["state"] == "lost" or kind == "interrupted":
         return f"lost: {(job.get('why') or 'its machine restarted while it ran').rstrip('. ')}. Run it again if that is safe"
     if end.get("exit") is not None:
@@ -444,7 +452,7 @@ def outcome(job):
 def account(job):
     """The one line at the end."""
     end, needs = job.get("end") or {}, job.get("needs") or {}
-    parts = [f"job {job['id']}: {outcome(job)}" + (f" on {job['machine']}" if job.get("machine") else "")]
+    parts = [f"job {job['id']}" + (f" on {job['machine']}" if job.get("machine") else "") + f": {outcome(job)}"]
     began, over = end.get("began") or job.get("began"), end.get("ended") or job.get("ended")
     ran = over - began if began and over else None
     used = []

@@ -32,7 +32,7 @@ def _state(job):
     if job["state"] in OVER:
         end = job.get("end") or {}
         return outcome(job) if end.get("why") == "exit" else {"memory": "over memory", "limit": "over limit"}.get(
-            end.get("why"), "cancelled" if job["state"] == "cancelled" else "lost")
+            end.get("why"), "cancelled" if job["state"] == "cancelled" else "lost" if job.get("began") else "not run")
     return "unknown" if job.get("unknown") else "waits" if job["state"] == "queued" else "starts" \
         if job["state"] == "granted" else "runs"
 

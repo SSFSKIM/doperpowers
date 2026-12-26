@@ -116,6 +116,8 @@ def refusal(error):
     if error.status == 401:
         text += ". This machine's token is not one the coordinator knows; get another with: " \
                 "devcloud pool coordinator <ssh target>"
+    elif error.code == "none-fits":
+        text = f"no machine can take this job: {text.rstrip('. ')}. See what there is with: devcloud machines"
     elif error.code == "version":
         text += ". Update the devcloud plugin here, or the coordinator with: devcloud pool coordinator <ssh target>"
     return ClientError(REFUSED, text)

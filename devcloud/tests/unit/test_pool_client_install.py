@@ -25,7 +25,8 @@ TAILSCALE = "#!/bin/sh\necho 100.64.0.7\n"
 RUNNER = """import json, pathlib, sys
 base = pathlib.Path.cwd().parent
 if (base / "refuse").exists():
-    sys.exit("lingering can't be turned on; as root: loginctl enable-linger dev")
+    print("lingering can't be turned on; as root: loginctl enable-linger dev")
+    sys.exit(1)
 (base / "installed").write_text(json.dumps([sys.argv[1:], pathlib.Path("pool/wire.py").exists()]))
 print("the runner runs")
 """
