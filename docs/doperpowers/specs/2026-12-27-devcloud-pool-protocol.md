@@ -58,6 +58,8 @@ What a submission and a stream may count on:
   already is answered with its job before the source is looked at; `key-reused` carries its `id`.
 - `X-Reason` is the `Reason` as one line of ASCII JSON, and `X-Machine` names the machine once granted. `GET …/log` takes `state=<the X-State last seen>`
   too, and an answer held open is sent at once when the state, the reason or the machine is another one.
+- With `in`, the workspace stays as its job left it and the submission's source state is not applied. An input of `after` lands at the same
+  path below the checkout's root; `cwd` and `out` count from there too.
 - Connections are kept alive. A body is read to its end, or the connection closed, before an error is answered.
 - `after` with `"path": null` is the order alone, without a copy.
 
@@ -76,7 +78,8 @@ Answers the client reads:
 `POST /v1/machines` `{"name", "ssh", "projects", "permissions", "owner"}` answers `{"token": <the runner's, shown once>}`; for a name that exists it
 changes the rest and gives a new token with `"renew": true`.
 
-A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes, a directory as a tar stream. For a
+A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
+directory as a tar stream with names relative to it. For a
 path that was not kept but may still be, `ticket` answers `202 {"code": "keeping"}` and asks the runner to keep it; ask again. For one that cannot be
 had, `410` with the reason.
 
@@ -128,8 +131,9 @@ is not launched, and then sends a full report.
    to disk, before any work. Otherwise it writes a `refused` record, synced, and reports it.
 3. The final check comes after preparing and before launching: the machine's own rule, memory, disk, the GPU's room. A no is a
    `refused` with the reason in words.
-4. Launching is starting `supervise.py` for the attempt's directory. **The supervisor creates `began` with `O_CREAT|O_EXCL`, synced, holds a lock on
-   it for its life, and runs the command only if it was the one to create it.** So launching may be repeated after any crash.
+4. Launching is starting `supervise.py` for the attempt's directory. **The supervisor makes `began` by linking a file it has synced and locked, which
+   succeeds once, holds the lock for its life, and runs the command only if it was the one to make it** (a lock on `claim` keeps a refusal
+   and `began` apart). So launching may be repeated after any crash.
 5. The supervisor commits `end.json` (written aside, synced, renamed, directory synced), then ends what is left of the job's processes.
    `began` without `end.json` and with its lock free is `interrupted`.
 6. The runner reports the end until it is in `acked`, and keeps the record 7 days after.
