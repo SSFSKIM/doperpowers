@@ -141,7 +141,7 @@ class cargo:
                 w["a"]["disk"], w["a"]["fence"] = w["a"]["fence"], None
 
     @staticmethod
-    def final(session, op, link, cancelled):
+    def final(session, op, link, cancelled, leave=()):
         link_up()
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["fence"]), "whole": True}

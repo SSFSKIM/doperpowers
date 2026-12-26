@@ -434,7 +434,7 @@ class Source(Worker):
             raise Refused("something started the session again while it was being moved")
         self.call("home.export", s, op, transcripts=moved)
         sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
-        self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off)
+        self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there())
         sent.end()
         j.to("offered")
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
@@ -526,6 +526,12 @@ class Source(Worker):
                 got = {"rest": J.get(J.files(self.op, "rest.json"))}
             J.put(p, got)
         return got
+
+    def written_there(self):
+        """The output files at B that a command B has been running since the session was there last still writes."""
+        there = self.rec["peer"]["machine"]
+        return [c["stands_for"]["output"] for c in self.stopped()["rest"].get("commands") or ()
+                if isinstance(c, dict) and (c.get("stands_for") or {}).get("machine") == there and c["stands_for"].get("output")]
 
     def plan(self, undone=""):
         """What goes on behind the gate (gate.write): how every loop stood at the stop, and the facts of the notice.
