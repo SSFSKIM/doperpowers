@@ -77,7 +77,7 @@ The runner holds one `wait` open and posts a `report` whenever something of its 
 
 | Request | Meaning |
 |---|---|
-| `POST /v1/runner/report` (`Report`) | `{"generation": 7, "acked": [[412, 1]]}`: attempts whose end the coordinator has committed |
+| `POST /v1/runner/report` (`Report`) | `{"generation": 7, "acked": [[412, 1]], "gaps": [{"job", "attempt", "at": <byte>}]}`: attempts done with, and logs to be sent again from a byte |
 | `POST /v1/runner/wait` `{"incarnation", "seen": <n>, "wait": 25}` | `{"generation": 7, "n": <n>, "grants": [Grant…], "stop": [[411, 1]…], "keep": [{"job", "attempt", "path"}…], "reserved": ["<workspace>"…]}`. The whole list as it stands, sent at once when it is not the one `seen`: nothing depends on a message having arrived |
 | `POST /v1/runner/source` `{"project", "commit", "have": [<commit>…]}` | a pack |
 | `POST /v1/runner/log?job=&attempt=&at=<byte>` + bytes | `{"at": <next byte>}`; bytes the coordinator has already are dropped, a gap is refused with where it stands |
@@ -149,7 +149,7 @@ The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address
 `meta.disk_id` equals a file beside the record that no backup carries. When it doesn't, or on request, the coordinator starts a new
 generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine not `out` has sent a
 full report that states the new generation (a machine that is `out` with a grant open counts too, until it is declared lost). The new generation is higher
-than any the lost record can have given: the larger of the stored one plus one and the clock in microseconds, and job ids go on from a range of its own. An attempt a report names that the record doesn't have is entered from its grant, job and key included: a grant's submission keeps
+than any the lost record can have given: the larger of the stored one plus one and the clock in microseconds, and job ids go on from the highest known plus 100000. An attempt a report names that the record doesn't have is entered from its grant, job and key included: a grant's submission keeps
 what was submitted beside what was filled in (`asked`). Grants are signed with a secret of the record, so a runner cannot bring in a
 job of its own. If a job of the same key was submitted meanwhile, the imported one stays and the newer id answers for it.
 
@@ -179,7 +179,7 @@ A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|lo
 
 ## On a worker's disk
 
-`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`), `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
 with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
