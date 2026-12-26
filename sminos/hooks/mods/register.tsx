@@ -4,6 +4,7 @@ import { registerAddress } from './address'
 import { registerAsk, registerAskBand } from './ask'
 import { registerBackticks } from './backticks'
 import { registerBridge } from './bridge'
+import { registerMove, registerMoveCalls } from './move'
 import { registerName } from './name'
 import { registerSheet, registerSheetBand } from './sheet'
 import { registerTaskAttribution, registerTaskBand, registerTasks } from './tasks'
@@ -25,10 +26,15 @@ export function register(on: On) {
   // bridge's included, and the person approving the call see the command as it
   // will run.
   registerTaskAttribution(on)
+  // The session's move (move.tsx): what comes for the session is held before anything of this module sees it.
+  registerMove(on)
   // The bridge's hooks are the module's outermost after it, so it reports what
   // the session showed and recorded, after the ask and the address had their say.
   registerBridge(on)
-  // Inside the bridge, so the bridge reports a refused call as the session saw it.
+  // Inside the bridge, so the bridge reports a refused call as the session saw it; outside all else, so that a call the
+  // move ends is answered over whatever holds it beneath.
+  registerMoveCalls(on)
+  // Inside the bridge too, for the same reason.
   registerBackticks(on)
   // Six dedicated sminos mod tools (SpawnThread, MessageAgent, AgentRegistry, ListEnv, SearchThreads, StopThread).
   registerTools(on)

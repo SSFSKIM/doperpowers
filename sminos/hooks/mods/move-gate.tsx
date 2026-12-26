@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { MAIN, errorText, homeOf, loopOf, wakeAll, wakeLoop } from './move-state'
+import { MAIN, errorText, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
 import { NOT_REPORTED } from './move-rest'
 import { runCli } from './run'
 
@@ -120,6 +120,8 @@ export function gateStand(id: string): Stand {
 /** Whether nothing may reach the session: gated, its tree not live yet, or living elsewhere. */
 export const isShut = () => gating.gate === undefined || gating.gate.kind === 'away' || (gating.gate.kind === 'gated' && gating.gate.phase !== 'live')
 export const gateNow = () => gating.gate
+/** Whether nothing of the session is to act now: held for its move, or shut. */
+export const isHeld = () => moving.rest !== undefined || isShut()
 /** What keeps a session from acting, in a few words, or undefined where nothing does. */
 export function shutReason(): string | undefined {
   const gate = gating.gate
@@ -130,10 +132,10 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 export function awayWords(marker: unknown): string {
   const m = isRecord(marker) ? marker : {}
-  const to = isRecord(m.to) && typeof m.to.machine === 'string' ? m.to.machine : 'another machine'
-  const at = typeof m.at === 'string' ? ` at ${m.at}` : ''
-  const how = typeof m.reach === 'string' && m.reach !== '' ? ` Reach it with: ${m.reach}` : ''
-  return `sminos: this session was moved to ${to}${at} and lives there. Nothing was done here.${how}`
+  const to = isRecord(m.machine) && typeof m.machine.name === 'string' ? m.machine.name : 'another machine'
+  const at = typeof m.at === 'string' ? ` (moved ${m.at})` : ''
+  const how = typeof m.thread === 'string' && typeof m.project === 'string' ? ` Other sessions reach it as before, as @${m.project}/${m.thread}.` : ''
+  return `sminos: this session lives on ${to} now${at}. Nothing is done with it here: open it there.${how}`
 }
 
 const emptyRevival = (op: string): Revival => ({ op, tree: false, done: false, agents: {}, commands: {}, main: 'held', told: [] })
@@ -146,19 +148,22 @@ async function readGate($: EngineInterface): Promise<Gate> {
   const session = await $.session.id()
   const home = await homeOf($)
   const markerPath = `${home}/moved/${session}.json`
-  if (await $.fs.exists(markerPath)) {
-    const marker: unknown = await $.fs.read(markerPath).then((t) => JSON.parse(t) as unknown, () => undefined)
+  // Written whole by sminos (sminos_marker.py): one that is there and cannot be read holds, as a throw here does.
+  const marker = (await $.fs.exists(markerPath)) ? (JSON.parse(await $.fs.read(markerPath)) as { state?: unknown; cut?: unknown }) : undefined
+  if (marker?.state === 'away') {
     return { kind: 'away', session, words: awayWords(marker) }
   }
+  // Its home is elsewhere until the move is decided: a process started without a gate of the mover's is held all the same.
+  const isGuest = marker?.state === 'gated' || (marker?.state === 'moving' && marker.cut !== undefined)
   const dir = `${home}/gate/${session}`
   if (!(await $.fs.exists(dir))) {
-    return { kind: 'none', session }
+    return isGuest ? { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: 'a move of it is under way and wrote no gate' } : { kind: 'none', session }
   }
   const isClosed = await $.fs.exists(`${dir}/closed`)
   const plan = await $.fs.read(`${dir}/gate.json`).then((t) => JSON.parse(t) as Plan, () => undefined)
   if (plan === undefined) {
     // A gate with no plan stays closed; a directory with neither is no gate.
-    return isClosed ? { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: 'its plan cannot be read' } : { kind: 'none', session }
+    return isClosed || isGuest ? { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: 'its plan cannot be read' } : { kind: 'none', session }
   }
   const kept = await $.fs.read(`${dir}/revival.json`).then((t) => JSON.parse(t) as Revival, () => undefined)
   const revival = kept?.op === plan.op ? kept : emptyRevival(plan.op)
