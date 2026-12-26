@@ -201,7 +201,7 @@ class Machine:
             return ["/bin/sh", "-c", command]
         return ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ControlMaster=auto",
                 "-o", "ControlPath=%s" % os.path.join(self.live, "cm-%s" % self.key), "-o", "ControlPersist=2h",
-                self.host, command]
+                self.host, "/bin/sh -c " + shlex.quote(command)]     # its login shell may be zsh, whose globs fail
 
     def sh(self, command, stdin=None, timeout=300, check=True, binary=False):
         p = subprocess.run(self.argv(command), input=stdin, capture_output=True, timeout=timeout,

@@ -5,6 +5,8 @@
     plugin                     the plugin tree under tree/ installed as the rig's sminos
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
     exec <JSON> | shell <cmd>  a program in the rig's environment
+    trees make|snapshot <run>  trees.py
+    writer start|stop <run> …  writers.py's half on this machine
     look <session>             that session as this machine's files show it (look.py)
     sampler | sampler-stop     which process holds which session, every second
 """
@@ -160,6 +162,7 @@ def start():
             raise RuntimeError("the endpoint stand-in did not come up")
     if not C.running(ROOT, "daemon"):
         C.spawn(ROOT, "daemon", [os.path.join(ROOT, "bin", "sminos"), "daemon", "run", "--interval", "1"], env)
+    sampler()
     return status()
 
 
@@ -303,6 +306,8 @@ def main():
     out = {"disk": lambda: disk(args[0]), "disk-fill": lambda: disk_fill(args[0]), "disk-free": disk_free,
            "undisk": undisk, "init": init, "plugin": plugin, "start": start, "stop": stop, "status": status,
            "exec": lambda: run(json.loads(args[0])), "sampler": sampler,
+           "trees": lambda: __import__("trees").main(ROOT, args),
+           "writer": lambda: __import__("writers").here(ROOT, args),
            "look": lambda: __import__("look").look(ROOT, args[0]),
            "sampler-stop": lambda: {"sampler": C.stop(ROOT, "sampler")}}[verb]()
     print(json.dumps(out, ensure_ascii=False))

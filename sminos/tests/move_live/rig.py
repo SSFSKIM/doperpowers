@@ -123,6 +123,7 @@ def relay_start():
         dirs.append("%s=%s" % (m.name, ep))
     if not C.running(C.LIVE, "relay"):
         a = ms["a"]
+        C.write(os.path.join(RUN, "org.json"), org(list(ms.values())))
         C.spawn(C.LIVE, "relay", [os.path.join(a.root, "bin", "python3"), "-B", os.path.join(C.HERE, "relay.py"),
                                   os.path.join(a.root, "tree", "sminos", "tests"), *dirs],
                 {**os.environ, "RIG_LIVE": C.LIVE})
