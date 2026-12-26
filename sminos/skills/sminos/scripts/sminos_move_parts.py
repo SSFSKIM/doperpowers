@@ -34,6 +34,7 @@ import sminos_move_journal as J  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402
 
 END_WAIT = 30.0          # an engine told to stop, before its process is ended
+FLAGS = (("--model", "model"), ("--effort", "effort"), ("--permission-mode", "permission_mode"))
 
 
 class Missing(Refused, NotImplementedError):
@@ -128,6 +129,11 @@ class gate(metaclass=_Part):
         return _module("sminos_move_gate").write(session, op, {**plan, "undone": bool(plan.get("undone")), "reach": reach})
 
     @staticmethod
+    def prove(cwd, options):
+        flags = [x for name, key in FLAGS if (options or {}).get(key) for x in (name, options[key])]
+        return _module("sminos_move_gate").prove(cwd, flags)
+
+    @staticmethod
     def age(session):
         return _module("sminos_move_gate").age_transcripts(_S().transcript_now(session))
 
@@ -155,9 +161,37 @@ class cargo(metaclass=_Part):
     module = "sminos_move_cargo"
 
     @staticmethod
-    def copy(session, op, link, cancelled):
-        got = _module("sminos_move_cargo").copy(session, op, link, cancelled=cancelled)
+    def plan(session, link, options=None):
+        """The check's part of the cargo, its refusals and what it leaves as finished sentences."""
+        got = _module("sminos_move_cargo").plan(session, link, options=options)
+
+        def where(x):
+            return ("%s %s" % (x.get("path") or "The other machine's disk", x["why"])).strip()
+        refusals = [{"code": "cargo", "text": where(r) + (": `%s` mends it." % r["fix"] if r.get("fix") else ".")}
+                    for r in got["refused"]]
+        left = [{**x, "text": where(x)} for x in got["left"]]
+        differs = []
+        for c in got.get("checkouts") or ():
+            here, there = c.get("here") or {}, c.get("there") or {}
+            if here.get("commit") and here.get("commit") != there.get("commit"):
+                differs.append("The checkout %s, which other sessions use too, did not come: it is at %s here and was at %s "
+                               "there." % (c["path"], str(there.get("commit") or "no commit")[:9], here["commit"][:9]))
+            if here.get("changed") or here.get("untracked"):
+                differs.append("%d changed and %d untracked files of the checkout %s stayed on the old machine."
+                               % (here.get("changed") or 0, here.get("untracked") or 0, c["path"]))
+        items = [{**i, "what": "%s%s" % (KINDS.get(i["kind"], i["kind"]), " " + i["path"] if i["kind"] in SHOWN else "")}
+                 for i in got["items"]]
+        return {**got, "items": items, "refusals": refusals, "left": left, "differs": differs,
+                "warnings": [{"code": "cargo", "text": n[0].upper() + n[1:] + "."} for n in got.get("notes") or ()]}
+
+    @staticmethod
+    def copy(session, op, link, cancelled, folders):
+        got = _module("sminos_move_cargo").copy(session, op, link, options=folders, cancelled=cancelled)
         return {**got, "bytes": got.get("sent") or 0}
+
+    @staticmethod
+    def final(session, op, link, cancelled):
+        return _module("sminos_move_cargo").final(session, op, link, cancelled=cancelled)
 
     @staticmethod
     def fence(session, op):
@@ -198,6 +232,14 @@ class cargo(metaclass=_Part):
     @staticmethod
     def far(argv):
         sys.exit(_module("sminos_move_cargo").main(argv))
+
+
+KINDS = {"transcript": "the conversation", "record": "its job record", "folder": "its agents' conversations and results",
+         "job": "its working folder", "tmp": "its output files", "worktree": "worktree", "gitdir": "a worktree's own git folder",
+         "outside": "folder", "tasks": "its tasks", "history": "its file history", "images": "its images",
+         "env": "its shell environment", "plans": "its plans", "linked": "agents' conversations of an older session it goes on from",
+         "alias": "the names its agents go by", "launch": "a file its launch names", "rerere": "a clone's kept conflict answers"}
+SHOWN = ("worktree", "outside", "launch")
 
 
 def _clone(src, dst):
@@ -267,24 +309,35 @@ class engine:
 
     @staticmethod
     def launch(session):
-        """How the engine starts it again: the folder, and the settings file its flags name."""
-        row = engine._row(session)
-        return {"cwd": row.get("cwd") or "", "settings": flag_of(row.get("respawnFlags") or [], "--settings")}
+        """How the engine starts it again: the folder, the settings file its flags name, and the wakeup it is waiting for,
+        whose file `claude stop` deletes."""
+        row, wakeup = engine._row(session), None
+        with contextlib.suppress(OSError):
+            with open(engine._job(session, ".pending-wakeup"), encoding="utf-8") as f:
+                wakeup = f.read()
+        return {"cwd": row.get("cwd") or "", "settings": flag_of(row.get("respawnFlags") or [], "--settings"),
+                "wakeup": wakeup}
 
     @staticmethod
-    def options(session, options):
-        """The options in effect at the stop stated in the record the engine starts it from: what a machine's own
-        defaults would fill in differs from one to the next."""
+    def _job(session, name):
+        return os.path.join(_S().session_config_dir(session), "jobs", session[:8], name)
+
+    @staticmethod
+    def prepare(session, options, wakeup):
+        """The options in effect at the stop stated in the record the engine starts it from, since what a machine's own
+        defaults would fill in differs from one to the next; and its pending wakeup back in its place."""
+        if wakeup:
+            with open(engine._job(session, ".pending-wakeup"), "w", encoding="utf-8") as f:
+                f.write(wakeup)
         if not options:
             return
         row = engine._row(session)
         flags = list(row.get("respawnFlags") or [])
-        for name, key in (("--model", "model"), ("--effort", "effort"), ("--permission-mode", "permission_mode")):
+        for name, key in FLAGS:
             if options.get(key):
                 flags = with_flag(flags, name, options[key])
         if flags != row.get("respawnFlags"):
-            _S().write_json(os.path.join(_S().session_config_dir(session), "jobs", session[:8], "state.json"),
-                            {**row, "respawnFlags": flags}, durable=True)
+            _S().write_json(engine._job(session, "state.json"), {**row, "respawnFlags": flags}, durable=True)
 
     @staticmethod
     def hold_wake(thread, session):

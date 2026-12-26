@@ -1162,7 +1162,7 @@ def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host=""):
 # ------------------------------------------------------------------ the check
 
 
-def run(session, to, link, parts, say=None, limit=LIMIT):
+def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
     looks = Looks(limit, say)
     f = Findings()
     mine = here(session)
@@ -1204,7 +1204,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT):
     looks.start("home", lambda: part_of(parts, "home", "check")(session, to))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
     looks.start("home_there", lambda: part_of(parts, "home", "check_there")(looks.value("there")[2]))
-    looks.start("cargo", lambda: part_of(parts, "cargo", "plan")(session, link))
+    looks.start("cargo", lambda: part_of(parts, "cargo", "plan")(session, link, folders))
     looks.start("gate", gate)
     looks.start("used", lambda: used(session, min(SCAN_S, limit / 3), mine["transcript"]))
     looks.start("leaned", leaned)
