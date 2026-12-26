@@ -6,7 +6,8 @@ what became of its moves (docs/doperpowers/specs/2026-12-26-session-move-design.
                 [--with <folder>]... [--without <folder>]... [--wait] [--json]
     sminos moves [--json]
     sminos moves cancel <op>       undone where it has not been committed yet
-    sminos moves clean <op>        the copy kept here removed, once the session has lived elsewhere for a week
+    sminos moves clean <op>        the copy kept here removed, once the session has lived elsewhere for a week, or
+                                   the files a move into this machine put aside
 
 `move` looks (sminos_move_check) and says what it found; with nothing in the
 way it writes the move's journal, and this machine's `sminos daemon run`
@@ -288,10 +289,16 @@ def cancel(op):
 
 
 def clean(op):
-    """A's copy of a session that lives elsewhere, removed (D8)."""
+    """What a move keeps here, removed by a person's word: A's copy of a session that lives elsewhere (D8), or what it put
+    aside of somebody's as it placed or took back its files, which outlives its journal."""
     rec = J.read(op or "")
-    if rec is None or rec["side"] != J.SOURCE or rec["state"] != "done":
-        raise Refused("no session left this machine by a move %s" % (op or "(none named)"))
+    if rec is None or J.final(rec) and rec["state"] != "done":
+        if not os.path.isdir(os.path.join(J.folder(), "kept", op)):
+            raise Refused("nothing is kept here of a move %s" % op)
+        W.load_parts().cargo.clean(op, kept=True)
+        return "what the move %s had put aside here is gone" % op
+    if rec["state"] != "done":
+        raise Refused("the move of %s is not over (%s)" % (rec["alias"], SAID[rec["state"]]))
     age = time.time() - rec["at"]["committed"]
     if age < KEEP_DAYS * 86400:
         raise Refused("the copy of %s is kept here for %d days after its move, until %s" % (
@@ -302,7 +309,7 @@ def clean(op):
     if fd is None:
         raise Refused("a worker is at that move: try again in a moment")
     try:
-        got = W.load_parts().cargo.clean(op) or {}
+        got = W.load_parts().cargo.clean(op, kept=True) or {}
         J.forget(op)
     finally:
         os.close(fd)

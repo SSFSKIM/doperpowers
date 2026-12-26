@@ -407,6 +407,10 @@ class Check(Stands):
         self.assertEqual(self.refused(), ["gate"])
         self.assertEqual(next(a for a in reversed(self.asked) if "prove" in a)["prove"]["options"],
                          {"permission_mode": "auto"})
+        self.proved = lambda asked: {"holds": None, "why": "none of the session's folders is there yet"}
+        report = self.run_check()   # the session is held to the same proof itself, before anything is decided
+        self.assertEqual((report["refusals"], [w["text"] for w in report["warnings"]]), (
+            [], ["No trial session could be started on beta: none of the session's folders is there yet."]))
         seen = []
         parts = types.SimpleNamespace(gate=types.SimpleNamespace(
             prove=lambda cwd, options: seen.append((cwd, options)) or {"holds": True}), home=types.SimpleNamespace())
@@ -491,9 +495,24 @@ class Check(Stands):
         self.parts.home.check = lambda s, to, op: {"refusals": ["Its owners changed."], "warnings": ["Not said now."]}
         self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],
                          ["home", "read-only", "disk"])
+        self.parts.home.check = lambda s, to, op=None: {}
+        self.far = {"policy": {"read_only": False, "ceiling": "default"}}   # lowered while the session was copied
+        self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)], ["ceiling"])
+        self.far = {"unread": {"policy": "it does not parse"}}
+        self.assertEqual([r["text"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],
+                         ["beta could not say its policy: it does not parse."])
+        self.far = {}
         self.parts.home.check = lambda s, to, op: time.sleep(9)
         with mock.patch.object(check, "AGAIN_S", 0.5):
             self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)][0], "home")
+
+    def test_what_this_machine_lets_run_right_before_the_start(self):
+        policy = check.sminos.sibling_module("sminos_policy")
+        for held, mode, says in (({"ceiling": "default"}, "auto", "at most default"), ({"ceiling": "auto"}, "auto", ""),
+                                 ({"ceiling": "auto", "read_only": True}, "default", "read-only"), ({"ceiling": "default"}, "", "")):
+            with mock.patch.object(policy, "machine_policy", lambda: {"read_only": False, **held}):
+                got = " ".join(check.may_run({"permission_mode": mode} if mode else None))
+                self.assertTrue(says in got if says else got == "", (held, mode, got))
 
 
 if __name__ == "__main__":

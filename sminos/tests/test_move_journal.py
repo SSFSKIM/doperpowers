@@ -10,7 +10,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -18,6 +20,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "skills", "sminos", "scripts"))
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
+import sminos_move_worker as W  # noqa: E402
 
 OP, S = "0123456789abcdef", "11111111-2222-4333-8444-555555555555"
 
@@ -118,6 +121,109 @@ class Journal(Home):
         with self.assertRaises(RuntimeError):
             j.did("anything")
 
+    def test_two_moves_of_a_session_begun_at_one_moment(self):
+        """At A by two verbs, at B by two `open`s: one is admitted, however long the first takes to write itself down."""
+        real, both = J.Journal.save, threading.Barrier(2)
+
+        def slow(j, *a, **k):
+            time.sleep(0.2)
+            real(j, *a, **k)
+        for side in J.NEXT:
+            got = []
+
+            def one(op):
+                both.wait()
+                try:
+                    got.append(self.new(op, side)["op"])
+                except J.Refused as e:
+                    got.append(str(e))
+            with mock.patch.object(J.Journal, "save", slow):
+                ts = [threading.Thread(target=one, args=(c * 16,)) for c in "ab"]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join()
+            self.assertEqual(sum("in another move" in g for g in got), 1, got)
+            self.assertEqual(len(J.records()), 1)
+            J.forget(J.ops()[0])
+
+    def test_a_word_that_lands_while_the_worker_parks_is_not_missed(self):
+        self.new(side=J.DESTINATION, peer={"machine": "a", "ref": "r", "ssh": ""})
+        j = self.held()
+        home = types.SimpleNamespace(moved_seen=lambda s, op: {})
+        b = W.Destination(j, types.SimpleNamespace(home=home))
+
+        def ask():   # A is asked, and `place` arrives meanwhile
+            J.say_word(OP, "place", {})
+            return False
+        with mock.patch.object(b, "ask", ask):
+            b.run()
+        self.assertTrue(J.due(J.read(OP)), "the word waits for a worker, not for the pace of the asking")
+        b = W.Destination(j, types.SimpleNamespace(home=home))
+        with mock.patch.object(b, "receive", lambda: j.save("failure", failure="x")), mock.patch.object(b, "ask", lambda: False):
+            b.run()
+        self.assertFalse(J.due(J.read(OP)))
+
+    def test_what_expires(self):
+        """An undone move's journal once a week is over and B has heard of it; not what the move keeps of somebody's."""
+        week = W.TIMES["keep"] + 60
+        kept = os.path.join(J.folder(), "kept", OP)
+        for side, owed, stays in ((J.DESTINATION, {}, False), (J.SOURCE, {}, False), (J.SOURCE, {"peer": True}, True)):
+            with self.subTest(side=side, owed=owed):
+                self.new(side=side)
+                os.makedirs(kept, exist_ok=True)
+                j = self.held()
+                if side == J.DESTINATION:
+                    j.hear("undone")
+                j.undo("no", "failure")
+                j.to(J.UNDONE[side])
+                then = {k: t - 3 * week for k, t in j.rec["at"].items()}
+                j.save("park", at=then, owed=owed, wait_until=time.time() + 100)
+                j.close()
+                self.assertEqual(W.duty(), [])
+                self.assertEqual(J.read(OP) is not None, stays)
+                self.assertTrue(os.path.isdir(kept))
+        with mock.patch.object(J, "sync_dir", lambda d: None):   # and it answers a B that asks, however late
+            import sminos_move_far
+            self.assertEqual(sminos_move_far.ask({"op": OP}), {"decision": "undone", "known": True})
+
+    def test_a_machine_that_is_away_is_told_that_the_move_is_off_for_as_long_as_it_takes(self):
+        self.new(owed={"peer": True}, peer={"machine": "b", "ref": "r", "ssh": "b"})
+        j = self.held()
+        j.undo("no", "failure")
+        j.to("undone")
+        j.save("park", at={"undone": time.time() - 30 * 86400})
+        a = W.Source(j, types.SimpleNamespace())
+        with mock.patch.dict(W.TIMES, {"again": 0.01, "again_max": 0.02}):
+            with mock.patch.object(a, "far", side_effect=L.NoRoute("away")), mock.patch.object(W.traceback, "print_exc"):
+                a.run()
+            self.assertEqual(J.read(OP)["owed"], {"peer": True})
+            self.assertAlmostEqual(J.read(OP)["wait_until"] - time.time(), 86400, delta=60)
+            with mock.patch.object(a, "far", lambda verb: {"state": "dropped"}):
+                a.run()
+        self.assertFalse(J.owes(J.read(OP)))
+
+    def test_only_the_daemon_s_own_start_carries_a_move(self):
+        self.new()
+        p = subprocess.run([sys.executable, "-B", W.__file__, OP], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("sminos daemon run", p.stderr)
+        self.assertIsNone(J.read(OP)["begun"])
+
+    def test_a_start_that_fails_keeps_no_lock(self):
+        self.new()
+        real = os.open
+
+        def full(p, *a, **k):
+            if str(p).endswith("worker.log"):
+                raise OSError(28, "No space left on device")
+            return real(p, *a, **k)
+        said = []
+        with mock.patch.object(os, "open", full):
+            self.assertEqual(W.duty(said.append), [])
+        self.assertIn("No space left", said[0])
+        self.assertIsNotNone(self.held(), "the next look has the lock")
+
     def test_a_decision_is_said_once(self):
         self.new(side=J.DESTINATION)
         self.assertTrue(J.say_word(OP, "committed"))
@@ -132,12 +238,12 @@ class Journal(Home):
         rec = self.new()
         self.assertTrue(J.due(rec))
         j = self.held()
-        j.park(100)
+        j.park(100, J.words(OP))
         self.assertFalse(J.due(J.read(OP)))
         self.assertTrue(J.due(J.read(OP), time.time() + 101))
         J.say_word(OP, "cancel")
         self.assertTrue(J.due(J.read(OP)), "a word it has not seen")
-        j.park(100)
+        j.park(100, J.words(OP))
         self.assertFalse(J.due(J.read(OP)))
         j.save("opening", owed={"peer": True}, wait_until=None)
         j.undo("no", "failure")
