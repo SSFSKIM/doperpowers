@@ -1,0 +1,85 @@
+"""Starting a supervisor so that it outlives the runner, and making sure that nothing of a job is left when it is over.
+
+With the user's systemd each attempt is a transient unit; without it, a process of its own session."""
+
+import functools
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+from . import procs, record
+
+APP = pathlib.Path(__file__).resolve().parents[2]       # what holds the package `pool`
+SLICE = "devcloudpool.slice"          # beside the runner and the person's own services, sharing with them as equals
+SUPERVISOR_GB = 0.125
+SUPERVISE = [sys.executable, "-m", "pool.runner.supervise"]
+
+
+def user_bus():
+    """This process's environment, with the user's systemd findable from a plain login too."""
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    return env
+
+
+@functools.cache
+def has_systemd():
+    if not procs.LINUX or not pathlib.Path("/run/systemd/system").exists():
+        return False
+    try:
+        return subprocess.run(["systemctl", "--user", "show", "--property=Version"], env=user_bus(), capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def unit(store_id, key):
+    return f"devcloud-job-{store_id[:8]}-{key}.service"
+
+
+def weight(cores, background):
+    """The share of the processors when they are short: 100 for each asked for, next to nothing for background work."""
+    return 1 if background else min(10000, max(1, round(100 * cores)))
+
+
+def start(at, unit_name, plan, background):
+    """Starts a supervisor for the attempt's directory; more than one does no harm. A sentence when it failed."""
+    program = [*SUPERVISE, str(at)]
+    if unit_name:
+        argv = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit_name}", f"--slice={SLICE}",
+                "--service-type=exec", f"--setenv=PYTHONPATH={APP}", f"--working-directory={APP}"]
+        for setting in ("Delegate=yes", "KillMode=mixed", "TimeoutStopSec=20", "OOMPolicy=continue", "TasksMax=infinity",
+                        f"MemoryMax={int((plan['gb'] + SUPERVISOR_GB) * procs.GB)}", "MemorySwapMax=0",
+                        f"CPUWeight={weight(plan['cores'], background)}"):
+            argv += ["-p", setting]
+        ran = subprocess.run([*argv, "--", *program], env=user_bus(), capture_output=True, text=True)
+        if ran.returncode and "already" not in ran.stderr:
+            return (ran.stderr.strip().splitlines() or [f"systemd-run ended with {ran.returncode}"])[-1]
+        return None
+    ran = subprocess.run([*program, "--detach"], env={**os.environ, "PYTHONPATH": str(APP)}, cwd=APP,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return f"the supervisor ended with {ran.returncode}" if ran.returncode else None
+
+
+def leave_nothing(at, plan):
+    """Ends what an attempt's supervisor did not live to end. False when something is still there."""
+    if (at / "clean").exists() or not plan:
+        return True
+    group = (record.read(at / "box.json") or {}).get("group")
+    if group:      # systemd ends what is left of a unit whose main process is gone
+        group = pathlib.Path(group)
+        begun = time.monotonic()
+        while time.monotonic() - begun < 30:
+            try:
+                if not (group / "cgroup.procs").read_text():
+                    return True
+                if time.monotonic() - begun > 5:
+                    (group / "cgroup.kill").write_text("1")
+            except OSError:
+                return True        # the group is gone
+            time.sleep(0.05)
+        return False
+    began = record.read(at / "began")
+    return procs.Family(plan["mark"], plan["root"], began["at"]).end() if began else True

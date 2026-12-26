@@ -1,0 +1,121 @@
+"""The runner as a service of the machine's ordinary user."""
+
+import getpass
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+
+from . import launch, record
+
+RUNNER, LOCK = "devcloud-pool-runner.service", "devcloud-pool-lock.service"
+DELEGATION = ("/etc/systemd/system/user@.service.d/devcloud-pool.conf",
+              "# lets a user's services share the processors by weight\n[Service]\nDelegate=cpu cpuset io memory pids\n")
+
+
+def units(config_path, app=launch.APP, python=sys.executable):
+    """{file name: text} of the user units that the config asks for."""
+    config_path = pathlib.Path(config_path).resolve()
+    config = json.loads(config_path.read_bytes())
+    found = {RUNNER: f"""[Unit]
+Description=devcloud pool runner
+
+[Service]
+WorkingDirectory={app}
+ExecStart={python} -m pool.runner --config {config_path}
+Restart=always
+RestartSec=1
+# jobs have units of their own; where they have not, they outlive the runner all the same
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
+"""}
+    if config.get("lock"):
+        found[LOCK] = f"""[Unit]
+Description=keeps this machine's older queue from starting work beside the devcloud pool
+
+[Service]
+WorkingDirectory={app}
+ExecStart={python} -m pool.runner.hold {json.dumps(str(pathlib.Path(config["lock"]).expanduser()))} {config_path.parent}
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
+"""
+    return found
+
+
+def tell(argv, data=None):
+    return subprocess.run(argv, env=launch.user_bus(), input=data, capture_output=True, text=True)
+
+
+def install(config_path):
+    """Installs or updates the service and starts it on this code. (exit status, one sentence)."""
+    config_path = pathlib.Path(config_path).resolve()
+    config = json.loads(config_path.read_bytes())
+    os.chmod(config_path, 0o600)
+    if config.get("systemd") is False or not launch.has_systemd():
+        return plain(config_path)
+    user, notes = getpass.getuser(), []
+    if not pathlib.Path("/var/lib/systemd/linger", user).exists():
+        if tell(["loginctl", "enable-linger", user]).returncode and tell(["sudo", "-n", "loginctl", "enable-linger", user]).returncode:
+            return 1, (f"lingering is off for {user} and could not be turned on, so jobs would end with the last login: "
+                       f"run `sudo loginctl enable-linger {user}` there")
+    if "cpu" not in controllers():
+        path, text = DELEGATION
+        done = tell(["sudo", "-n", "sh", "-c", f"mkdir -p {os.path.dirname(path)} && cat > {path} && systemctl daemon-reload"], text)
+        if done.returncode:
+            notes.append(f"processors are not shared by weight here, which needs root to write {path}")
+        elif "cpu" not in controllers():
+            notes.append("processors are not shared by weight here until the next boot")
+    where = pathlib.Path.home() / ".config/systemd/user"
+    where.mkdir(parents=True, exist_ok=True)
+    wanted = units(config_path)
+    for name in (RUNNER, LOCK):
+        if name in wanted:
+            (where / name).write_text(wanted[name])
+        elif (where / name).exists():
+            tell(["systemctl", "--user", "disable", "--now", name])
+            (where / name).unlink()
+    tell(["systemctl", "--user", "daemon-reload"])
+    if LOCK in wanted:
+        tell(["systemctl", "--user", "enable", "--now", LOCK])     # started, not restarted: the lock is never let go
+    tell(["systemctl", "--user", "enable", RUNNER])
+    started = tell(["systemctl", "--user", "restart", RUNNER])
+    time.sleep(1.5)
+    if started.returncode or tell(["systemctl", "--user", "is-active", RUNNER]).stdout.strip() != "active":
+        said = tell(["journalctl", "--user", "-u", RUNNER, "-n", "3", "-o", "cat"]).stdout.strip() or started.stderr.strip()
+        return 1, f"the runner does not stay up: {said}"
+    return 0, "; ".join([f"the runner of {config.get('name')} runs as {RUNNER}", *notes])
+
+
+def controllers():
+    try:
+        return pathlib.Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/cgroup.controllers"
+                            ).read_text().split()
+    except OSError:
+        return []
+
+
+def plain(config_path):
+    """Without the user's systemd: a process of its own, which the next boot does not bring back."""
+    lock = config_path.parent / "store/lock"
+    if record.locked(lock):
+        try:
+            os.kill(int(lock.read_text()), signal.SIGTERM)
+        except (ValueError, ProcessLookupError):
+            pass
+    with open(config_path.parent / "runner.log", "ab") as log:
+        runner = subprocess.Popen([sys.executable, "-m", "pool.runner", "--config", str(config_path)], cwd=launch.APP,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    time.sleep(1.5)
+    if runner.poll() is not None:
+        said = (config_path.parent / "runner.log").read_text().strip().splitlines() or [""]
+        return 1, f"the runner does not stay up: {said[-1]}"
+    return 0, f"the runner runs as process {runner.pid}; there is no systemd here to start it again after a boot"
