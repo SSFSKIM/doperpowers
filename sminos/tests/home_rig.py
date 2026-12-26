@@ -94,9 +94,11 @@ class Two(Rig):
                     w = events[0]["writer"]
                     sid = S.writer_session(w)
                     held = self.hub.setdefault((p.id, w), [])
-                    if not (sid and H.upload_waits(p, sid)):
-                        for e in events[len(held):][:most]:
-                            held.append(e if self.takes(name, sid, e) else dict(e, kind="void"))
+                    waits = H.held_from(p, sid) if sid else 0
+                    for e in events[len(held):][:most]:
+                        if waits and threads.home_of(e) >= waits:
+                            break
+                        held.append(e if self.takes(name, sid, e) else dict(e, kind="void"))
                     if held:
                         have[w] = len(held)
                         withheld[w] = [e["seq"] for e in held if e["kind"] == "void"]
@@ -128,7 +130,7 @@ class Two(Rig):
                     for e in held[have:][:most]:
                         f.write(json.dumps(dict(e, verified={"signer": {"kind": "machine", "keyId": "k"}})) + "\n")
             for sid, m in H.awaiting():   # as the uplink does (Link.hear_moves)
-                if H.heard(S.known_project(m["project"]), sid, m):
+                if H.heard(S.known_project(m["project"]), sid, m["awaits"]):
                     H.moved_seen(sid, m["op"])
 
     def sync(self):
@@ -171,8 +173,8 @@ class Two(Rig):
 
     def say_to(self, sid, text, writer=None, **fields):
         w = writer or S.writer_id(self.sender)
-        return S.log_append(self.p, w, "say", **{"from": "peer", "to": [{"session": sid, "alias": "alpha"}],
-                                                  "text": text, **fields})
+        fields.setdefault("to", [{"session": sid, "alias": "alpha"}])
+        return S.log_append(self.p, w, "say", **{"from": "peer", "text": text, **fields})
 
     def begin(self):
         self.taken = {}

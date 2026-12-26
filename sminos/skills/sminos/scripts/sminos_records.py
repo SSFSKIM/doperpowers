@@ -91,6 +91,7 @@ continuation of the latest before it.
 """
 import contextlib
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -775,13 +776,53 @@ def remote_spawner(src):
 def spawn_origin(rec):
     """(origin, the spawner's machine or ""): a record's origin with its
     spawner as the record holds it, a spawner on another machine
-    (remoteSpawner) as the origin's `spawnerSession` beside its machine."""
+    (remoteSpawner) as the origin's `spawnerSession` beside its machine:
+    the one it lives on now, for one that was moved from or to here."""
     origin = dict(rec["origin"]) if isinstance((rec or {}).get("origin"), dict) else {}
     pair = remote_spawner(rec or {}).get("remoteSpawner")
     if pair is None:
-        return origin, ""
-    origin["spawnerSession"] = pair["session"]
-    return origin, pair["machine"]
+        spawner, machine = origin.get("spawnerSession"), ""
+        if not isinstance(spawner, str):
+            return origin, ""
+    else:
+        spawner, machine = pair["session"], pair["machine"]
+        origin["spawnerSession"] = spawner
+    lives = sminos.home_module().machine_of(spawner)
+    return origin, machine if lives is None else lives
+
+
+def spawner_moved(rec, here):
+    """A record brought from the machine `here` names, made this machine's: its spawner in the form that says the same
+    from here (`remoteSpawner`, or the origin's own for one of this machine). A copy."""
+    origin, machine = spawn_origin(rec)
+    spawner = origin.pop("spawnerSession", None)
+    if not isinstance(spawner, str):
+        return rec
+    machine = machine or here
+    out = {k: v for k, v in rec.items() if k != "remoteSpawner"}
+    if sminos.is_self(machine):
+        return {**out, "origin": {**origin, "spawnerSession": spawner}}
+    return {**out, "origin": origin, "remoteSpawner": {"session": spawner, "machine": machine}}
+
+
+def spawner_went(session):
+    """Every record here that names the session as its spawner written again as it is: each of its children is looked
+    at afresh, and publishes the machine it lives on now (spawn_origin)."""
+    name = json.dumps(session).encode()
+    with _locked(time.time() + 5.0):
+        for path in glob.glob(os.path.join(glob.escape(records_dir()), "*.json")):
+            sid = os.path.basename(path)[:-5]
+            try:
+                with open(path, "rb") as f:
+                    if name not in f.read():
+                        continue
+                rec = read(sid)
+                if rec is not None and spawn_origin(rec)[0].get("spawnerSession") == session \
+                        and not sminos.frozen(sid):
+                    _write(sid, rec)
+            except OSError as e:
+                sminos.daemon_log("move: the record of %s, which %s started, was not looked at again: %s"
+                                  % (sid[:8], session[:8], e))
 
 
 def inherited(rec, former):

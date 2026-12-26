@@ -2562,6 +2562,12 @@ def mtime(path):
         return None
 
 
+def _passing(sid):
+    """Whether what lies here of the session is in its move's hands (sminos_home): its transcript is out of its place
+    for a while, or its process gone, and no sweep takes that for its end."""
+    return sminos.under_move(sid) not in ("", "away")
+
+
 def sweep_bridges():
     """What the bridge leaves under `$SMINOS_HOME/bridge/` for a session no
     process of this machine runs any more (DC2 keeps them for its reloads,
@@ -2584,7 +2590,8 @@ def sweep_bridges():
     now = time.time()
     for name in names:
         sid, ext = os.path.splitext(name)
-        if ext not in (".json", ".sock") or not sminos.UUID_RE.fullmatch(sid) or sminos.session_running(sid):
+        if ext not in (".json", ".sock") or not sminos.UUID_RE.fullmatch(sid) or sminos.session_running(sid) \
+                or _passing(sid):
             continue
         path = os.path.join(d, name)
         if ext == ".sock":
@@ -2609,7 +2616,7 @@ def sweep_uploads():
     sminos.transcripts_now()
     now = time.time()
     for sid in media.recorded():
-        if sminos.session_running(sid):
+        if sminos.session_running(sid) or _passing(sid):
             continue
         last = max([t for t in (mtime(sminos.transcript_path(sid)), mtime(media.record_path(sid))) if t is not None],
                    default=None)
@@ -2793,8 +2800,8 @@ def sweep_sheets():
         try:
             state = sheet._read_state(sheet.record_dir(storage))
             sid = sheet.keeper_of(state)
-            if sminos.frozen(sid):
-                continue   # with its session's move (sminos_home)
+            if _passing(sid):
+                continue
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if sminos.session_running(sid):
@@ -2840,10 +2847,10 @@ def _sweep_moved(sheet):
     transcript is confirmed gone, and a pointer whose record does not name its session back (a start that died
     between the pointer and its replace) once an hour old."""
     for name in _listed(os.path.join(sheet.sheet_root(), sheet.TODAY)):
-        if sminos.UUID_RE.fullmatch(name) and sminos.transcript_confirmed_gone(name):
+        if sminos.UUID_RE.fullmatch(name) and not _passing(name) and sminos.transcript_confirmed_gone(name):
             _unlink_quietly(sheet.today_path(name))
     for name in _listed(os.path.join(sheet.sheet_root(), sheet.KEEPERS)):
-        if sminos.UUID_RE.fullmatch(name) and _pointer_old(sheet, name):
+        if sminos.UUID_RE.fullmatch(name) and not _passing(name) and _pointer_old(sheet, name):
             try:
                 with sheet.Lock(name):        # the lock its writer holds (an adoption's, N5): judged, then unlinked
                     if _pointer_stale(sheet, name) and _pointer_old(sheet, name):
@@ -2985,7 +2992,7 @@ def sweep_overrides():
         for name in names:
             sid, ext = os.path.splitext(name)
             ledgers = sub == sminos.SUBAGENT_STATES and not ext and os.path.isdir(os.path.join(d, name))
-            if not (ext == ".json" or ledgers) or not sminos.UUID_RE.fullmatch(sid):
+            if not (ext == ".json" or ledgers) or not sminos.UUID_RE.fullmatch(sid) or _passing(sid):
                 continue
             if sub in ("launch", sminos.CONFIG_DIRS) and sheet.holds_role(sid):
                 continue   # where the sheet's sweep looks for the transcript (sweep_sheets), a keeper's too (C8)

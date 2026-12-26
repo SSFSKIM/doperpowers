@@ -3,6 +3,9 @@
 channels, subagents, the hub's verdict on its move, the uplink, the check. The rig is home_rig.py's."""
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
+import datetime
+import io
 import json
 import os
 import subprocess
@@ -21,10 +24,12 @@ import test_task_delivery as task_delivery  # noqa: E402
 import test_tasks_telling as telling  # noqa: E402
 import sminos_audience as audience  # noqa: E402
 import sminos_channels as channels  # noqa: E402
+import sminos_control as control  # noqa: E402
 import sminos_doors as doors  # noqa: E402
 import sminos_home as H  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_marker as marker  # noqa: E402
+import sminos_members as members  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
 import sminos_words as words  # noqa: E402
@@ -220,7 +225,7 @@ class Hub(Two):
         self.move()
         self.at("ma")
         self.assertEqual(H.transferred(self.sid, OP)["state"], "waiting")
-        self.assertEqual([sid for sid, _ in H.untaken()], [self.sid])
+        self.assertEqual([sid for sid, _, _ in H.untaken()], [self.sid])
         self.up("ma")
         self.assertEqual(H.untaken(), [])
         self.assertEqual(H.transferred(self.sid, OP)["state"], "taken")
@@ -236,7 +241,7 @@ class Hub(Two):
         with self.on("ma"):
             self.assertEqual(H.transferred(self.sid, OP)["state"], "refused")
         self.at("mb")
-        self.assertTrue(H.upload_waits(self.p, self.sid))
+        self.assertEqual(H.held_from(self.p, self.sid), 1)
         self.assertFalse(H.moved_seen(self.sid, OP)["seen"], "what the hub refused is nowhere but at the source")
         self.bound[self.sid] = ("ma", 0)
         with self.on("ma"):
@@ -248,7 +253,7 @@ class Hub(Two):
             self.assertEqual(H.transferred(self.sid, OP)["state"], "taken")
         self.sync()
         self.assertTrue(H.moved_seen(self.sid, OP)["seen"])
-        self.assertFalse(H.upload_waits(self.p, self.sid))
+        self.assertEqual(H.held_from(self.p, self.sid), 0)
         self.sync()
         mine = self.hub[self.p.id, "mb/" + self.sid]
         self.assertEqual((mine[0]["kind"], mine[0]["home"]), ("joined", 1))
@@ -287,6 +292,260 @@ class Hub(Two):
         self.sync()
         H.moved_seen(self.sid, OP)
         self.assertIn(w, drawn())
+
+    def test_a_moved_stays_here_until_the_endpoint_and_the_hub_say_they_take_one(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("ma")
+        hl = hublog.HubLog(self.p, {"key": None, "machine": "ma"})
+        hl.on_have({"t": "have", "project": self.p.id, "have": {}, "stream": "s"})
+
+        def drawn():
+            S.forget_caches()
+            hl.undraw()
+            return [e["kind"] for f, _ in hl.uploads() for e in f["events"] if e["writer"] == "ma/" + self.sid]
+        self.assertEqual(("moved" in drawn(), "joined" in drawn()), (False, True))
+        audience.keep_capabilities(["moved"])
+        os.makedirs(os.path.dirname(S.org_path()), exist_ok=True)
+        S.write_json(S.org_path(), {"hub_connected": True})
+        self.assertNotIn("moved", drawn())
+        S.write_json(S.org_path(), {"hub_takes_moved": True})
+        self.assertIn("moved", drawn())
+
+
+class Judged(Two):
+    """What of its mail is owed again, by what was handed over and what its conversations hold."""
+
+    def held(self):
+        H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+        self.stops()
+
+    def owed(self):
+        self.held()
+        return [x["seq"] for x in H.export(self.sid, OP)["owed"]]
+
+    def test_a_frame_quoted_in_a_message_is_no_delivery_of_the_one_it_names(self):
+        self.begin()
+        w = S.writer_id(self.sender)
+        head = "[sminos chat %s %s from x → @you]" % (self.p.name, S.event_ref({"writer": w, "seq": 2}))
+        self.say_to(self.sid, "look at this\n\n%s\nm-9 a sample" % head)
+        self.tick()
+        self.read(self.sid)
+        H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+        self.say_to(self.sid, "m-1")
+        self.stops()
+        self.assertEqual([x["seq"] for x in H.export(self.sid, OP)["owed"]], [2])
+
+    def test_two_messages_read_in_one_push_are_both_read(self):
+        self.begin()
+        one, two = self.say_to(self.sid, "m-0"), self.say_to(self.sid, "m-1")
+        with open(S.transcript_now(self.sid), "a") as f:
+            f.write(json.dumps({"type": "attachment", "sessionId": self.sid, "attachment": {
+                "type": "queued_command", "prompt": "x", "origin": {
+                    "kind": "peer", "body": frame(self.p, one) + "\n\n" + frame(self.p, two)}}}) + "\n")
+        self.assertEqual(self.owed(), [])
+
+    def test_an_old_message_handed_over_just_now_and_not_read_is_owed(self):
+        self.begin()
+        S.log_append(self.p, S.writer_id(self.sender), "say", **{
+            "from": "peer", "to": [{"session": self.sid, "alias": "alpha"}], "text": "m-0",
+            "ts": "2026-01-01T00:00:00.000Z"})
+        self.tick()
+        self.assertEqual(self.got(), ["m-0"])
+        self.assertEqual(self.owed(), [1])
+
+    def test_one_inherited_from_an_earlier_session_and_not_read_is_owed_and_delivered(self):
+        self.begin()
+        old = str(uuid.uuid4())
+        e = S.log_append(self.p, S.writer_id(self.sender), "say", **{
+            "from": "peer", "to": [{"session": old, "alias": "alpha"}], "text": "m-0"})
+        path = S.project_path(self.p, "delivered", self.sid + ".json")
+        S.write_json(path, {S.carry_slot(old, e): S._entry(0, e["seq"])})
+        H._carry(self.sid)
+        self.tick()
+        self.assertEqual(self.got(), ["m-0"])
+        self.sync()
+        self.move()
+        self.sync()
+        self.tick()
+        self.assertEqual(self.got(), ["m-0"])
+
+    def test_a_subagents_message_its_queue_lost_is_told_it_again_where_the_session_lives_now(self):
+        self.begin()
+        self.sync()
+        folder = os.path.join(os.path.dirname(S.transcript_now(self.sid)), self.sid, "subagents")
+        os.makedirs(folder)
+        open(os.path.join(folder, "agent-%s.jsonl" % AGENT), "w").close()
+        told = []
+
+        def post(sock, body, *_):
+            if body["op"] == "peer-tell":
+                told.append((body["agentId"], [x for x in body["text"].split("\n") if x.startswith("m-")]))
+            return 200, {"ok": True}
+
+        def bridged():
+            os.makedirs(os.path.dirname(control.B.endpoint(self.sid)), exist_ok=True)
+            open(control.B.endpoint(self.sid), "w").close()
+        with mock.patch.object(control, "post_command", post):
+            bridged()
+            for n in range(2):
+                self.say_to(self.sid, "m-%d" % n, to=[{"session": self.sid, "alias": "alpha", "agent": AGENT}])
+            for _ in range(3):
+                self.tick()
+            self.assertEqual(told, [(AGENT, ["m-0"]), (AGENT, ["m-1"])])
+            self.move()
+            bridged()
+            self.sync()
+            for _ in range(3):
+                self.tick()
+            self.assertEqual(told[2:], [(AGENT, ["m-0"]), (AGENT, ["m-1"])])
+            self.assertEqual(self.got(), [])
+
+    def test_one_bound_to_the_machine_it_was_sent_on_is_owed_after_the_move_by_the_daemons_index_too(self):
+        self.begin()
+        H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+        self.say_to(self.sid, "m-0", to=[{"session": self.sid, "alias": "alpha", "instance": S.instance_id()}])
+        H.release(self.sid, OP)
+        self.sync()
+        self.move()
+        self.sync()
+        logs = members.Logs()
+        logs.sync(self.p)
+        self.assertIn(self.sid, logs.delivery(self.p.home).recipients())
+        self.assertEqual([e["text"] for e in logs.delivery(self.p.home, self.sid).owed(self.sid, {})], ["m-0"])
+        self.assertTrue(logs.addressed_past(self.p.home, self.sid, {}))
+
+
+class CutAgain(Two):
+    """What a caller that ended at the wrong moment, or a pass that ran in between, finds."""
+
+    def gated(self, op=OP):
+        H.hold(self.sid, op, {"machine": "mb", "ref": "r"})
+        self.stops()
+        H.export(self.sid, op)
+        self.carry(op)
+        with self.on("mb"):
+            H.install(self.sid, op)
+
+    def test_the_destination_hears_no_commit_in_a_move_the_source_can_still_undo(self):
+        self.begin()
+        self.sync()
+        self.gated()
+        with self.on("mb"):
+            self.assertFalse(H.moved_seen(self.sid, OP)["seen"])
+        H.transfer(self.sid, OP)
+        with self.on("mb"):
+            self.assertFalse(H.moved_seen(self.sid, OP)["seen"])
+        self.sync()
+        with self.on("mb"):
+            self.assertTrue(H.moved_seen(self.sid, OP)["seen"], "the source's own word, in the log")
+            self.assertFalse(H.moved_seen(self.sid, "op-2")["seen"])
+
+    def test_there_and_back_and_there_before_the_hub_heard_anything(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.move("op-2", "mb", "ma")
+        self.move("op-3", "ma", "mb")
+        self.at("ma")
+        self.assertEqual([H.transferred(self.sid, op)["state"] for op in (OP, "op-3")], ["waiting"] * 2)
+        for _ in range(4):
+            self.sync()
+        self.assertEqual(self.bound[self.sid], ("mb", 3))
+        self.assertEqual([e["kind"] for v in self.hub.values() for e in v if e["kind"] == "void"], [])
+        self.at("ma")
+        self.assertEqual([H.transferred(self.sid, op)["state"] for op in (OP, "op-3")], ["taken"] * 2)
+        self.assertEqual(H.untaken(), [])
+        self.at("mb")
+        self.assertEqual(H.transferred(self.sid, "op-2")["state"], "taken")
+        self.assertNotIn("awaits", marker.read(self.sid))
+
+    def test_taking_it_off_the_destination_again_leaves_there_what_was_put_back(self):
+        self.begin()
+        with self.on("mb"):
+            path = S.project_path(self.p, "delivered", self.sid + ".json")
+            S.write_json(path, {"mb/x": {"settled": 9}})
+        self.gated()
+        with self.on("mb"):
+            with mock.patch.object(H, "_unmark", side_effect=OSError("ended here")), self.assertRaises(OSError):
+                H.uninstall(self.sid, OP)
+            H.uninstall(self.sid, OP)
+            with open(path) as f:
+                self.assertEqual(json.load(f), {"mb/x": {"settled": 9}})
+            self.assertEqual(marker.read(self.sid), {})
+
+    def test_an_undo_asked_for_again_after_all_of_it_was_done(self):
+        self.begin()
+        self.gated()
+        H.retake(self.sid, OP)
+        self.restarted()
+        H.release(self.sid, OP)
+        self.assertEqual(H.retake(self.sid, OP), {"back": True})
+        with self.assertRaises(H.Refused):
+            H.retake(self.sid, "op-2")
+
+    def test_a_moved_written_again_and_not_noted_is_the_one_that_counts(self):
+        self.begin()
+        self.sync()
+        self.bound[self.sid] = ("mz", 0)
+        self.move()
+        self.sync()
+        self.at("ma")
+        self.bound[self.sid] = ("ma", 0)
+        with mock.patch.object(H, "_mark", side_effect=OSError("ended here")), self.assertRaises(OSError):
+            H.transfer(self.sid, OP)
+        self.up("ma")
+        H.transfer(self.sid, OP)
+        self.assertEqual([e["kind"] for e in self.own(self.sid)].count("moved"), 2)
+        self.assertEqual(H.transferred(self.sid, OP)["state"], "taken")
+
+    def test_its_member_frame_is_kept_before_anybody_can_read_that_it_moved(self):
+        self.begin()
+        self.sync()
+        self.gated()
+        real = H._moves
+
+        def cut(*a):
+            real(*a)
+            raise OSError("ended here")
+        with mock.patch.object(H, "_moves", cut), self.assertRaises(OSError):
+            H.transfer(self.sid, OP)
+        self.assertFalse(self.member(self.sid).local)
+        [(sid, x, here)] = H.untaken()
+        self.assertEqual((sid, x["member"]["session"], here), (self.sid, self.sid, False))
+
+    def test_no_sweep_takes_a_transcript_out_of_its_place_for_the_sessions_end(self):
+        self.begin()
+        kept = os.path.join(S.root(), "sessions", self.sid + ".json")
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        S.write_json(kept, {"project": self.p.id})
+        bridge = os.path.join(S.root(), "bridge", self.sid + ".json")
+        os.makedirs(os.path.dirname(bridge), exist_ok=True)
+        S.write_json(bridge, {})
+        os.utime(bridge, (1, 1))
+        H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+        self.stops()
+        t = S.transcript_now(self.sid)
+        os.rename(t, t + ".away")
+        S.forget_caches()
+        self.daemon.sweep_overrides()
+        self.daemon.sweep_bridges()
+        self.assertTrue(os.path.exists(kept) and os.path.exists(bridge))
+
+    def test_an_arrival_said_again_changes_no_record(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("mb")
+        path = records.record_path(self.sid)
+        real = S.write_json
+
+        def write(p, *a, **kw):
+            self.assertNotEqual(p, path)
+            return real(p, *a, **kw)
+        with mock.patch.object(S, "write_json", write):
+            H.arrived(self.sid, OP)
 
 
 class Uplinked(Two):
@@ -368,6 +627,88 @@ class Uplinked(Two):
         self.assertEqual(kinds(True), [("mb", "joined"), ("mb", "moved")], "the hub kept it where it was")
 
 
+class Family(Two):
+    """Who started whom, once one of them lives on another machine: said with its machine, from either end."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin()
+        self.other, self.other_proc = self.opened("beta", inbox=True)
+        for m in ("mb", "ma"):
+            with self.on(m):
+                for sid in (self.sid, self.other):   # the endpoint's word of each: the whole org may see it
+                    d = audience._held_for_write()
+                    d.setdefault("sessions", {})[sid] = {"owners": ["m1"], "members": None, "policyRev": 0}
+                    audience._write_audiences(d)
+
+    def started(self, child, spawner):
+        path = records.record_path(child)
+        with open(path) as f:
+            rec = json.load(f)
+        S.write_json(path, {**rec, "source": "launch", "basis": "launch",
+                            "origin": {"kind": "sminos-spawn", "spawnerSession": spawner}})
+        self.reconcile()
+
+    def edge(self, child, org=True):
+        S.forget_caches()
+        row = next(S.member_json(m, self.p, private=not org) for m in S.view_of(self.p).members if m.session == child)
+        return (row["origin"] or {}).get("spawnerSession"), row["by_machine"]
+
+    def test_a_child_that_stays_names_the_machine_its_parent_lives_on_now(self):
+        self.started(self.other, self.sid)
+        self.assertEqual(self.edge(self.other), (self.sid, None))
+        self.sync()
+        self.move()
+        self.at("ma")
+        self.tick()
+        self.assertEqual((self.edge(self.other), self.edge(self.other, org=False)), ((self.sid, "mb"),) * 2)
+        last = [e for e in self.own(self.other) if e["kind"] == "joined"][-1]
+        self.assertEqual((last["origin"]["spawnerSession"], last["by_machine"]), (self.sid, "mb"), "and publishes it")
+        self.sync()
+        self.sync()
+        self.at("mb")
+        self.assertEqual(self.edge(self.other), (self.sid, "mb"))
+        self.move("op-2", "mb", "ma")
+        self.at("ma")
+        self.tick()
+        self.assertEqual(self.edge(self.other), (self.sid, None), "back beside it, as it was")
+
+    def test_a_child_that_moved_names_the_machine_its_parent_stayed_on(self):
+        self.started(self.sid, self.other)
+        self.sync()
+        self.move()
+        self.sync()
+        self.at("mb")
+        self.assertEqual(self.edge(self.sid), (self.other, "ma"))
+        joined = [e for e in self.own(self.sid) if e["writer"].startswith("mb/")][0]
+        self.assertEqual((joined["origin"]["spawnerSession"], joined["by_machine"]), (self.other, "ma"))
+        self.move("op-2", "mb", "ma")
+        self.at("ma")
+        self.assertEqual(self.edge(self.sid), (self.other, None))
+        self.assertEqual(records.read(self.sid)["origin"]["spawnerSession"], self.other)
+
+    def test_every_listing_of_the_machine_it_left_shows_it_once_and_not_as_its_own(self):
+        self.sync()
+        self.move()
+        self.sync()
+        self.sync()
+        with self.on("mb"):
+            for more in ((), ("ended",)):
+                if more:
+                    S.lifecycle(self.p, self.sid, "retired", reason="ended")
+                    self.sync()
+                self.at("ma")
+                for argv in ([], ["--all"], ["--stopped"], ["--org"], ["--org", "--all"]):
+                    S.forget_caches()
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                        S.main(["list", "--project", self.p.id, "--json", *argv])
+                    rows = [(r["machine"], r["local"]) for r in json.loads(out.getvalue())
+                            if r["session"] == self.sid]
+                    self.assertIn(rows, ([("mb", False)], [] if more else None), (argv, more))
+                self.at("mb")
+
+
 class Board(Two):
     """The Task Board of the machine the asker left (it stays there, with its tasks)."""
 
@@ -396,8 +737,14 @@ class Board(Two):
                          [(self.sid, None), (self.sid, AGENT)])
         self.sync()
         self.at("mb")
-        self.tick()
-        self.assertEqual(len(self.inbox(self.sid)), 2)
+        told = []
+        os.makedirs(os.path.dirname(control.B.endpoint(self.sid)), exist_ok=True)
+        open(control.B.endpoint(self.sid), "w").close()
+        with mock.patch.object(control, "post_command", lambda _s, body, *_: told.append(body) or (200, {"ok": True})):
+            for _ in range(3):
+                self.tick()
+        self.assertEqual([(b["op"], b["agentId"]) for b in told if b["op"] == "peer-tell"], [("peer-tell", AGENT)])
+        self.assertEqual(len(self.inbox(self.sid)), 1, "the session's own")
         self.assertIsNone(H.asked_elsewhere(self.tid), "that board's notices say they are closed")
 
     def test_its_thread_is_kept_no_longer_than_a_month_for_a_board_that_never_answers(self):
@@ -498,6 +845,18 @@ class Older(Two):
         row = next(m for m in json.loads(self.old("list", "--json", "--project", self.p.id))
                    if m["session"] == self.sid)
         self.assertEqual(row["machine"], "mb")
+        with self.on("mb"):
+            at = marker.read(self.sid)["after"]
+            said = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=1.5)
+            later = said.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (said.microsecond // 1000)
+            self.assertLess(at, later)     # as if the new home's clock were behind the old one's
+            S.write_json(marker.path_of(self.sid), dict(marker.read(self.sid), after=later))
+            self.reconcile()
+            joins = len(self.joins(self.sid))
+            time.sleep(1.6)
+            self.reconcile()
+            self.reconcile()
+            self.assertEqual(len(self.joins(self.sid)), joins + 1, "said once more by a clock that has passed it")
         self.at("ma")
         self.live(sid=self.sid)          # a process of it by hand, and the older copy's passes over it
         self.old("list", "--json")

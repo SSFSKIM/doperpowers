@@ -1370,10 +1370,15 @@ class HubLog:
                 if dead[writer].get("final") or last <= dead[writer]["last"]:
                     continue
                 voided[writer] = self.revive(writer, dead[writer])
-            if writer in self.stuck or last <= self.sent.get(writer, 0) or self.awaits_move(writer):
+            if writer in self.stuck or last <= self.sent.get(writer, 0):
                 continue
+            waits = self.awaits_move(writer)
             voids = voided.get(writer, ())
             for e in sorted(self.events_past(path, self.sent.get(writer, 0)), key=lambda e: e["seq"]):
+                if waits and sminos.threads_module().home_of(e) >= waits:
+                    break
+                if e["kind"] == "moved" and not sminos.home_module().hub_takes_moved():
+                    break   # an older endpoint or hub would store it and move nothing: it goes once they say they do
                 if e["seq"] in voids:
                     e = self.void_of(e)
                     if e is None:
@@ -1428,17 +1433,22 @@ class HubLog:
         for writer, (last, _) in self.writers(own=True).items():
             if not self.own(writer) or writer in self.stuck or last <= self.sent.get(writer, 0):
                 continue
-            if writer in dead and (dead[writer].get("final") or last <= dead[writer]["last"]) \
-                    or self.awaits_move(writer):
+            if writer in dead and (dead[writer].get("final") or last <= dead[writer]["last"]):
                 continue
+            waits = self.awaits_move(writer)
+            if waits:
+                past = self.events_past(self.writers(own=True)[writer][1], self.sent.get(writer, 0))
+                if not past or sminos.threads_module().home_of(min(past, key=lambda e: e["seq"])) >= waits:
+                    continue
             return True
         return False
 
     def awaits_move(self, writer):
-        """Whether the writer's session moved to this machine and the hub may not know it yet: what it writes here is
-        kept until this log holds the `moved` of the machine it left, since the hub refuses what comes before it."""
+        """The number of the home from which on the writer's events wait here, 0 for none: its session moved to this
+        machine and the hub may not know it yet, so what it writes here is kept until this log holds the `moved` of
+        the machine it left, since the hub refuses what comes before it."""
         sid = sminos.writer_session(writer)
-        return bool(sid) and sminos.home_module().upload_waits(self.project, sid)
+        return sminos.home_module().held_from(self.project, sid) if sid else 0
 
     def undraw(self):
         """The draw dropped: a frame drawn and not sent is drawn again, from
