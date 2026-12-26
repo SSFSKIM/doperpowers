@@ -651,7 +651,7 @@ def _scratch_project(real, raw, caller):
         why = "it is in no project (no .smns and no project's git remote decides it), and the calling session is in " \
               "none of the org's projects either, so the thread would belong to none"
     else:
-        held = trust.held_project(real)
+        held = trust.held_project(real, whole=False)   # trust itself asks the whole
         if held is None:
             return caller
         why = "it is in no project, and it holds the checkout of one (%s)" % held.name

@@ -45,6 +45,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import stat
 import sys
 import time
@@ -292,14 +293,17 @@ def never(path):
     return ""
 
 
-def held_project(path):
+def held_project(path, whole=True):
     """A project checked out beneath `path` on this machine, or None: a
-    folder that holds checkouts is no scratch folder."""
+    folder that holds checkouts is no scratch folder. Asked of the
+    registrations, then (`whole`: seconds) of every checkout this machine
+    knows."""
     for p in sminos.known_projects():
         roots = [p.root] + [loc.path for loc in sminos.declared_here(p.id)]
         if any(r and not sminos.withheld(r) and holds(path, os.path.realpath(r)) for r in roots):
             return p
-    return None
+    at = next((c["real"] for c in policy.peer_checkouts() if holds(path, c["real"])), "") if whole else ""
+    return sminos.resolve_project(at) if at else None
 
 
 def belongs(path, project, scratch):
@@ -328,6 +332,7 @@ GRANTS_RE = re.compile(r"(hooks|mcp[-_]?servers|allowed[-_]?tools|permission[-_]
 RUNS_RE = re.compile(r"!`|^\s*(?:```|~~~)!", re.M)
 RUN_RE = re.compile(r"!`([^`]*)`|^\s*(?:```|~~~)!(.*?)(?:```|~~~|\Z)", re.M | re.S)
 ROOT_RE = re.compile(r"\$\{?(?:CLAUDE_PROJECT_DIR|CLAUDE_PLUGIN_ROOT|CLAUDE_SKILL_DIR|PWD)\}?/?")
+QUOTED_RES = (re.compile(r'"([^"\n]+)"'), re.compile(r"'([^'\n]+)'"))
 WORD_RES = (re.compile(r"[^\s\"'`;|&()<>=,]+"), re.compile(r"[^\s\"'`;|&()<>=,:{}\[\]]+"))
 
 
@@ -338,6 +343,18 @@ def _canon(value):
 def _short(text, limit=90):
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _words(text):
+    """What in a command's text may be a file's path: each word, quoted or
+    escaped as a shell reads it, bare within any punctuation, and the whole."""
+    yield text.strip()
+    try:
+        yield from shlex.split(text)
+    except ValueError:
+        pass
+    for pattern in QUOTED_RES + WORD_RES:
+        yield from pattern.findall(text)
 
 
 def _strings(value):
@@ -372,7 +389,7 @@ class Brought:
 
     def __init__(self, top, beneath=True):
         self.top, self.items, self.deadline = top, {}, time.monotonic() + SCAN_MAX_S
-        self.seen, self.scope = set(), ""
+        self.seen, self.scope, self.hooks_off = set(), "", False
         repo = sminos._checkout_root(top)
         home = os.path.realpath(sminos.home_dir())
         self.bases = [top] + ([repo] if repo and repo != top else [])
@@ -395,6 +412,8 @@ class Brought:
     def has(self, item):
         """Whether a session here meets the item of another folder's: at the
         same subfolder, or everywhere."""
+        if self.hooks_off and item[1][0] == "hook":
+            return False   # written here, and not run
         return item in self.items or ("", item[1]) in self.items
 
     def tick(self):
@@ -469,6 +488,12 @@ class Brought:
             if rel.casefold().startswith("worktrees" + os.sep) and ".git" in names:
                 continue   # a linked worktree kept there: its own folder to be trusted or not
             loaded = loaded or ".claude-plugin" in names   # a plugin: its hooks name files anywhere in it
+            if not rel:
+                found = {e.name.casefold(): e.path for e in entries}
+                local, shared = (self.json(found[n]) if n in found else None
+                                 for n in ("settings.local.json", "settings.json"))
+                self.settings(local, base)
+                self.settings(shared, base, over=local or {})
             for e in entries:
                 low, at = e.name.casefold(), os.path.join(rel, e.name)
                 try:
@@ -480,7 +505,7 @@ class Brought:
                 elif is_dir and low != ".git":
                     stack.append((e.path, at, loaded or low in LOADED_DIRS))
                 elif not rel and low in ("settings.json", "settings.local.json"):
-                    self.settings(e.path, base)
+                    continue
                 elif low == ".mcp.json":
                     self.servers(e.path, base)
                 elif loaded or low in LOADED_NAMES:
@@ -523,8 +548,8 @@ class Brought:
         the same thing."""
         for text in _strings(value):
             text = ROOT_RE.sub("", text)
-            for word in dict.fromkeys(w for words in WORD_RES for w in words.findall(text)):
-                if len(word) > 1024 or "\0" in word:
+            for word in dict.fromkeys(_words(text)):
+                if not word or len(word) > 1024 or "\0" in word:
                     continue
                 for at in dict.fromkeys(list(bases) + self.bases):
                     # A quoted root ("$CLAUDE_PROJECT_DIR"/x) leaves its file's name a leading slash.
@@ -558,10 +583,14 @@ class Brought:
                 self.add(("setting", key, _canon(value)), "setting %s" % _short(key))
                 self.named(value, base)
 
-    def settings(self, path, base):
-        doc = self.json(path)
+    def settings(self, doc, base, over=None):
+        """A settings file's items; `over`, the file whose word stands over
+        this one's (settings.local.json's): what it sets again, or turns
+        off, is not what applies. Hooks and rule lists add up."""
         if doc is None:
             return
+        over = over or {}
+        self.hooks_off = self.hooks_off or doc.get("disableAllHooks") is True
         singly = {"env": ("variable", "environment variable", dict), "mcpServers": ("server", "MCP server", dict),
                   "enabledPlugins": ("plugin", "plugin", dict),
                   "extraKnownMarketplaces": ("marketplace", "plugin marketplace", dict),
@@ -570,10 +599,13 @@ class Brought:
             if key == "hooks" and isinstance(value, dict):
                 self.hooks(value, base)
             elif key == "permissions" and isinstance(value, dict):
-                self.permissions(value, base)
+                upper = over.get(key) if isinstance(over.get(key), dict) else {}
+                self.permissions({k: v for k, v in value.items() if isinstance(v, list) or k not in upper}, base)
             elif key in singly and isinstance(value, singly[key][2]):
+                if isinstance(value, dict) and isinstance(over.get(key), dict):
+                    value = {k: v for k, v in value.items() if k not in over[key]}
                 self.each(singly[key][0], singly[key][1], value, base)
-            else:
+            elif key not in over:
                 self.other({key: value}, base)
 
     def hooks(self, events, base):
@@ -641,12 +673,12 @@ def main_checkout(path, project, projects, ledger):
     return others[0] if len(others) == 1 else ""
 
 
-def refuse_brought(path, project, projects, ledger):
-    """Refused, naming each, where the folder brings what the project's main
+def refuse_brought(path, brought, project, projects, ledger):
+    """Refused, naming each, where the folder brings (`brought`) what the project's main
     checkout does not have. The main checkout it was compared with, or ""
     where it brings nothing."""
     entry = kept_entry(projects.get(unicodedata.normalize("NFC", path)))
-    mine = {**Brought(path).items, **{("", k): v for k, v in entry.items()}}
+    mine = {**brought.items, **{("", k): v for k, v in entry.items()}}
     if not mine:
         return ""
     main = main_checkout(path, project, projects, ledger)
@@ -725,7 +757,8 @@ def trust(cwd, project, env, scratch=False):
         config = config_file(env)
         with _ledger() as held:
             projects = read_config(config).get("projects", {})
-            main = refuse_brought(path, project, projects, held)
+            brought = Brought(path)
+            main = refuse_brought(path, brought, project, projects, held)
             checked = [(unicodedata.normalize("NFC", p), projects.get(unicodedata.normalize("NFC", p)))
                        for p in (path, main) if p]
             before = {}
@@ -733,6 +766,9 @@ def trust(cwd, project, env, scratch=False):
             def guard():
                 if not folder.same():
                     raise Refused("it was moved or replaced while it was being checked")
+                # What a session started here meets at once, read again (its subfolders take too long under the lock).
+                if Brought(path, beneath=False).items != {k: v for k, v in brought.items.items() if k[0] == ""}:
+                    raise Refused("what it brings changed while it was being checked")
 
             def tell(projects):
                 entry = projects.get(key)

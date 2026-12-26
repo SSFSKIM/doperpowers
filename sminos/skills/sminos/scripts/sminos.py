@@ -19721,7 +19721,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         argv = claude_args(alias, model, merged, effort, engine_worktree, permission_mode, agent=agent) + [task_text]
         short, banner = run_claude_bg(argv, launch_cwd, settings)
         untrusted = ""
-        if not short and NOT_TRUSTED in banner:
+        if not short and refused_untrusted(banner):
             launch_cwd, short, banner, untrusted = trusted_launch(argv, launch_cwd, settings, project,
                                                                   scratch=placed_in is not None)
         if not short:
@@ -19734,7 +19734,7 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
                 die("spawn: the launcher (claude --bg) was started here and named no job (%s): a session may have "
                     "started all the same; no outcome is reported for it, so the machine that asked says it is not "
                     "known: sminos list here shows whether one runs" % why, 1)
-            if NOT_TRUSTED in banner:
+            if refused_untrusted(banner):
                 die("spawn: no session was started: Claude Code on this machine (%s) has not been told to trust %s, "
                     "and sminos did not do so itself (%s). Run `claude` in that directory there once and accept its trust prompt, "
                     "then spawn again" % (host_name(), launch_cwd, untrusted), 1)
@@ -19887,6 +19887,14 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
 NOT_TRUSTED = "Workspace not trusted"   # Claude Code's words for a folder it was not told to trust
 
 
+def refused_untrusted(banner):
+    """Whether a launch (run_claude_bg's output) was refused because the
+    folder is not trusted: the launcher's own words and its exit above 0. One
+    stopped at its bound carries its whole command, the task's words too, and
+    may have started a session."""
+    return NOT_TRUSTED in banner and (getattr(banner, "status", None) or 0) > 0
+
+
 def trusted_launch(argv, cwd, settings, project, scratch=False):
     """The launch `argv` made again in `cwd`, which Claude Code refused as
     not trusted, once it was told to trust it (sminos_trust.trust: the
@@ -19903,7 +19911,7 @@ def trusted_launch(argv, cwd, settings, project, scratch=False):
         for pause in (0, 2):   # a process holding the config from before the write reads it again within a second
             time.sleep(pause)
             short, banner = run_claude_bg(argv, real, settings)
-            if short or NOT_TRUSTED not in banner:
+            if short or not refused_untrusted(banner):
                 break
     finally:
         if not short and not banner.unanswered():   # an unanswered launch may have a session running there

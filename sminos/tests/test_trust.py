@@ -269,6 +269,11 @@ class Limits(Rig):
         self.refused(plain, "does not belong to alpha")
         self.refused(self.checkout("other", "beta-1"), "does not belong to alpha", scratch=True)
         self.refused(self.gh, "holds the checkout", scratch=True)
+        second = self.checkout("second", at=Path(self.home, "work", "second"))   # known from a session alone
+        sid = "11111111-2222-4333-8444-555555555555"
+        sminos.log_append(self.alpha, sminos.host_name() + "/" + sid, "joined", machine=sminos.host_name(), session=sid,
+                          cwd=str(second), alias="s", opened="human")
+        self.refused(second.parent, "holds the checkout", scratch=True)
         self.assertEqual(self.trust(plain, scratch=True)[0], str(plain))
 
     def test_the_machine_setting(self):
@@ -426,6 +431,26 @@ class Brings(Rig):
         self.put(demo, ".claude/settings.json", HOOK)
         self.trust(demo)
 
+    def test_a_script_named_in_quotes_is_read(self):
+        for command in ('bash "tools/build project.sh"', "bash 'tools/build project.sh' x", "tools/build\\ project.sh"):
+            for root in (self.main, self.new):
+                self.put(root, ".claude/settings.json", {"hooks": {"Stop": [{"hooks": [{"command": command}]}]}})
+                self.put(root, "tools/build project.sh", "a")
+            self.trust(self.new)[1]()
+            self.put(self.new, "tools/build project.sh", "b")
+            self.refused(self.new, "file tools/build project.sh")
+
+    def test_what_the_main_checkout_turned_off_it_does_not_have(self):
+        shared = {"enabledPlugins": {"a@b": True}, "env": {"X": "1"}, "outputStyle": "s", **HOOK}
+        for root in (self.main, self.new):
+            self.put(root, ".claude/settings.json", shared)
+        self.trust(self.new)[1]()
+        for local, words in (({"enabledPlugins": {"a@b": False}}, "plugin a@b"), ({"env": {"X": "2"}}, "variable X"),
+                             ({"outputStyle": "t"}, "setting outputStyle"), ({"disableAllHooks": True}, "hook PreToolUse")):
+            with self.subTest(local=local):
+                self.put(self.main, ".claude/settings.local.json", local)
+                self.refused(self.new, words)
+
     def test_what_is_read_above_a_subfolder_counts(self):
         sub = self.new / "a/b"
         sub.mkdir(parents=True)
@@ -451,6 +476,17 @@ class Brings(Rig):
                     self.assertRaisesRegex(trust.Refused, "changed what it holds for %s " % folder):
                 self.trust(self.new)
             self.assertEqual(json.loads(Path(trust.ledger_path()).read_text()), {})
+
+    def test_a_file_put_there_during_the_check_is_not_trusted(self):
+        real, before = trust.change, self.config.read_bytes()
+
+        def put(*args):
+            self.put(self.new, ".claude/settings.json", HOOK)
+            return real(*args)
+        with mock.patch.object(trust, "change", side_effect=put), \
+                self.assertRaisesRegex(trust.Refused, "what it brings changed"):
+            self.trust(self.new)
+        self.assertEqual(self.config.read_bytes(), before)
 
     def test_a_write_that_cannot_be_confirmed_is_taken_back_or_kept_on_record(self):
         before, real = self.config.read_bytes(), trust.change
@@ -534,6 +570,12 @@ class Spawns(Rig):
                                    "itself .*hook PreToolUse" % re.escape(str(new)))
         self.assertEqual(self.config.read_bytes(), before)
         self.assertEqual(len(self.launches()), 1)
+
+    def test_a_launch_stopped_at_its_bound_is_no_refusal(self):
+        said = sminos.LaunchOutput("Command '['claude', '--bg', 'why Workspace not trusted?']' timed out", timeout=300)
+        self.assertFalse(sminos.refused_untrusted(said))
+        self.assertFalse(sminos.refused_untrusted(sminos.LaunchOutput("Workspace not trusted", status=0)))
+        self.assertTrue(sminos.refused_untrusted(sminos.LaunchOutput("Workspace not trusted.", status=1)))
 
     def test_a_launch_that_fails_after_all_takes_the_trust_back(self):
         new, before = self.checkout("alpha-new"), self.config.read_bytes()
