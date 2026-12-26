@@ -40,6 +40,16 @@ def launch(m, args, cwd):
     return got.group(1)
 
 
+def spawn(m, args, prompt, cwd):
+    """A thread as another session's SpawnThread opens one: the rig's writer there is its spawner."""
+    who = m.local("writer", "sender", "-")["sender"]
+    code, out = m.run(["sminos", "spawn", "--thread", "--within", "100", "--cwd", cwd, *args, "--", "-"], session=who, stdin=prompt)
+    got = re.search(r'"session": ?"([0-9a-f]{8})', out)
+    if code or not got:
+        raise RuntimeError("no thread was spawned (%s): %s" % (code, out[-800:]))
+    return got.group(1)
+
+
 def session_of(m, short):
     def ask():
         for s in m.local("status")["sessions"]:
@@ -51,7 +61,7 @@ def session_of(m, short):
     return sid
 
 
-def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
+def start(kind, on, scale=1.0, model="haiku", wait=300, say=print, spawned=False):
     m = C.machines()[on]
     sc = scenarios.make(kind.replace("-", "_"), scale)
     run = "%s-%s" % (kind.replace("-", ""), secrets.token_hex(3))
@@ -60,7 +70,8 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
         got = m.local("trees", "make", run)
         cwd, beside = got["one"], got["two"]     # it writes to that one once, by a relative path: named with the first move
     at = time.time()
-    short = launch(m, ["--bg", "--name", "rig-" + run, "--model", model, "--effort", "low",
+    short = spawn(m, ["--alias", "rig-" + run, "--model", model, "--effort", "low"], sc["prompt"], cwd) if spawned else \
+        launch(m, ["--bg", "--name", "rig-" + run, "--model", model, "--effort", "low",
                        *(["--settings", os.path.join(m.root, sc["settings"])] if sc.get("settings") else []), sc["prompt"]],
                    cwd)
     sid = session_of(m, short)

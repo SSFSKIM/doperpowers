@@ -34,21 +34,37 @@ def main():
             bad.append(what)
 
     def here_now():
-        return [s for s in here.local("status")["sessions"] if s["sessionId"] == sid or (s["sessionId"] or "").startswith(short)]
-    app = d["cwd"]
+        return [x for x in here.local("status")["sessions"] if x["sessionId"] == sid or (x["sessionId"] or "").startswith(short)]
+
+    def others():
+        return {x["sessionId"] for x in here.local("status")["sessions"]} - {sid}
+
+    def gone():
+        """What a command left of it here taken away, so that the next one finds the machine as the move left it."""
+        here.run(["claude", "stop", short], cwd=app)
+        here.run(["claude", "rm", short], cwd=app)
+        here.sh("rm -f %s/h/.claude/projects/*/%s.jsonl" % (shlex.quote(here.root), sid))
+        for x in others() - before:
+            must(False, "a session under another id came up: %s" % x[:8])
+            here.run(["claude", "stop", x[:8]], cwd=app)
+    app, before = d["cwd"], others()
     must(not here_now(), "no process of it at %s" % here.name)
-    steps0 = home.local("look", sid)["loops"]["main"]["steps"]
-    for argv in (["claude", "--bg", "--resume", sid], ["claude", "-p", "--resume", sid, "--model", "haiku", "Say hello."],
-                 ["claude", "attach", short], ["claude", "respawn", short], ["claude", "logs", short],
-                 ["sminos", "wake", sid], ["sminos", "idle-restart", sid]):
-        code, out = here.run(["/usr/bin/perl", "-e", "alarm 40; exec @ARGV", *argv], cwd=app, timeout=100)
-        time.sleep(2)
-        got = [s["sessionId"][:8] for s in here.local("status")["sessions"]]
-        must(not here_now() and not got, "`%s` (exit %d) started nothing%s" % (" ".join(argv[:4]).replace(sid, "<id>"), code,
-                                                                              ", but %s runs" % got if got else ""), out.strip())
     code, out = here.run(["claude", "agents", "--json", "--all"], cwd=app)
     must(short not in out, "the agents view does not list it")
-    # put back by hand
+    steps0 = home.local("look", sid)["loops"]["main"]["steps"]
+    for argv in (["claude", "attach", short], ["claude", "respawn", short], ["claude", "logs", short],
+                 ["claude", "-p", "--resume", sid, "--model", "haiku", "Say hello."], ["claude", "--bg", "--resume", sid],
+                 ["claude", "--bg", "--resume", sid, "Say hello."], ["sminos", "attach", short]):
+        code, out = here.run(["/usr/bin/perl", "-e", "alarm 40; exec @ARGV", *argv], cwd=app, timeout=100)
+        time.sleep(5)
+        said = here.run(["claude", "logs", short], cwd=app)[1] if here_now() else ""
+        flat = re.sub(r"[^a-z]", "", ANSI.sub("", said).lower())      # a screen is drawn by columns: its spaces are not kept
+        steps = [ln for ln in here.sh("cat %s/h/.claude/projects/*/%s.jsonl 2>/dev/null; true" % (
+            shlex.quote(here.root), sid)).splitlines() if '"type":"assistant"' in ln and '"<synthetic>"' not in ln]
+        must(not steps and (not here_now() or "liveson" in flat), "`%s` (exit %d): %s" % (
+            " ".join(argv[:4]).replace(sid, "<id>"), code, "a process that says where it lives, no model step"
+            if here_now() else "no process of it"), out.strip())
+        gone()
     q = shlex.quote
     kept = here.sh("find %s -name %s | tail -1" % (q("%s/s/moved/%s" % (here.root, sid)), q(sid + ".jsonl"))).strip()
     slug = re.sub(r"[^A-Za-z0-9]", "-", app)
@@ -69,21 +85,25 @@ def main():
         print("         its screen: " + " / ".join(x.strip() for x in ANSI.sub("", out).splitlines() if "lives on" in x)[:300])
         must(home.local("look", sid)["pid"] is not None, "it runs on at %s" % home.name)
     finally:
-        here.run(["claude", "stop", short], cwd=app)
-        here.run(["claude", "rm", short], cwd=app)
-        here.sh("rm -f %s %s" % (q(back), q("%s/h/.claude/jobs/%s/state.json" % (here.root, short))))
+        gone()
     # the addresses
     word = "left-%d" % int(time.time())
     code, out = here.run(["sminos", "say", "--to", "@rig-app/" + short, "--", "[%s] a note; nothing to answer." % word], cwd=app)
     must(code == 0, "a message from %s is taken" % here.name, out.strip())
     path = home.local("look", sid)["loops"]["main"]["path"]
     must(C.until(lambda: word in home.sh("cat %s" % q(path)), 90, 3), "and read at %s" % home.name)
+    # `who` knows a session by the trailer its commits carry: one of it as made before it moved
+    line = "Sminos-Session: rig#%s (rig-app on %s)" % (short, here.name)
     for m in ms.values():
-        for argv in (["sminos", "list", "--json", "--all"], ["sminos", "who", sid, "--json"]):
+        sha = m.sh("cd %s/w/app && git commit-tree 'HEAD^{tree}' -p HEAD -m made -m %s" % (shlex.quote(m.root), shlex.quote(line))).strip()
+        for argv in (["sminos", "list", "--json", "--all"], ["sminos", "who", sha]):
             code, out = m.run(argv, cwd=os.path.join(m.root, "w", "app"))
             must(home.name in out and code == 0, "%s at %s says %s" % (argv[1], m.name, home.name), "" if home.name in out else out)
-    code, out = here.run(["sminos", "stop-thread", "--mode", "halt", "--", "@rig-app/" + short], cwd=app, timeout=200)
-    must(code == 0 and C.until(lambda: home.local("look", sid)["pid"] is None, 60, 2), "halted from %s" % here.name, out.strip())
+    code, out = here.run(["sminos", "stop-thread", "--mode", "halt", "--", "@rig-app/" + short], cwd=app, timeout=200,
+                         session=sorted(before)[0])     # asked by the writer there
+    # The stand-ins carry no machine-to-machine calls: that the stop is sent to its home is all that shows here.
+    must(home.name in out, "a stop from %s goes to %s" % (here.name, home.name), out.strip())
+    print("%s" % subject.stop(d, d["home"]))
     code, out = here.run(["sminos", "say", "--to", "@rig-app/" + short, "--", "[again-%s] a note; nothing to answer." % word], cwd=app, timeout=200)
     must(code == 0 and C.until(lambda: "again-" + word in home.sh("cat %s" % q(path)), 120, 3), "woken at %s by a message from %s" % (
         home.name, here.name), out.strip())

@@ -2,7 +2,7 @@
 
     run.py <scenario> --on <a|b> --do <none|restart|move> [--to b[,a…]] [--between S] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
            [--after SECONDS] [--fault cut-log|cut-ssh:<state>[:<S>]|disk:<state>[:<S>]|fault:<point>:<kill|raise|pause=S>]
-           [--expect done|undone] [--model M] [--keep]
+           [--expect done|undone] [--model M] [--spawned] [--keep]
 
 `restart` stops the session's process and starts it again on the same machine, as the engine does it: what a judge says
 of that is what a move must not leave behind. `move` is `sminos move <session> --to <machine>`; everything it printed and
@@ -164,6 +164,7 @@ def main():
     p.add_argument("--to", help="where to; `b,a` moves it on again")
     p.add_argument("--between", type=float, default=20, help="seconds between one move and the next")
     p.add_argument("--do", default="none", choices=("none", "restart", "move"))
+    p.add_argument("--spawned", action="store_true", help="opened by another session's SpawnThread, not by the person")
     p.add_argument("--writers", action="store_true")
     p.add_argument("--every", type=float, default=10)
     p.add_argument("--answer", default="after", choices=("during", "after"), help="an `asks` subject: when the person does")
@@ -182,7 +183,7 @@ def main():
     a = p.parse_args()
     say = lambda s: print(time.strftime("%H:%M:%S"), s, flush=True)  # noqa: E731
     ms = C.machines()
-    d = subject.start(a.scenario, a.on, a.scale, a.model, say=say)
+    d = subject.start(a.scenario, a.on, a.scale, a.model, say=say, spawned=a.spawned)
     at = None
     try:
         if a.writers:
