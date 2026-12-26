@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS jobs(
  missing INTEGER DEFAULT 0, priority INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS live ON jobs(state, submitted);
 CREATE TABLE IF NOT EXISTS aliases(id INTEGER PRIMARY KEY, job INTEGER);
+CREATE TABLE IF NOT EXISTS before_recovery(job INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS missing_reports(machine TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS attempts(
  job INTEGER, attempt INTEGER, machine TEXT, incarnation TEXT, generation INTEGER, granted REAL,
  grant_body JSON, state TEXT, report JSON, use JSON, end JSON, PRIMARY KEY(job, attempt));
@@ -84,6 +86,43 @@ def output_path(path):
     if not isinstance(path, str) or any(p in ("", ".", "..") for p in path.split("/")) or "\0" in path:
         raise ValueError("expected a relative output path")
     return path
+
+
+def check_report(body):
+    """Bad measurements must not enter a later planning call for the whole pool."""
+    def figures(record, *keys):
+        for key in keys:
+            n = record.get(key)
+            if type(n) not in (int, float) or not math.isfinite(n) or n < 0:
+                raise ValueError(f"bad {key} measurement")
+
+    facts, live = body["facts"], body["now"]
+    figures(facts, "gb", "reserve_gb", "cores")
+    if not facts["cores"] or not facts.get("os") or not isinstance(live.get("open"), bool):
+        raise ValueError("missing machine capabilities")
+    figures(live, "busy_cores", "pool_cores", "free_gb", "disk_free_gb")
+    if "load_cores" in live:
+        figures(live, "load_cores")
+    if {g["index"] for g in facts["gpus"]} != {g["index"] for g in live["gpus"]}:
+        raise ValueError("missing card measurements")
+    for g in facts["gpus"]:
+        figures(g, "index", "gb")
+    for g in live["gpus"]:
+        figures(g, "index", "use", "used_gb", "pool_gb")
+    for w in body["workspaces"]:
+        if not all(isinstance(w.get(k), str) for k in ("id", "project", "worktree")) or not all(
+                k in w for k in ("job", "attempt", "busy")):
+            raise ValueError("invalid workspace")
+    for a in body["attempts"]:
+        if type(a["job"]) is not int or type(a["attempt"]) is not int:
+            raise ValueError("invalid attempt")
+        if a.get("began") is not None:
+            figures(a, "began")
+        if a.get("workspace") and not isinstance(a["workspace"]["id"], str):
+            raise ValueError("invalid workspace")
+        for key in ("cores", "gb", "gpu", "gpu_gb"):
+            if (a.get("use") or {}).get(key) is not None:
+                figures(a["use"], key)
 
 
 class Store:
@@ -341,7 +380,7 @@ class Store:
             row = self._row(job)
             if row["state"] not in wire.FINAL:
                 self._run("UPDATE jobs SET cancelled=1 WHERE id=?", row["id"])
-                if row["state"] == "queued":
+                if row["state"] == "queued" and not self._waiting():
                     self._finish(row["id"], "cancelled", "Cancelled before a grant.")
                 self._plan()
             return self._job(job)
@@ -377,6 +416,7 @@ class Store:
         # Wait for imports before ending even a queued job: the old writer may already have granted it.
         known = {}
         for r in list(self._run(_CURRENT + "WHERE " + _LIVE)):
+            self._run("INSERT OR IGNORE INTO before_recovery VALUES(?)", r["id"])
             s = r["submission"]
             if s["project"] not in known:
                 known[s["project"]] = set(self.sources.have(s["project"]))
@@ -390,9 +430,29 @@ class Store:
             cfg = dict(m["config"], state="out")
             self._run("UPDATE machines SET waiting=0,heard=NULL,config=?,workspaces='[]' WHERE name=?",
                       encode(cfg), machine)
-            for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
-                self._finish(row["id"], "cancelled" if row["cancelled"] else "lost", "Machine declared lost.")
+            if m["waiting"]:
+                self._run("INSERT OR IGNORE INTO missing_reports VALUES(?)", machine)
+            else:
+                self._lost_attempts(machine)
             self._plan()
+
+    def _lost_attempts(self, machine):
+        for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
+            self._finish(row["id"], "cancelled" if row["cancelled"] else "lost", "Machine declared lost.")
+
+    def _reconciled(self):
+        # A refusal after the copy may have been followed by a grant elsewhere. Resolve losses *last*.
+        missing = list(self._run("SELECT machine FROM missing_reports"))
+        for machine, in missing:
+            self._lost_attempts(machine)
+        if missing:
+            for job, in list(self._run("SELECT id FROM jobs WHERE state='queued' AND cancelled=0 "
+                                       "AND id IN (SELECT job FROM before_recovery)")):
+                self._finish(job, "lost", "A lost machine may have run it since the last copy.")
+            self._run("DELETE FROM missing_reports")
+        self._run("DELETE FROM before_recovery")
+        for job, in list(self._run("SELECT id FROM jobs WHERE state='queued' AND cancelled")):
+            self._finish(job, "cancelled", "Cancelled before launch.")
 
     def _signature(self, machine, grant):
         data = encode([machine, grant]).encode()
@@ -433,6 +493,7 @@ class Store:
                       bool(other and other["cancelled"]))
             self._run("UPDATE meta SET next_id=max(next_id,?)", job + 1)
         self._record_grant(machine, grant)
+        self._run("INSERT OR IGNORE INTO before_recovery VALUES(?)", job)
 
     def _attempt(self, machine, job, n):
         a = self._one("SELECT * FROM attempts WHERE job=? AND attempt=?", job, n)
@@ -442,7 +503,9 @@ class Store:
 
     def _refused(self, row, why, fault):
         job = row["id"]
-        if row["cancelled"]:
+        if self._waiting():
+            self._run("UPDATE jobs SET state='queued' WHERE id=?", job)
+        elif row["cancelled"]:
             self._finish(job, "cancelled", why or "Cancelled before launch.")
         elif fault and self._one("SELECT count(*) FROM attempts WHERE job=? AND state='refused' AND "
                                  "json_extract(report,'$.job_fault')", job)[0] >= 3:
@@ -460,7 +523,7 @@ class Store:
                 state = "cancelled"
             self._finish(row["id"], state, end["why"] if state != "finished" else "", end["ended"])
         if end["why"] == "exit":
-            s, u = row["submission"], item.get("use") or {}
+            s, u = row["submission"], row["report"]["peak"]
             seconds = max(.001, end["ended"] - end["began"])
             self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?)",
                       row["id"], s["project"], s.get("name") or s["command"], seconds, row["machine"],
@@ -487,6 +550,9 @@ class Store:
                 self._run("UPDATE attempts SET report=? WHERE job=? AND attempt=?", encode(report), job, n)
             return
         report = {k: v for k, v in item.items() if k != "grant"}
+        peak = (old["report"] or {}).get("peak", {})
+        report["peak"] = {k: max(peak.get(k, 0), (item.get("use") or {}).get(k) or 0)
+                          for k in ("cores", "gb", "gpu", "gpu_gb")}
         self._run("UPDATE attempts SET state=?,report=?,use=?,end=? WHERE job=? AND attempt=?",
                   phase, encode(report), encode(item.get("use") or {}),
                   encode(item["end"]) if phase == "ended" else None, job, n)
@@ -514,6 +580,7 @@ class Store:
                 return reply
             if not changed and seq <= m["seq"]:
                 return reply
+            check_report(body)
             if changed and m["incarnation"]:
                 self._run("INSERT INTO retired VALUES(?,?)", machine, m["incarnation"])
             now = self.clock()
@@ -618,7 +685,7 @@ class Store:
             m = self._machine(machine)
             generation = self._meta()["generation"]
             reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[])
-            if m["incarnation"] == incarnation:
+            if m["incarnation"] == incarnation and not m["waiting"]:
                 for row in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine):
                     stale = row["generation"] < generation
                     if row["cancelled"] or stale and row["state"] == "granted":
@@ -629,7 +696,10 @@ class Store:
                     row = self._row(key["job"])
                     if row["machine"] == machine:
                         reply["keep"].append(dict(job=row["id"], attempt=row["attempt"], path=key["path"]))
-                reply["reserved"] = sorted(ws for host, ws in self._holds() if host == machine)
+                reserved = {ws for host, ws in self._holds() if host == machine}
+                reserved.update(r["grant_body"]["workspace"] for r in self._run(
+                    _CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine) if r["submission"].get("in"))
+                reply["reserved"] = sorted(reserved)
             # A content version also survives process restarts and lost answers.
             return dict(reply, n=int(wire.digest(encode(reply))[:13], 16))
 
@@ -682,11 +752,12 @@ class Store:
             self._plan()
 
     def _plan(self, submitting=None):
-        if not self._one("SELECT 1 FROM jobs WHERE state='queued'"):
-            return
         if waiting := self._waiting():
             why = reason("recover", "Waiting for full reports from " + ", ".join(waiting) + ".")
             self._run("UPDATE jobs SET reason=?,estimate=NULL WHERE state='queued'", encode(why))
+            return
+        self._reconciled()
+        if not self._one("SELECT 1 FROM jobs WHERE state='queued'"):
             return
         now, jobs, queue = self.clock(), [], {}
         windows = self._windows(now)

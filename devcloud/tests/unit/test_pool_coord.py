@@ -271,3 +271,96 @@ class TestRecord(Pool):
         self.assertGreater(j["needs"]["cores"], 2.5)
         self.now += 21
         self.assertFalse(self.store.job(j["id"])["first"])
+
+    def test_recovery_wait_does_not_stop_a_command_that_was_started_after_the_copy(self):
+        g = self.grant()
+        self.open("copy", self.store.backup())
+        self.assertFalse(self.wait()["stop"])
+        self.report(attempt(g))
+        self.assertEqual(self.states(g["job"]), ["running"])
+        self.assertFalse(self.wait()["stop"])
+
+    def test_cancel_during_recovery_stops_the_attempt_not_yet_in_the_record(self):
+        self.store.machine({"state": "draining"}, "one")
+        j = self.submit()
+        copy = self.store.backup()
+        self.store.machine({"state": "open"}, "one")
+        [g] = self.wait()["grants"]
+        self.open("copy", copy)
+        self.assertNotEqual(self.store.cancel(j)["state"], "cancelled")
+        self.report(attempt(g))
+        self.assertEqual(self.states(j), ["running"])
+        self.assertEqual(self.wait()["stop"], [[j, 1]])
+        self.report(ended(g, why="cancelled"))
+        self.assertEqual(self.states(j), ["cancelled"])
+
+    def test_lost_machine_can_hide_a_start_after_the_backup(self):
+        self.store.machine({"state": "draining"}, "one")
+        self.store.machine({"name": "two", "projects": "all"})
+        j = self.submit()
+        self.store.recover()
+        self.generation = self.store.top()["generation"]
+        h = self.submit()
+        self.store.machine({"state": "open"}, "one")
+        self.store.lost("two")
+        self.report()
+        self.assertEqual(self.states(j, h), ["lost", "granted"])
+
+    def test_runner_cannot_corrupt_the_planners_inputs_for_everyone_else(self):
+        with self.assertRaises((ValueError, wire.WireError)):
+            self.report(facts={"gb": "bogus"})
+        self.assertEqual(self.states(self.submit()), ["granted"])
+
+    def test_use_history_includes_peaks_even_when_the_final_report_has_no_use(self):
+        g = self.grant()
+        self.report(attempt(g, use={"cores": 4.2, "gb": 2.0}))
+        self.report(ended(g, use=None))
+        j = self.store.job(self.submit(needs={"cores": None, "gb": None}))
+        self.assertGreater(j["needs"]["cores"], 4.2)
+
+    def test_reserve_the_workspace_until_the_continuation_takes_it(self):
+        g = self.grant()
+        ws = dict(id="ws1", project="test", worktree="work", commit=self.sha,
+                  job=g["job"], attempt=1, busy=False)
+        self.report(ended(g), workspaces=[ws])
+        self.store.machine({"state": "draining"}, "one")
+        j = self.store.submit(self.submission(commit=None, **{"in": g["job"]}), b"")["id"]
+        self.assertEqual(self.wait()["reserved"], ["ws1"])
+        self.store.machine({"state": "open"}, "one")
+        [h] = self.wait()["grants"]
+        self.assertEqual((h["job"], h["workspace"]), (j, "ws1"))
+        self.assertEqual(self.wait()["reserved"], ["ws1"])
+        self.report(ended(h), workspaces=[dict(ws, job=j)])
+        k = self.submit(**{"in": g["job"]})
+        self.assertEqual(self.states(k), ["lost"])
+
+    def test_late_output_is_held_until_copied_and_ticket_names_one_attempt(self):
+        g = self.grant()
+        ws = dict(id="ws1", project="test", worktree="work", commit=self.sha,
+                  job=g["job"], attempt=1, busy=False)
+        self.report(ended(g), workspaces=[ws])
+        path = "build/a b"
+        j = self.submit(after=[dict(job=g["job"], path=path)])
+        self.assertEqual(self.states(j), ["queued"])
+        self.assertEqual(self.wait()["keep"], [dict(job=g["job"], attempt=1, path=path)])
+        self.assertEqual(self.wait()["reserved"], ["ws1"])
+        self.report(ended(g, outputs=[path]), workspaces=[ws])
+        self.assertEqual(self.states(j), ["granted"])
+        [ticket] = self.wait()["grants"][0]["inputs"]
+        self.assertIn("/out/1-1/build/a%20b", ticket["url"])
+        self.assertTrue(wire.ticket_holds(wire.digest(self.runner), "1-1/" + path, ticket["ticket"], self.now))
+        self.assertFalse(wire.ticket_holds(wire.digest(self.runner), "2-1/" + path, ticket["ticket"], self.now))
+
+    def test_no_source_acceptance_for_commit_whose_tree_is_absent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def git(*args, data=b""):
+                return subprocess.run(["git", *args], cwd=folder, input=data, capture_output=True, check=True).stdout
+            git("init", "-q")
+            blob = git("hash-object", "-w", "--stdin", data=b"hello").strip()
+            tree = git("mktree", data=b"100644 blob " + blob + b"\tfile\n").strip().decode()
+            sha = git("-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                      "commit-tree", tree, "-m", "incomplete").strip().decode()
+            pack = git("pack-objects", "--stdout", data=(sha + "\n").encode())
+            with self.assertRaises(wire.WireError):
+                self.store.submit(self.submission(commit=sha), pack)
+            self.assertEqual(self.store.jobs(), [])
