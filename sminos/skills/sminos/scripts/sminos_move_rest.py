@@ -49,6 +49,7 @@ DRAWN_S = 3              # how long main's last rows get to reach the disk once 
 HELPERS_S = 4            # how long what the engine started gets to end by itself, its pipes closed
 # How the engine starts a shell command, a background one and a monitor's alike (2.1.358): what else is under it is a helper.
 SHELL = "shell-snapshots/snapshot-"
+AWAKE = "caffeinate -i -t "   # the engine's own, which says nothing to anybody
 # The stand-in of a move for a child's report (sminos_move_gate.compose): nothing writes that report where it waits once the session left.
 REPORT_WAIT = re.compile(r"sminos_move_follow\.py.{0,1000}?/commands/report-")
 NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the supervisor has not (2.1.358)
@@ -126,29 +127,57 @@ def _under(table, pid):
     return out
 
 
-def _outputs(pids):
-    """{task: (pid, output path)} of the engine's background commands among `pids`, told by what their output, or their
-    errors, go to: a command may send either elsewhere."""
+def _pinned(table, pids):
+    """{pid: start} of those the table named that are still what it named: a pid is looked at after its line was read, and may
+    be another process's by then. The rest are left out, and so get no signal."""
+    starts = {p: started(p) for p in pids}
+    again = _table()
+    return {p: s for p, s in starts.items() if s and again.get(p) == table[p]}
+
+
+def _stdio(pids):
+    """{pid: {0, 1, 2: (whether it is a socket, name)}}: what each process reads from and writes to."""
     found = {}
     if not pids:
         return found
     if sys.platform.startswith("linux"):
         for pid in pids:
-            for fd in (1, 2):
+            for fd in (0, 1, 2):
                 with contextlib.suppress(OSError):
                     path = os.readlink("/proc/%d/fd/%d" % (pid, fd))
-                    if m := OUTPUT.search(path):
-                        found.setdefault(m.group(1), (pid, path))
+                    found.setdefault(pid, {})[fd] = (path.startswith("socket:"), path)
         return found
-    out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, pids)), "-d", "1,2", "-Fpn"],
+    out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, pids)), "-d", "0,1,2", "-Fpftn"],
                          capture_output=True, text=True, errors="replace").stdout
-    pid = None
+    pid = fd = None
+    kind = ""
     for line in out.splitlines():
         if line[:1] == "p":
             pid = int(line[1:])
-        elif line[:1] == "n" and (m := OUTPUT.search(line[1:])):
-            found.setdefault(m.group(1), (pid, line[1:]))
+        elif line[:1] == "f":
+            fd, kind = int(line[1:]) if line[1:].isdigit() else None, ""
+        elif line[:1] == "t":
+            kind = line[1:]
+        elif line[:1] == "n" and fd is not None:
+            found.setdefault(pid, {})[fd] = (kind == "unix", line[1:])
     return found
+
+
+def _outputs(stdio):
+    """{task: (pid, output path)} of the engine's background commands, told by what their output, or their errors, go to: a
+    command may send either elsewhere."""
+    found = {}
+    for pid, fds in stdio.items():
+        for fd in (1, 2):
+            if fd in fds and (m := OUTPUT.search(fds[fd][1])):
+                found.setdefault(m.group(1), (pid, fds[fd][1]))
+    return found
+
+
+def _engine_reads(fds):
+    """Whether what a process says goes to the engine itself: a monitor's shell, an MCP server, the plugins' own processes. No
+    background command's does (2.1.358: they write to files, and each such end is a socket)."""
+    return any(fds.get(fd, (False, ""))[0] for fd in (1, 2))
 
 
 # ------------------------------------------------------------------ the session
@@ -343,17 +372,23 @@ def _shown(session, op, answer):
 
 def _work(session, transcript, loops, agents):
     """What the loops started that runs beside them: `commands` (left to run at the stop), `monitors` and `workflows`
-    (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read.
+    (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read. And, of the
+    engine's own children, `helpers`: those that are surely a monitor's or the engine's, ended at the stop; and `unknown`,
+    those that are neither, which are left and named.
 
     A command that stands for one an earlier move left on another machine goes by that one's task, and carries its order as
     `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
-    names is known by its text, and one that not even that tells is left to run as main's: only what is surely no command
-    is ended (_after)."""
+    names is known by its text, and one that not even that tells is left to run as main's."""
     rec = _record(session)
     table = _table()
     kids = [p for p in _under(table, rec["pid"]) if table[p][0] == rec["pid"]] if rec else []
-    running = _outputs(kids)
-    shells = [p for p in kids if SHELL in table[p][1] and p not in {pid for pid, _ in running.values()}]
+    start, stdio = _pinned(table, kids), _stdio(kids)
+    kids = [p for p in kids if p in start]
+    running = _outputs({p: stdio.get(p, {}) for p in kids})
+    told = {pid for pid, _ in running.values()}
+    # `helpers`: surely the engine's own, or a monitor's: what it says goes to the engine, or it is known by name.
+    helpers = [p for p in kids if p not in told and (_engine_reads(stdio.get(p, {})) or table[p][1].startswith(AWAKE))]
+    shells = [p for p in kids if SHELL in table[p][1] and p not in told and p not in helpers]
     each = list(shells)
     main = A.LoopStops(transcript).reach(0)
     commands, monitors, queued, owned = [], [], [], set()
@@ -361,9 +396,11 @@ def _work(session, transcript, loops, agents):
         if task in running:
             owned.add(task)
             pid, output = running[task]
-            if order.get("kind") == "command":   # known to the agent as the command it stands for
+            if order.get("kind") != "command":
+                helpers.append(pid)
+            else:   # known to the agent as the command it stands for
                 commands.append({"task": order["task"], "loop": loop, "description": order.get("description") or "", "command": order.get("command") or "",
-                                 "output": output, "pid": pid, "start": started(pid), "stands_for": order})
+                                 "output": output, "pid": pid, "start": start[pid], "stands_for": order})
 
     def shell_of(command, alone=False):
         """The shell among those no output names that runs this text and no more, taken from them; `alone`: only where one does."""
@@ -380,25 +417,29 @@ def _work(session, transcript, loops, agents):
             about = {"task": task, "loop": agent, "description": j["description"] or "", "command": j.get("command") or ""}
             if REPORT_WAIT.search(about["command"]):   # an earlier move's: the next taking up makes those that are needed
                 if task in running or j["status"] == "running":
+                    if task not in owned:
+                        helpers.append(running[task][0] if task in running else shell_of(about["command"]))
                     owned.add(task)
-                    shell_of(about["command"])
                 continue
             if j["kind"] == "monitor":
                 if j["status"] == "running" and not main.ended(task, True) and task not in owned:
                     owned.add(task)
                     monitors.append(about)
-                    if task not in running:   # ended at the stop: where it might be a command of the same text, neither is
-                        shell_of(about["command"], alone=True)
+                    # One that sends its own output elsewhere: where it might be a command of the same text, neither is ended.
+                    if task in running:
+                        helpers.append(running[task][0])
+                    elif not any(_runs_text(table[p][1], about["command"]) for p in helpers if p):
+                        helpers.append(shell_of(about["command"], alone=True))
             elif task in running and task not in owned:
                 owned.add(task)
                 pid, output = running[task]
-                commands.append({**about, "output": output, "pid": pid, "start": started(pid)})
+                commands.append({**about, "output": output, "pid": pid, "start": start[pid]})
             elif j["status"] == "running" and task not in owned and (said := _ended_unread(transcript, task)):
                 owned.add(task)
                 queued.append({"loop": agent, "kind": "notice", "text": said, "from": task})
             elif j["status"] == "running" and task not in owned and (pid := shell_of(about["command"])):
                 owned.add(task)
-                commands.append({**about, "output": "", "pid": pid, "start": started(pid)})
+                commands.append({**about, "output": "", "pid": pid, "start": start[pid]})
     alive = {x["id"]: x["transcript"] for x in loops if x["transcript"]}
     for agent, path in alive.items():
         look(agent, path)
@@ -410,18 +451,24 @@ def _work(session, transcript, loops, agents):
                     look(agent, path)
     for task in set(running) - owned:
         pid, output = running[task]
-        if REPORT_WAIT.search(table.get(pid, (0, ""))[1]):
+        if REPORT_WAIT.search(table[pid][1]):
+            helpers.append(pid)
             continue
-        commands.append({"task": task, "loop": MAIN, "description": "", "command": table.get(pid, (0, ""))[1][-300:],
-                         "output": output, "pid": pid, "start": started(pid)})
+        commands.append({"task": task, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
+                         "output": output, "pid": pid, "start": start[pid]})
     for pid in shells:
         commands.append({"task": "pid-%d" % pid, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
-                         "output": "", "pid": pid, "start": started(pid)})
+                         "output": "", "pid": pid, "start": start[pid]})
+    known = {c["pid"] for c in commands} | set(helpers)
+
+    def brief(pids):
+        return [{"pid": p, "start": start[p], "command": _name(table[p][1])} for p in sorted(p for p in pids if p)]
     runs_ = {}
     for x in loops:
         if x.get("workflow"):
             runs_.setdefault(x["workflow"], []).append(x["id"])
     return {"commands": sorted(commands, key=lambda c: c["task"]), "monitors": monitors, "queued": queued,
+            "helpers": brief(set(helpers)), "unknown": brief(set(kids) - known),
             "workflows": [{"run": r, "agents": sorted(a)} for r, a in sorted(runs_.items())]}
 
 
@@ -562,7 +609,8 @@ def stop(session, op):
         if (_record(session) or {}).get("pid") != engine["pid"] or not runs(engine):
             raise Refused("the session's process changed while it was asked")
         table = _table()
-        tree = [{"pid": p, "parent": table[p][0], "start": started(p), "command": _name(table[p][1])} for p in _under(table, rec["pid"])]
+        start = _pinned(table, _under(table, rec["pid"]))
+        tree = [{"pid": p, "parent": table[p][0], "start": s, "command": _name(table[p][1])} for p, s in start.items()]
         note = {"session": session, "engine": engine, "short": short, "config": S.session_config_dir(session),
                 "record": os.path.join(S.session_config_dir(session), "sessions", "%d.json" % rec["pid"]), "tree": tree,
                 "rest": rest, "at": asked, "until": asked + (rest["sealed_until"] - rest["now"]) / 1000}
@@ -606,7 +654,9 @@ def stop(session, op):
     note["rest"]["caught"] = _caught(op, note["rest"]["caught"], note["rest"]["now"] or 0)
     # While the supervisor still counts the process, starting the session starts a copy of it under another id.
     _until(lambda: not _is_listed(note), 10, 0.1)
-    done = {"stopped": True, **_after(note), "rest": note["rest"]}
+    after = _after(note)
+    note["rest"]["unknown"] = [p for p in note["rest"].get("unknown") or [] if runs(p)]
+    done = {"stopped": True, **after, "rest": note["rest"]}
     _keep(op, {**note, "done": done})
     return done
 
@@ -634,37 +684,44 @@ def _claude_stop(note):
 
 
 def _thaw(op, note):
-    _signal(note["engine"], signal.SIGCONT)
+    """The session's process let run again, or seen to be no more; the note goes only then, being what says that it may stand
+    frozen."""
+    engine = note["engine"]
+
+    def is_settled():
+        _signal(engine, signal.SIGCONT)
+        return _gone(engine) or runs(engine) and _stat(engine["pid"])[:1] not in ("T", "")
+    if not _until(is_settled, 5, 0.1):
+        raise Refused("the session's process may stand frozen: it could not be seen to run again")
     with contextlib.suppress(OSError):
         os.unlink(_note_path(op))
 
 
 def thaw(session, op):
     """After a mover that died in stop(): {process: "running"} where the session goes on here (thawed, still held until its
-    seal ends or release()), {process: "gone"} where the supervisor had been told, or was being told, and the stop is finished now."""
+    seal ends or release()), {process: "gone"} where the supervisor had been told, or was being told, and the stop is finished now.
+    Refused where neither could be seen to: call it again."""
     note = _note(session, op)
-    if not note or note.get("done") or not runs(note["engine"]):
-        return {"process": "gone" if note.get("done") or note and not runs(note["engine"]) or _record(session) is None else "running"}
-    if not note.get("telling"):
-        _thaw(op, note)
+    if note.get("done") or not note and _record(session) is None:
+        return {"process": "gone"}
+    if not note:
         return {"process": "running"}
-    try:
+    if note.get("telling"):
         stop(session, op)
-    except Refused:
-        if runs(note["engine"]):
-            return {"process": "running"}
-    return {"process": "gone"}
+        return {"process": "gone"}
+    _thaw(op, note)
+    return {"process": "gone" if _gone(note["engine"]) else "running"}
 
 
 def _after(note):
-    """What the engine's own shutdown would have done of what is needed: its helpers ended, its record of the process
-    removed. The background commands and all beneath them stay."""
-    keep = {c["pid"] for c in note["rest"].get("commands") or []}
+    """What the engine's own shutdown would have done of what is needed: its helpers ended with all beneath them, its record of
+    the process removed. Everything else stays: the background commands, and what nothing tells."""
+    end = {h["pid"] for h in note["rest"].get("helpers") or []}
     grown = True
-    while grown:   # what a command started, in whatever order the table listed it
-        more = {p["pid"] for p in note["tree"] if p["parent"] in keep} - keep
-        keep, grown = keep | more, bool(more)
-    helpers = [p for p in note["tree"] if p["pid"] not in keep]
+    while grown:   # what a helper started, in whatever order the table listed it
+        more = {p["pid"] for p in note["tree"] if p["parent"] in end} - end
+        end, grown = end | more, bool(more)
+    helpers = [p for p in note["tree"] if p["pid"] in end]
     _until(lambda: not any(runs(p) for p in helpers), HELPERS_S, 0.25)
     ended = [p for p in helpers if runs(p)]
     for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -678,4 +735,4 @@ def _after(note):
                 os.unlink(path)
     show = [{k: p[k] for k in ("pid", "command")} for p in ended]
     return {"commands": [c for c in note["rest"].get("commands") or [] if runs(c)], "ended": show,
-            "left": [{k: p[k] for k in ("pid", "command")} for p in ended if runs(p)]}
+            "left": [{k: p[k] for k in ("pid", "command")} for p in ended + (note["rest"].get("unknown") or []) if runs(p)]}

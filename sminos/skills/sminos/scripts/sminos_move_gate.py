@@ -106,6 +106,9 @@ def compose(session, op, plan, here):
         theirs.setdefault(loop, []).append(
             'your background command "%s" (%s) goes on running%s. A background command of yours follows it, shows its output and ends '
             "when it ends; stopping that one stops only the following." % (name, c["task"], "" if undone else " on %s" % on))
+    for p in rest.get("unknown") or []:
+        theirs.setdefault(MAIN, []).append("a process this session had started still runs%s, and nothing here follows it: pid %d, %s."
+                                           % ("" if undone else " on %s" % source, p["pid"], p["command"]))
     for m in rest.get("monitors") or []:
         loop = m["loop"] if m["loop"] in going else MAIN
         theirs.setdefault(loop, []).append(
@@ -277,16 +280,21 @@ def open(session, op):   # noqa: A001 — the op's name in X3
 def revival(session, op):
     """What became of the session's agents: {open, running, tree: every agent is started under its parent and the stand-ins run (mail
     may flow), done: each showed that it goes on or is named missing, main, agents: [{id, description, parent, state, why}], missing:
-    [id], commands: {task: {loop, id | why}}}. `main` is `failed` while main has not taken in its word to go on; it is given again for
-    some minutes, and `done` stays false until it is in. An agent's `state` ends as `on` (a model response since), `waiting` (the engine says it
-    waits on work that is alive) or `missing`."""
+    [id], commands: {task: {loop, id | why}}}. `main` is `failed` while main has not taken in its word to go on: it is given again for
+    some ten minutes, and `done` waits for that; `done` beside `failed` says that it was given up, until the session's next process
+    gives it. All of it is the word of the process that runs now: where that has said nothing yet, the agents are `held`. An
+    agent's `state` ends as `on` (a model response since), `waiting` (the engine says it waits on work that is alive) or
+    `missing`."""
     gate, now = _read(session, "gate.json"), _read(session, "revival.json") or {}
     if not gate or gate.get("op") != op:
         raise Refused("the session has no gate of this move here")
+    rec = S.running_now(session)
+    if not rec or now.get("pid") != rec.get("pid"):   # what a process before this one had come to says nothing of this one
+        now = {}
     fates = now.get("agents") or {}
     agents = [{"id": a["id"], "description": a["description"], "parent": a["parent"],
                "state": (fates.get(a["id"]) or {}).get("state") or "held", "why": (fates.get(a["id"]) or {}).get("why") or ""} for a in gate["agents"]]
-    return {"open": not is_closed(session), "running": S.running_now(session) is not None, "tree": bool(now.get("tree")), "done": bool(now.get("done")),
+    return {"open": not is_closed(session), "running": rec is not None, "tree": bool(now.get("tree")), "done": bool(now.get("done")),
             "main": now.get("main") or "held", "agents": agents, "missing": [a["id"] for a in agents if a["state"] == "missing"],
             "commands": now.get("commands") or {}}
 

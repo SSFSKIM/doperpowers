@@ -5,9 +5,9 @@ import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
 import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, textOf, waitForWord, wakeAll } from './move-state'
-import type { Caught, MoveCall } from './move-state'
-import { NOT_REPORTED, STALL_MS, fileCaught, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
-import { gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
+import type { Caught, MoveCall, Rest } from './move-state'
+import { NOT_REPORTED, STALL_MS, cutWaiting, fileCaught, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
+import { gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished } from './move-gate'
 
 /**
  * The session's move to another machine, on this side of the engine (docs/doperpowers/specs/2026-12-26-session-move-design.md,
@@ -198,7 +198,8 @@ export function registerMoveCalls(on: On) {
       const loop = loopOf(e.agentId)
       let cut: (deny: string) => void = () => undefined
       const isCut = new Promise<string>((resolve) => (cut = resolve))
-      const call: MoveCall = { id: e.tool_use_id ?? '', tool: e.tool, what: whatOf(e as Record<string, unknown>), begun: false, cut }
+      const isHooks = e.tool.startsWith('mcp__')
+      const call: MoveCall = { id: e.tool_use_id ?? '', tool: e.tool, what: whatOf(e as Record<string, unknown>), begun: isHooks, cut, ...(isHooks && { since: Date.now() }) }
       loop.calls.add(call)
       try {
         const first = await Promise.race([next(e).then((result) => ({ result })), isCut.then((deny) => ({ deny }))])
@@ -229,29 +230,36 @@ export function registerMoveCalls(on: On) {
     }).catch((_, e, next) => next(e))
   }
 
-  // A stand-in's command is this plugin's own, made by the mover: no dialog, no classifier. A rule that refuses it still does.
-  on('tool.check', { tool: 'Bash' }, async (_$, e, next) => {
+  on('tool.check', { tool: /^/ }, async (_$, e, next) => {
     const verdict = await next(e)
+    if (verdict.decision !== 'ask') {
+      return verdict
+    }
+    // A stand-in's command is this plugin's own, made by the mover: no dialog, no classifier. A rule that refuses it still does.
     const command = (e.input as { command?: unknown } | undefined)?.command
-    return verdict.decision === 'ask' && next.origin?.plugin === PLUGIN && typeof command === 'string' && gating.own.has(command) ? { decision: 'allow' } : verdict
+    if (e.tool === 'Bash' && next.origin?.plugin === PLUGIN && typeof command === 'string' && gating.own.has(command)) {
+      return { decision: 'allow' }
+    }
+    for (const call of loopOf(e.agentId).calls) {
+      if (e.tool_use_id !== undefined && call.id === e.tool_use_id) {
+        call.begun = false
+        cutWaiting(call)
+      }
+    }
+    return verdict
   }).catch((_, e, next) => next(e))
 }
 
 // ------------------------------------------------------------------ the other hooks
 
 /**
- * Words kept for later: who they are for, and where they came from. On disk too before their sender is answered: the stop
+ * Words kept for later: who they are for, and where they came from. Kept in the same step in which the hold was found, so
+ * that a release in between gives them (letGo) rather than loses them. On disk too before their sender is answered: the stop
  * may freeze the process at any moment after the last look, and reads them there (sminos_move_rest.py).
  */
-async function caught($: EngineInterface, to: string, text: string, origin: string) {
-  const at = await $.clock.now()
-  const rest = moving.rest
-  if (rest !== undefined) {
-    rest.caught.push({ to, text, origin, at })
-    await fileCaught($, rest).catch((error: unknown) =>
-      $.ui.log(`move: what came during the hold is kept in memory alone: ${errorText(error)}`, { to: 'debug' }),
-    )
-  }
+function caught($: EngineInterface, rest: Rest, to: string, text: string, origin: string): Promise<void> {
+  rest.caught.push({ to, text, origin, at: Date.now() })
+  return fileCaught($, rest).catch((error: unknown) => $.ui.log(`move: what came during the hold is kept in memory alone: ${errorText(error)}`, { to: 'debug' }))
 }
 
 /** The origins whose words the engine or the person's box keeps by itself, so they are not caught; nor is a plugin's, which reads the drop. */
@@ -317,7 +325,7 @@ export function registerMove(on: On) {
     return next(e)
   })
 
-  on('turn.complete', { turnId: /./ }, async (_, e, next) => {
+  on('turn.complete', { turnId: /./ }, async ($, e, next) => {
     try {
       return await next(e)
     } finally {
@@ -325,6 +333,9 @@ export function registerMove(on: On) {
       if (loop.turnId === e.turnId) {
         loop.phase = 'idle'
         loop.heldAt = undefined
+      }
+      if (e.agentId === undefined) {
+        void mainOver($)
       }
     }
   })
@@ -351,11 +362,12 @@ export function registerMove(on: On) {
     if (origin === 'task-notification') {
       return next(e)
     }
-    if (moving.rest !== undefined) {
+    const { rest } = moving
+    if (rest !== undefined) {
       if (!KEPT_BY_SENDER.has(origin) && origin !== 'plugin' && e.command === undefined) {
-        await caught($, MAIN, e.text, origin)
+        await caught($, rest, MAIN, e.text, origin)
       }
-      return { drop: `This session is being moved to ${moving.rest.to}. What you sent did not reach it here.` }
+      return { drop: `This session is being moved to ${rest.to}. What you sent did not reach it here.` }
     }
     const why = shutReason()
     if (why !== undefined) {
@@ -386,12 +398,13 @@ export function registerMove(on: On) {
     if (e.agentId !== undefined || (moving.rest === undefined && shutReason() === undefined)) {
       return next(e)
     }
-    if (moving.rest !== undefined) {
+    const { rest } = moving
+    if (rest !== undefined) {
       // A subagent's hand-back is main's to read before it rests: it is let make the request that carries it.
       if (loopOf(undefined).owed.some((o) => o.kind === 'report' && e.text.includes(`from="${o.mark}"`))) {
         return next(e)
       }
-      await caught($, MAIN, e.text, e.origin.kind)
+      await caught($, rest, MAIN, e.text, e.origin.kind)
     } else {
       await keepCaught($, { text: e.text, origin: e.origin.kind })
     }
@@ -427,16 +440,17 @@ export function registerMove(on: On) {
   on('session.append', { door: /^/ }, async ($, e, next) => {
     const text = textOf(e.message.content)
     if (e.door === 'queue') {
-      // The end of a stand-in is said, and kept should the session move again, as the end of what it stands for.
-      noteQueued(text, gateNow()?.kind === 'gated' ? await rewordEnd($, text) : undefined)
+      for (const one of text.match(NOTIFICATION) ?? []) {
+        // The end of a stand-in is said, and kept should the session move again, as the end of what it stands for.
+        noteQueued(one, gateNow()?.kind === 'gated' ? await rewordEnd($, one) : undefined)
+      }
       return next(e)
     }
     let input = e
     if (text.includes('<task-notification>') && gateNow()?.kind === 'gated') {
-      const said = rewordOrphan(text) ?? (await rewordEnd($, text))
-      if (said !== undefined) {
-        input = { ...e, message: { ...e.message, content: [{ type: 'text', text: said }] } }
-      }
+      const { content } = e.message
+      const said = typeof content === 'string' ? await rewordEach($, content) : await Promise.all(content.map(async (b) => (b.type === 'text' && typeof b.text === 'string' ? { ...b, text: await rewordEach($, b.text) } : b)))
+      input = { ...e, message: { ...e.message, content: said } } as typeof e
     }
     const stored = await next(input)
     if (stored.deny === undefined) {
@@ -458,6 +472,20 @@ export function registerMove(on: On) {
 
 const GATE_UNREAD = 'whether this session may act here is not known yet'
 const markOf = (text: string) => (text.trim().split('\n')[0] ?? '').slice(0, 200)
+
+/** One task's notice; a row, or a record of the queue, may carry several, among other words. */
+const NOTIFICATION = /<task-notification>[\s\S]*?<\/task-notification>/g
+
+/** A row's text with each task's notice in it as it is true here (move-gate.tsx), the rest as it was. */
+async function rewordEach($: EngineInterface, text: string): Promise<string> {
+  let said = ''
+  let from = 0
+  for (const one of text.matchAll(NOTIFICATION)) {
+    said += text.slice(from, one.index) + (rewordOrphan(one[0]) ?? (await rewordEnd($, one[0])) ?? one[0])
+    from = one.index + one[0].length
+  }
+  return said + text.slice(from)
+}
 
 /** The engine's record of a notice it queued: the end of a command, owed to the loop that started it until a row shows it. An agent's end is owed as its report is. */
 function noteQueued(text: string, said = text) {

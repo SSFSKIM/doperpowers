@@ -20,13 +20,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 import sminos as S  # noqa: E402
 import sminos_move_rest as R  # noqa: E402
 
-# The engine: a command in a shell of its own session with a process beneath it, and a helper that ignores a closed pipe.
+# The engine: a command in a shell of its own session with a process beneath it, and a helper that ignores a closed socket. An extra that
+# starts with "read:" is one whose output the engine reads (a monitor).
 ENGINE = """
-import subprocess, sys, time
+import socket, subprocess, sys, time
 subprocess.Popen(["/bin/bash", "-c", "sleep 60 & wait"], stdout=open(sys.argv[1], "w"), start_new_session=True)
-subprocess.Popen(["sleep", "61"], stdin=subprocess.PIPE)
+mine, its = socket.socketpair()
+subprocess.Popen(["sleep", "61"], stdin=its, stdout=its)
 for extra in sys.argv[2:]:
-    subprocess.Popen(["/bin/bash", "-c", extra], start_new_session=True)
+    subprocess.Popen(["/bin/bash", "-c", extra.removeprefix("read:")], start_new_session=True, stdout=its if extra.startswith("read:") else subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print("up", flush=True)
 time.sleep(60)
 """
@@ -205,6 +207,28 @@ class Stop(Rig):
         self.write(self.transcript, row("user"))
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
 
+    def test_one_that_cannot_be_seen_to_run_again_keeps_the_word_that_it_was_frozen(self):
+        self.frozen()
+        with mock.patch.object(R, "started", lambda pid: ""), mock.patch.object(R, "_until", lambda is_so, s, step=0: is_so()):
+            with self.assertRaisesRegex(R.Refused, "may stand frozen"):
+                R.thaw(self.session, self.op)
+        self.assertTrue(os.path.exists(R._note_path(self.op)))
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+
+    def test_a_stop_that_did_not_end_it_is_not_taken_for_one_that_let_it_run(self):
+        self.frozen("_claude_stop")
+        with mock.patch.object(R, "_gone", lambda p: False), mock.patch.object(R, "_until", lambda is_so, s, step=0: is_so()):
+            with self.assertRaises(R.Refused):
+                R.thaw(self.session, self.op)
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
+
+    def test_a_pid_that_changed_hands_while_it_was_looked_at_is_nobodys(self):
+        tables = iter([{7: (1, "helper"), 8: (1, "other")}, {7: (1, "someone else"), 8: (1, "other")}])
+        table = next(tables)
+        with mock.patch.object(R, "_table", lambda: next(tables)), mock.patch.object(R, "started", lambda pid: "now"):
+            self.assertEqual(R._pinned(table, [7, 8]), {8: "now"})
+
     def test_what_was_caught_after_the_last_answer_is_kept(self):
         path = os.path.join(os.path.dirname(R._note_path(self.op)), "caught.json")
         os.makedirs(os.path.dirname(path))
@@ -336,6 +360,33 @@ class Alike(Rig):
         self.assertFalse([c for c in got["commands"] if "report-" in c["command"]])
         self.assertIn("65", self.alive())
         self.assertNotIn("66", self.alive())
+
+
+class Bare(Rig):
+    """A background shell that became its command, its output and its errors sent to a file of its own."""
+    extra = ("exec sleep 67", "read:exec sleep 68")
+
+    def test_what_nothing_tells_stays_and_is_named(self):
+        got = R.stop(self.session, self.op)
+        self.assertEqual([p["command"] for p in got["rest"]["unknown"]], ["sleep 67"])
+        self.assertIn("sleep 67", [p["command"] for p in got["left"]])
+        self.assertIn("67", self.alive())
+        self.assertFalse({"61", "68"} & self.alive(), "what the engine reads is its own")
+
+
+class Told(Rig):
+    """A monitor and a command of one text: whose output the engine reads tells them apart."""
+    TEXT = "sleep 69; true"
+    extra = tuple(how + "true shell-snapshots/snapshot-x && eval 'sleep 69; true' && pwd -P >| /dev/null" for how in ("read:", ""))
+
+    def test_the_command_stays_and_the_monitor_ends(self):
+        jobs = [{"taskId": "m1", "kind": "monitor", "status": "running", "description": "", "command": self.TEXT},
+                {"taskId": "b2", "kind": "shell", "status": "running", "description": "", "command": self.TEXT}]
+        ledger = mock.Mock(jobs_body=lambda _: jobs)
+        with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)):
+            got = R.stop(self.session, self.op)
+        self.assertEqual([c["task"] for c in got["commands"]], ["b1", "b2"])
+        self.assertEqual(sum("sleep 69" in c for _, c in R._table().values() if c.startswith("sleep")), 1)
 
 
 REAL_RUN, UNTIL = subprocess.run, R._until
