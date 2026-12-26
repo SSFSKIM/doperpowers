@@ -269,7 +269,8 @@ class Restarted(Moved):
     def compact(self, at, kept=()):
         self.main(self.old, [{"type": "system", "subtype": "compact_boundary", "uuid": str(uuid.uuid4()), "timestamp": ts(at),
                               "compactMetadata": {"trigger": "auto", **({"preservedMessages": {"allUuids": list(kept)}} if kept else {})}},
-                             {"type": "api-request-blob", "content": "toolu_1 toolu_2"}])
+                             {"type": "api-request-blob", "content": "toolu_1 toolu_2",   # the engine's copy of what it sent: no row
+                               "message": Rows.call(at, "toolu_1", "Agent")["message"]}])
 
     def launch(self, n, at):
         """The main loop's launch of one, as its rows: the call and the engine's answer."""

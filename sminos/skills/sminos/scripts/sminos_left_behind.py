@@ -67,7 +67,10 @@ RECENT = 86400           # the transcripts it looks in were written this lately
 SETTLE_SECONDS = 4       # how long the notice waits for a link the engine may still be making
 ENDED_PROCESS = b'{"type":"cost-state"'   # a row the engine writes as a process leaves the session, no time on it
 SESSION_START = b'"hookEvent":"SessionStart"'
-COMPACTED = b'"subtype":"compact_boundary"'
+COMPACTED = re.compile(rb'"subtype":"compact_boundary"')
+TOOL_USE = b'"type":"tool_use"'
+ROW_ID = re.compile(rb'"uuid":"([^"]+)"')
+EVERY = object()         # a conversation no compaction cut: each launch is in it
 
 
 def _folder(transcript):
@@ -177,7 +180,7 @@ class Before:
 
     def __init__(self, transcript, moved, offset):
         self.transcript, self.moved, self.offset = transcript, moved, offset
-        self._stops, self._processes, self._loaded = {}, None, None
+        self._stops, self._processes, self._calls = {}, None, None
 
     def stopped(self, loop, agent, since):
         """Whether the loop whose transcript is `loop` stopped the subagent (TaskStop) after `since`."""
@@ -188,24 +191,40 @@ class Before:
         """Whether the engine, as it loads the conversation, finds the main loop's launch of the subagent there: after
         the last compaction, or among the rows that one kept. One whose launch is not known counts as found."""
         call = meta.get("toolUseId")
-        mm = A._open_map(self.transcript) if isinstance(call, str) and call else None
-        if mm is None:
+        if not isinstance(call, str) or not call:
             return True
-        try:
-            if self._loaded is None:
-                self._loaded = 0, frozenset()
-                for span in reversed(A._lines_holding(mm, COMPACTED, 0, self.offset)):
-                    row = A._row(mm, span) or {}
-                    if row.get("subtype") == "compact_boundary":
-                        self._loaded = span[1], frozenset(_kept(row))
-                        break
-            start, kept = self._loaded
-            for span in A._lines_holding(mm, b'"%s"' % call.encode(), 0, self.offset) if start else ():
-                if span[0] >= start or (A._row(mm, span) or {}).get("uuid") in kept:
-                    return True
-            return not start
-        finally:
-            mm.close()
+        if self._calls is None:
+            self._calls = self._loaded_calls()
+        return self._calls is EVERY or call in self._calls
+
+    def _loaded_calls(self):
+        """The main loop's calls in the conversation as the engine loads it; EVERY where no compaction cut it."""
+        mm = A._open_map(self.transcript)
+        if mm is None:
+            return EVERY
+        with contextlib.closing(mm):
+            for m in reversed(list(COMPACTED.finditer(mm, 0, self.offset))):
+                end, after = mm.rfind(b"\n", 0, m.start()) + 1, mm.find(b"\n", m.end())
+                boundary = A._row(mm, (end, after if after > 0 else len(mm))) or {}
+                if boundary.get("subtype") == "compact_boundary":
+                    break
+            else:
+                return EVERY
+            spans = A._lines_holding(mm, TOOL_USE, m.end(), self.offset)
+            kept = {u.encode() for u in _kept(boundary)}
+            while kept and end > 0:   # what it kept stands right before it: back until each is met
+                start = mm.rfind(b"\n", 0, end - 1) + 1
+                met = kept.intersection(m[1] for m in ROW_ID.finditer(mm, start, end))
+                kept -= met
+                spans += [(start, end)] if met else []
+                end = start
+            calls = set()
+            for at in spans:
+                message = (A._row(mm, at) or {}).get("message")
+                blocks = message.get("content") if isinstance(message, dict) else None
+                calls.update(b["id"] for b in (blocks if isinstance(blocks, list) else ())
+                             if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance(b.get("id"), str))
+            return calls
 
     def process_since(self, since, until):
         """Whether another process took the session up between the two times (no further back than SILENT_SECONDS)."""
