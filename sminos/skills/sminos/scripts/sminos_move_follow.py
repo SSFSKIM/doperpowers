@@ -16,13 +16,18 @@ The order, written by sminos_move_gate.write:
 
 Nothing is said until the session's agents are all started again (`live` in the gate's folder): a stand-in that ended before
 would wake an agent whose turn is still to be ended. What ended is left in `ends/<task>.json`, from which the engine's
-notification of this process is put in the words of the command it stands for. The link may drop and the other machine sleep for hours:
-it is asked again, from where the log had come to, until it answers. Standard library only, and nothing of sminos.
+notification of this process is put in the words of the command it stands for. Standard library only, and nothing of sminos.
+
+The other machine may sleep or be offline for hours: it is asked again, from where the log had come to, at growing pauses up to
+five minutes, and the log here says that it cannot be reached and since when. Nothing of that is taken for the command's end.
+After a day (LOST_S, of this machine's waking time) with no answer the stand-in gives up and says just that: what became of the
+command is not known, and this same command line goes on following it. An agent then decides, rather than wait for ever unseen.
 """
 import base64
 import json
 import os
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -30,7 +35,8 @@ import time
 
 QUIET_S = 45           # the other end says something every BEAT_S: past this the link is dead
 BEAT_S = 10
-RETRY_S = (2, 5, 10, 20, 40, 60)
+RETRY_S = (2, 5, 10, 20, 40, 60, 120, 300)
+LOST_S = 24 * 3600
 SHOWN = 4000           # of the log's end, in the words the agent is woken with
 CHANGED_MAX = 60
 
@@ -71,13 +77,14 @@ while True:
 '''.replace("BEAT", str(BEAT_S))
 
 
-def follow(order, write, sleep=time.sleep):
-    """The log written as it grows, until the command has ended: its last SHOWN bytes."""
-    at, tries, tail = 0, 0, b""
+def follow(order, write, say=lambda text: None, sleep=time.sleep, clock=time.monotonic):
+    """The log written as it grows, until the command has ended: (whether it has, its last SHOWN bytes). Not ended: the machine
+    gave no answer for LOST_S."""
+    at, tries, tail, heard, is_said = 0, 0, b"", clock(), False
     while True:
         args = [str(order["output"]), str(at), str(order["pid"]), str(order["start"])]
         if order.get("reach"):
-            quoted = " ".join("'%s'" % a.replace("'", "'\\''") for a in args)
+            quoted = " ".join(shlex.quote(a) for a in args)
             argv = [*order["reach"], "python3 -u -c \"$(cat)\" " + quoted]
         else:
             argv = [sys.executable, "-u", "-c", FAR, *args]
@@ -107,7 +114,10 @@ def follow(order, write, sleep=time.sleep):
                         continue
                     if not isinstance(said, dict):
                         continue
-                    tries = 0
+                    tries, heard = 0, clock()
+                    if is_said:
+                        is_said = False
+                        say("%s answers again." % order["machine"])
                     if "o" in said:
                         data, at = base64.b64decode(said["o"]), said["at"]
                         tail = (tail + data)[-SHOWN:]
@@ -115,9 +125,15 @@ def follow(order, write, sleep=time.sleep):
                     if said.get("end"):
                         p.kill()
                         p.wait()
-                        return tail
+                        return True, tail
             p.kill()
             p.wait()
+        if clock() - heard > LOST_S:
+            return False, tail
+        if tries == 2 and not is_said:
+            is_said = True
+            say("%s cannot be reached since %s; the command may still run there. It is tried again until it answers."
+                % (order["machine"], time.strftime("%Y-%m-%d %H:%M")))
         sleep(RETRY_S[min(tries, len(RETRY_S) - 1)])
         tries += 1
 
@@ -182,12 +198,23 @@ def main(argv):
         sys.stdout.buffer.flush()
         if copy is not None:
             copy.write(data)
-    tail = follow(order, write)
+
+    def say(text):
+        print("\n[sminos] %s\n" % text, flush=True)
+    name = order.get("description") or order.get("command") or order["task"]
+    has_ended, tail = follow(order, write, say)
+    if not has_ended:
+        summary = 'Background command "%s" can no longer be followed: %s did not answer for a day. Whether it still runs there, or how it ended, is not known' \
+            % (name, where)
+        _write(end, {"task": order["task"], "status": "failed", "summary": summary,
+                     "result": "It has not been seen to end. To go on following it, run this again in the background:\n%s" % " ".join(shlex.quote(a) for a in [sys.executable, *argv])})
+        say(summary + ".")
+        return 1
     text = tail.decode(errors="replace").strip()
     result = "\n\n".join(t for t in (("The end of its output:\n%s" % text) if text else "It printed nothing.", changed(order)) if t)
     _write(end, {"task": order["task"], "status": "completed", "result": result,
                  "summary": 'Background command "%s" ended on %s, where it had gone on running after the session\'s move; its exit code is not known'
-                            % (order.get("description") or order.get("command") or order["task"], where)})
+                            % (name, where)})
     print("\n[sminos] It ended on %s." % where, flush=True)
     return 0
 
