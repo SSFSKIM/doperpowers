@@ -198,5 +198,4 @@ def s_big(w, S):
     return {**m, "prompt": "You are the main agent of a scripted exercise. Your codeword is %s. Reply with that word and "
                            "nothing else; the script follows later." % w["main"],
             "then": [("until", lambda x: waits(x, "main")), ("compact", None),
-                     ("until", lambda x: x["loops"]["main"]["compactions"] > 0), ("inflate", size),
-                     ("say", "This is your script, from your person. " + work)]}
+                     ("until", lambda x: x["loops"]["main"]["compactions"] > 0), ("inflate", (size, work))]}

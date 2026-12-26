@@ -144,6 +144,9 @@ def down(ms, wipe):
                  "! /sbin/mount | grep -q %s" % (q, shlex.quote(" on %s " % m.root)))
             if wipe:
                 m.sh("rm -f %s/disk.sparseimage && rmdir %s" % (shlex.quote(m.live), q))
+            else:
+                m.sh("/usr/bin/hdiutil compact -batteryallowed %s/disk.sparseimage >/dev/null 2>&1; true"
+                     % shlex.quote(m.live), timeout=600)
         elif wipe:
             m.sh("rm -rf %s" % shlex.quote(m.root))
         return said

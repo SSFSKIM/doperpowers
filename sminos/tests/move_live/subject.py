@@ -80,8 +80,8 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
             C.until(lambda: named_done(m, older), 120, 2)
             say("%s" % stop(older))
             say("%s" % stop(d))
-            say("%s" % m.local("big", sid, older["session"], *arg, timeout=1800))
-            say("%s" % resume(d))
+            say("%s" % m.local("big", sid, older["session"], *arg[0], timeout=1800))
+            say("%s" % resume(d, prompt=arg[1]))
             C.until(lambda: m.local("look", sid, timeout=300)["pid"], 120, 2)
         elif what == "say":
             tell(m, sid, arg)
@@ -152,13 +152,14 @@ def stop(d, on=None):
     return {"code": code, "said": out.strip()[-200:], "gone": bool(gone)}
 
 
-def resume(d, on=None):
-    """Started again under its own id. Asked a moment after a stop, the engine starts a copy under a new id instead (its
+def resume(d, on=None, prompt=None):
+    """Started again under its own id, with the person's next prompt when one is given. Asked a moment after a stop, the engine starts a copy under a new id instead (its
     supervisor still held the job, measured on 2.1.358): the copy is removed and it is asked again."""
     m = C.machines()[on or d["on"]]
     copies = []
     for _ in range(5):
-        code, out = m.run(["claude", "--bg", "--resume", d["session"]], cwd=d["cwd"], timeout=300)
+        code, out = m.run(["claude", "--bg", "--resume", d["session"], *(["--", prompt] if prompt else [])],
+                          cwd=d["cwd"], timeout=300)
         got = re.search(r"backgrounded · ([0-9a-f]{8})", re.sub(r"\x1b\[[0-9;]*m", "", out))
         if code or not got or got.group(1) == d["session"][:8]:
             break
