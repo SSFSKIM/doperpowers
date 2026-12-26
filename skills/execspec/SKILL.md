@@ -1,6 +1,6 @@
 ---
 name: execspec
-description: Use at the start of long-horizon work to set down its root objective and roadmap, or to write, review and execute the living Architecture & Acceptance Spec for an approved design; also to revise either.
+description: Use at the start of long-horizon work whose route is still open to set down its root objective and roadmap, or to write, review and execute the living Architecture & Acceptance Spec for an approved design; also to revise either.
 ---
 
 # Execspec — the spec and its execution

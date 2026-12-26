@@ -122,7 +122,7 @@ export function compactGuidance(threshold: number | undefined, gate: ContextGate
     'A right time is a clean checkpoint your summary can carry the work across. Under ~300k, compact once the work at hand is done or little of substance remains; from 300k on, at any reasonable checkpoint.',
     'Not during an active design discussion whose state is the conversation itself (wait until written down), or while a question, decision, subagent, or job you need to judge is pending.',
     '',
-    "Every compaction (manual or auto, main session or subagent) summarizes the conversation for your next self, so nothing needs saving beforehand: do not write scratch files to disk as notes to yourself, or restate state in the call's arguments.",
+    "Every compaction (manual or auto, main session or subagent) summarizes the conversation for your next self, so nothing needs saving beforehand: do not write scratch files to disk as notes to yourself, or restate state in the call's arguments — keep session state in the summary and durable state in the repo, git, and living specs or ledgers.",
   ].join('\n')
 }
 

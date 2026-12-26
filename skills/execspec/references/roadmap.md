@@ -13,6 +13,13 @@ root goal) in linked ledgers under
 keeps a `## Design` section (or links to its spec); items whose design settles
 can graduate into their own spec or `doperpowers:decomposing`.
 
+Confirm `Purpose` and `Acceptance` with your human partner if not already
+agreed; revise the roadmap freely as the work teaches. Step 3's architectural
+spec review applies once binding architecture enters the spec, not to a bare
+roadmap. Work code-landing items in isolated workspaces with whole-branch
+`doperpowers:review-code` (`execspec` step 4), while the roadmap and its
+ledgers stay on the shared branch.
+
 ## Patterns
 
 Choose, combine, or invent whatever fits the work:

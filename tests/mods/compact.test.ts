@@ -118,6 +118,7 @@ describe('texts', () => {
     expect(guidance).toContain('Not during an active design discussion whose state is the conversation itself')
     // In the guidance, not only the description: the tool waits behind ToolSearch, and a note is written before it loads.
     expect(guidance).toContain('so nothing needs saving beforehand: do not write scratch files to disk as notes to yourself')
+    expect(guidance).toContain('keep session state in the summary and durable state in the repo, git, and living specs or ledgers')
     expect(guidance).not.toContain('ToolSearch')
     expect(guidance).not.toContain('offer')
     expect(guidance).not.toContain('Not compacting')

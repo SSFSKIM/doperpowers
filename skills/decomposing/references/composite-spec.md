@@ -11,16 +11,18 @@ leave out what this goal does not need.
 A child is dispatched with only this file's path and its id, and Recomposition
 checks the whole against it:
 
-- **The whole:** Purpose, Parent-Level Acceptance (for open-ended quality or
-  generality claims, sampled per living-spec with part drawn at Recomposition),
-  and parent link if part of a larger tree.
+- **The whole:** Purpose (generalized for open-ended domains, with prior art
+  cited as a conceptual baseline rather than a parity goal, per living-spec),
+  Parent-Level Acceptance (for open-ended quality or generality claims, sampled
+  per living-spec with part drawn at Recomposition), and parent link if part of
+  a larger tree.
 - **Each child, under a stable id** (`C1`, `C2`): what `decomposing`'s Child
-  Routes fixes (purpose, acceptance — showing the child's purpose was reached,
-  with any named instance a sample of it — edges, contracts, inherited design,
+  Routes fixes (purpose, acceptance, edges, contracts, inherited design,
   grain), plus whether it is required to close the unit.
 - **Cross-child commitments:** shared decisions marked
   `[binding — <joint-view reason>]` (unmarked text is advisory) and contracts
-  with id and owner.
+  with id, owner, and exact shape where settled (otherwise naming the child or
+  gate that settles it).
 - **Verification & tracking:** default `doperpowers:review-code` rung for
   `direct` children (with exceptions), approved baseline commit, per-child
   status, artifact/PR, and dispatch `Base SHA` (or `pre-cut`) for
