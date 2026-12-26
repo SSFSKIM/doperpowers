@@ -157,6 +157,31 @@ class Engine(Wakers):
         self.assertIsNone(theirs.poll())
         self.assertEqual(engine.running(sid)["pid"], theirs.pid)
 
+    def test_whose_the_process_is(self):
+        tid, sid = self.stopped()
+        J.create(OP, J.SOURCE, session=sid)
+        j = J.Journal.take(OP)
+        self.addCleanup(j.close)
+        w = W.Source(j, parts)
+        j.save("launching", launching={"at": time.time()}, launched=None)
+        engine.start(sid, self.root, "")   # and its worker ends before it notes that
+        now, ours = w.here()
+        self.assertTrue(ours)
+        self.assertEqual((j.rec["launched"], j.rec["launching"]), (now, None))
+        engine.end(sid, now)
+        self.assertEqual(w.here(), (None, False))
+        engine.start(sid, self.root, "")   # the engine's supervisor brings the job up again
+        again, ours = w.here()
+        self.assertTrue(ours)
+        self.assertNotEqual(again["pid"], now["pid"])
+        w.end()
+        _, theirs = self.session(sid=sid)
+        self.assertEqual(w.here(), (engine.running(sid), False))
+        w.end()
+        self.assertIsNone(theirs.poll())
+        with self.assertRaisesRegex(J.Refused, "did not start has the session open .pid %d, in a terminal" % theirs.pid):
+            w.bring_up({}, {})
+
 
 class Flags(unittest.TestCase):
     def test_a_flag_is_there_once_whatever_form_it_had(self):
