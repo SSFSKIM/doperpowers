@@ -48,7 +48,7 @@ import sminos_move_find as finding
 import sminos_move_git as gitside
 import sminos_move_landing as landing
 from sminos_move_landing import fresh, place, take_back, verify  # noqa: F401  (the destination's part of X4)
-from sminos_move_wire import (ANCHOR, BLOCK, Cancelled, FarError, LinkLost, Lock, Refused, at, blob_id, block_id, cargo_dir,
+from sminos_move_wire import (ANCHOR, BLOCK, V, Cancelled, FarError, LinkLost, Lock, Refused, at, blob_id, block_id, cargo_dir,
                               digest, entry_of, file_id, grid_id, lexists, read_frame, read_json, remove, squeeze,
                               state_root, tells, walk, write_frame, write_json)
 
@@ -213,6 +213,11 @@ class Far:
 def far_end(link, cancelled=None, progress=None):
     far = Far(link.argv(FAR), cancelled, progress)
     try:
+        said = far.call({"do": "hello", "v": V, "home": os.path.expanduser("~")})
+        if said["v"] != V:
+            raise Refused("the other machine's sminos copies sessions in another way (%s there, %s here): bring both to one version" % (said["v"], V))
+        if not said["same_home"]:   # D4: everything keeps its path, and transcripts name absolute ones
+            raise Refused("the home folder there is %s and here %s, and a session keeps its paths" % (said["home"], os.path.expanduser("~")))
         yield far
     finally:
         far.close()
@@ -629,23 +634,31 @@ class Pass:
 
     def run(self, found):
         far, s = self.far, self.s
-        s.take_units([{k: v for k, v in u.items()} for u in found["units"]])
+        for u in found["units"]:
+            if u["shape"] == "tree":
+                with contextlib.suppress(OSError):
+                    u["mode"] = stat.S_IMODE(os.stat(src_of(u)).st_mode)
+        s.take_units(found["units"])
         gen = far.call({"do": "units", "units": list(s.kept["units"].values())})["gen"]
         full = gen != s.kept["gen"]
         if full:   # the far end is not the one these records are of
             s.kept["gen"], s.kept["delivered"] = None, {}
             self.delivered = s.kept["delivered"]
-        states = {}
-        for w in found["worktrees"]:
-            if self.last:
+        trees = found["worktrees"]
+        if self.last:
+            for w in trees:
                 self.settled_git(w)
-            states[w["path"]] = self.worktree_state(w)
+        states = dict(zip([w["path"] for w in trees], landing.many(self.worktree_state, trees)))
+        for w in trees:
             self.commits(states[w["path"]])
         units = list(s.kept["units"].values())
         self.files_of(units, full)
         if self.last:
-            for w in found["worktrees"]:
-                states[w["path"]] = self.held_still(w, states[w["path"]])
+            still = landing.many(lambda w: self.still(w, states[w["path"]]), trees)
+            for w, status in zip(trees, still):
+                states[w["path"]] = dict(states[w["path"]], status=status[0]) if status else self.held_still(w)
+        elif trees:
+            far.call({"do": "warm", "worktrees": list(states.values())})
         if full:
             s.kept["gen"] = gen
         return states
@@ -697,31 +710,36 @@ class Pass:
             self.far.check()
             time.sleep(0.1)
 
-    def held_still(self, w, state):
-        """The worktree's git state read at one moment: its folder as it was sent is what git says it is now. Read again
-        where a command left running here changed it meanwhile."""
+    def still(self, w, state):
+        """(git status,) where the worktree's git state was read at one moment: its folder as it was sent is what git
+        says it is now. None where a command left running here changed it meanwhile."""
         unit = self.s.kept["units"]["git:" + w["path"]]
+        if (self.worktree_state(w) == state and self.as_sent(unit)
+                and gitside.held_lock(w["gitdir"]) in self.stale | {None}):
+            return (self.status_of(w),)
+        return None
+
+    def as_sent(self, unit):
+        found, have = walk(unit, src_of(unit)), self.s.entries(unit["key"])
+        return set(found) == set(have) and all(tells(what, have[rel]) for rel, what in found.items())
+
+    def held_still(self, w):
         for turn in range(ROUNDS):
-            now = self.worktree_state(w)
-            found, have = walk(unit, src_of(unit)), self.s.entries(unit["key"])
-            quiet = set(found) == set(have) and all(tells(what, have[rel]) for rel, what in found.items())
-            if quiet and now == state and gitside.held_lock(w["gitdir"]) in self.stale | {None}:
-                state["status"] = self.status_of(w)
-                return state
             time.sleep(0.2 * turn)
             self.settled_git(w)
             state = self.worktree_state(w)
             self.commits(state)
-            self.files_of([unit])
+            self.files_of([self.s.kept["units"]["git:" + w["path"]]])
+            status = self.still(w, state)
+            if status:
+                return dict(state, status=status[0])
         raise Refused("git state in %s changes faster than it can be read" % w["path"])
 
     def status_of(self, w):
         """`git status` here, where the files still are what was sent; None where a command goes on writing: then the
         files' own hashes are the evidence."""
         said = gitside.status(w["path"])
-        unit = self.s.kept["units"]["wt:" + w["path"]]
-        found, have = walk(unit, src_of(unit)), self.s.entries(unit["key"])
-        if set(found) == set(have) and all(tells(what, have[rel]) for rel, what in found.items()):
+        if self.as_sent(self.s.kept["units"]["wt:" + w["path"]]):
             return said
         self.notes.append([w["path"], "is still being written to by a command here"])
         return None

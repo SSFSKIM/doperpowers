@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import sminos_move_git as gitside
 from sminos_move_wire import (BLOCK, V, FarError, Lock, Refused, LinkLost, anchors_of, at, bad_rel, blob_id, block_id,
@@ -744,11 +745,8 @@ class Landing:
                 wrong.append("%s: %d entries there, %d here, or not the same" % (key, n, len(idx)))
         if wrong:
             raise FarError("the copy is not what was sent: " + "; ".join(wrong[:5]))
-        expect = {"digests": head["digests"], "worktrees": []}
-        for w in head["worktrees"]:
-            w = dict(w, path=mapped(w["path"]), repo=mapped(w["repo"]))
-            expect["worktrees"].append(w)
-            self.ready(w)
+        expect = {"digests": head["digests"], "worktrees": self.placed_here(head)}
+        many(self.ready, expect["worktrees"])
         self.flush()
         write_json(os.path.join(self.dir, "expect.json"), expect)
         self.save("sealed")
@@ -756,28 +754,49 @@ class Landing:
         steps, conflicts, _ = self.judged(expect)
         return {"conflicts": conflicts, "steps": sum(len(s) for _, s in steps)}
 
+    def placed_here(self, head):
+        return [dict(w, path=mapped(w["path"]), repo=mapped(w["repo"])) for w in head["worktrees"]]
+
+    def warm(self, head):
+        """The end of a pass while the session works: the indexes are made ready already, so that after the last one git
+        reads only the files that changed since."""
+        self.flush()
+        for w in self.placed_here(head):
+            self.load("wt:" + w["key"]), self.load("git:" + w["key"])
+        many(self.warmed, self.placed_here(head))
+        return {}
+
+    def warmed(self, w):
+        with contextlib.suppress(FarError, Refused, OSError):   # a commit or a file in between: the last pass decides
+            self.ready(w)
+
     def ready(self, w):
         """A worktree's git side, before it is in place: its objects all here, git's links between it and the clone
         written, and its index told of the files as they lie on this disk."""
         tree, own = self.meta["units"]["wt:" + w["key"]], self.meta["units"]["git:" + w["key"]]
-        if not gitside.whole(w["repo"], w["wants"]):
-            raise FarError("commits of %s did not all arrive" % w["path"])
         prep = os.path.join(self.dir, "prep", str(own["n"]))
-        remove(prep)
-        os.makedirs(prep, mode=0o700)
+        whole_tree = not lexists(tree["path"])
+        top = self.staged(tree, "") if whole_tree else tree["path"]
+        # What an earlier pass made ready: these objects are all here (`.keep` holds them), and this index knows `top`.
+        told = "%s %s %s\n" % (w["index"], hashlib.sha1(" ".join(w["wants"]).encode()).hexdigest(), top)
+        warm = gitside.slurp(at(prep, "told")) == told
+        if not warm and not gitside.whole(w["repo"], w["wants"]):
+            raise FarError("commits of %s did not all arrive" % w["path"])
+        if not warm:
+            remove(prep)
+            os.makedirs(prep, mode=0o700)
         for rel, (e, where) in self.load(own["key"]).items():
-            if e[0] == "f" and ("/" not in rel or rel.startswith("info/")):
+            if e[0] == "f" and ("/" not in rel or rel.startswith("info/")) and not (warm and rel == "index"):
                 os.makedirs(os.path.dirname(at(prep, rel)), exist_ok=True)
                 shutil.copyfile(self.staged(own, rel) if where == "s" else at(own["path"], rel), at(prep, rel))
         for name, said in (("commondir", w["repo"]), ("gitdir", os.path.join(tree["path"], ".git"))):
             with open(at(prep, name), "w") as f:
                 f.write(said + "\n")
-        whole_tree = not lexists(tree["path"])
-        top = self.staged(tree, "") if whole_tree else tree["path"]
         env = {"GIT_DIR": prep, "GIT_WORK_TREE": top}
         if gitside.index_digest(top, env=env) != w["index"]:
             raise FarError("the index of %s is not what was sent" % w["path"])
         gitside.refresh(top, gitdir=prep)
+        write_text(at(prep, "told"), told)
         if whole_tree:
             write_text(self.staged(tree, ".git"), "gitdir: %s\n" % own["path"])
         if not lexists(own["path"]):
@@ -841,6 +860,8 @@ class Landing:
         for key, steps in judged:
             unit = units[key]
             made = set()
+            # Folders on the way that are not here yet: the engine's own are the person's alone.
+            private = 0o777 if unit["kind"] in ("worktree", "gitdir", "rerere", "outside") else 0o700
 
             def folder(path):
                 todo = []
@@ -848,7 +869,7 @@ class Landing:
                     todo.append(path)
                     made.add(path)
                     path = os.path.dirname(path)
-                ops.extend(["dir", p] for p in reversed(todo))
+                ops.extend(["dir", p, private] for p in reversed(todo))
 
             for step in steps:
                 rel = step[1]
@@ -856,11 +877,13 @@ class Landing:
                 if step[0] == "whole":
                     folder(os.path.dirname(final))
                     ops.append(["swap", self.staged(unit, ""), final, None])
+                    if unit.get("mode"):
+                        ops.append(["mode", final, unit["mode"]])
                     ops += [["mode", at(final, r), e[1]] for r, (e, _) in self.load(key).items()
                             if e[0] == "d" and not e[1] & 0o200]
                 elif step[0] == "mkdir":
                     made.add(final)
-                    ops.append(["dir", final])
+                    ops.append(["dir", final, self.load(key)[rel][0][1]])
                 elif step[0] == "rmdir":
                     ops.append(["rmdir", final])
                 elif step[0] == "time":
@@ -884,6 +907,12 @@ class Landing:
         for log in self.logs.values():
             log.close()
         self.logs = {}
+
+
+def many(what, items):
+    """`what` of each, four at a time: most of it is waiting for git."""
+    with ThreadPoolExecutor(4) as pool:
+        return list(pool.map(what, items))
 
 
 def tail_is_whole(path):
@@ -978,7 +1007,7 @@ def do(op):
                 raise Refused("%s appeared while the session was being put in place" % final)
             os.rename(src, final)
     elif kind == "dir":
-        os.makedirs(op[1], exist_ok=True)
+        os.makedirs(op[1], op[2], exist_ok=True)
     elif kind == "rmdir":
         with contextlib.suppress(OSError):
             os.rmdir(op[1])
@@ -1056,8 +1085,7 @@ def place(op):
         except (OSError, Refused) as e:
             unplace(l, steps["ops"])
             raise Refused("the session could not be put in place here, and nothing was changed: %s" % e)
-        for w in read_json(os.path.join(l.dir, "expect.json"))["worktrees"]:
-            gitside.refresh(w["path"])
+        many(lambda w: gitside.refresh(w["path"]), read_json(os.path.join(l.dir, "expect.json"))["worktrees"])
         os.sync()
         l.save("placed")
         return done(l)
@@ -1161,8 +1189,7 @@ def verify(op):
                 pass   # held against the source's below, by what it says
             elif e[0] == "l" or stat.S_IMODE(now[1].st_mode) != e[1] or now[1].st_size != e[2] or file_id(at(unit["path"], rel))[0] != e[4]:
                 wrong.append([at(unit["path"], rel), "is not what was sent"])
-    for w in expect["worktrees"]:
-        more, said = compare_git(w)
+    for w, (more, said) in zip(expect["worktrees"], many(compare_git, expect["worktrees"])):
         wrong += [[w["path"], x] for x in more]
         notes += [[w["path"], x] for x in said]
     return {"equal": not wrong, "differences": wrong[:200], "notes": notes}
@@ -1343,7 +1370,8 @@ def serve(inp, out):
             what = head["do"]
             try:
                 if what == "hello":
-                    answer = {"v": V, "home": os.path.expanduser("~")}
+                    answer = {"v": V, "home": os.path.expanduser("~"),
+                              "same_home": os.path.realpath(mapped(head["home"])) == os.path.realpath(os.path.expanduser("~"))}
                 elif what == "look":
                     answer = look(head)
                 elif what == "start":
@@ -1354,7 +1382,7 @@ def serve(inp, out):
                     answer = getattr(landing, what)(head, zlib.decompress(payload) if head.get("z") else payload)
                 elif what == "units":
                     answer = landing.units(head["units"])
-                elif what in ("begin", "offer", "ask", "equal", "open", "keep", "close", "tree", "sweep", "tips", "seal"):
+                elif what in ("begin", "offer", "ask", "equal", "open", "keep", "close", "tree", "sweep", "tips", "warm", "seal"):
                     answer = getattr(landing, what)(head)
                 else:
                     raise FarError("this end knows no %r" % (what,))
