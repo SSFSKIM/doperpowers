@@ -1,6 +1,6 @@
 import type { AgentInfo, EngineInterface } from 'claude-code'
 
-import { MAIN, caughtFile, given, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
+import { MAIN, caughtFile, given, homeOf, loopOf, moving, wakeAll, wakeLoop, writeList } from './move-state'
 import type { Caught, Loop, MoveCall, Owed, Rest } from './move-state'
 
 /**
@@ -49,6 +49,9 @@ export function hold($: EngineInterface, now: number, ask: { op: string; to: str
   }
   const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + ask.limitMs, stallMs: ask.stallMs, sealedUntil: 0, since: now, caught: moving.due.splice(0) }
   moving.rest = rest
+  if (rest.caught.length > 0) {
+    void fileCaught($, rest).catch(() => undefined)
+  }
   for (const loop of moving.loops.values()) {
     for (const call of loop.calls) {
       if (!isHand(call.tool) && (!call.begun || WAITERS.has(call.tool))) {
@@ -125,15 +128,29 @@ export function letGo($: EngineInterface) {
   }
 }
 
-/** One after the other. The file that holds them goes once all are taken in; a hold begun meanwhile takes the others over. */
+/** What was caught in this hold, on disk too: the mover reads there what came after its last look (sminos_move_rest.py). */
+export async function fileCaught($: EngineInterface, rest: Rest) {
+  if (rest.isUnfiled !== true) {
+    await writeList($, caughtFile(await homeOf($), rest.op), rest.caught)
+  }
+}
+
+/** One after the other. The file that holds them goes once all are taken in; a hold begun meanwhile takes over those that are not. */
 async function giveDue($: EngineInterface, op: string) {
   const mine = moving
   const isStill = () => moving === mine && mine.rest === undefined
   while (isStill() && mine.due.length > 0) {
-    const c = mine.due.shift() as Caught
+    const c = mine.due[0] as Caught
     if (!(await given($, c.to, c.text, isStill))) {
-      ;(mine.rest?.caught ?? mine.due).unshift(c)
       return
+    }
+    for (const list of [mine.due, ...(mine.rest === undefined ? [] : [mine.rest.caught])]) {
+      if (list.includes(c)) {
+        list.splice(list.indexOf(c), 1)
+      }
+    }
+    if (mine.rest !== undefined) {
+      await fileCaught($, mine.rest).catch(() => undefined)
     }
   }
   if (isStill()) {
@@ -158,6 +175,9 @@ export function mustRead(loop: Loop): boolean {
 }
 
 export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
+  if (item.mark.trim() === '') {
+    return
+  }
   loop.owed.push({ ...item, steps: 0 })
   if (loop.owed.length > 200) {
     loop.owed.shift()
@@ -168,33 +188,44 @@ export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
   }
 }
 
-/** Whether the words stand in the text by themselves: from the start of a line to the end of one, or to where the mark was cut. */
-function standsIn(text: string, mark: string, isCut: boolean): number {
+const trimmed = (text: string) => text.split('\n').map((line) => line.trim()).join('\n').trim()
+
+/** How often the words stand in the text by themselves: from the start of a line to the end of one, or to where the mark was cut. */
+function standsIn(row: string, words: string, isCut: boolean): number {
+  const [text, mark] = [trimmed(row), trimmed(words)]
   let n = 0
-  for (let at = text.indexOf(mark); at >= 0; at = text.indexOf(mark, at + mark.length)) {
+  // Words that hold nothing (a picture sent alone) are owed to nobody (`owe`), and would be found for ever.
+  for (let at = mark === '' ? -1 : text.indexOf(mark); at >= 0; at = text.indexOf(mark, at + mark.length)) {
     const end = text[at + mark.length]
     n += Number((at === 0 || text[at - 1] === '\n') && (isCut || end === undefined || end === '\n'))
   }
   return n
 }
 
+/** A report known by what carries it (a hand-back's sender, a notification's task) or by its own first line: an id alone stands in any list of agents. */
+function showsReport(row: string, o: Owed): number {
+  const first = o.text.split('\n').find((line) => line.trim() !== '')?.trim().slice(0, 200)
+  const carried = row.split(`from="${o.mark}"`).length + row.split(`<task-id>${o.mark}</task-id>`).length - 2
+  return carried > 0 ? carried : Number(first !== undefined && row.includes(first))
+}
+
 /**
  * A row a loop was given (never one of its own responses): what it shows is owed no more, one thing for each time it is
- * there. `deep` is what a tool's result holds besides: a report may come that way, and nothing else is read there, since a
+ * there. `result` is what a tool's result holds: a report may come that way, and nothing else is read there, since a
  * command's output can quote anything.
  */
-export function rowShows(loop: Loop, door: string, text: string, deep = '') {
-  if (loop.owed.length === 0 || (text === '' && deep === '') || door === 'response') {
+export function rowShows(loop: Loop, door: string, text: string, result = '') {
+  if (loop.owed.length === 0 || (text === '' && result === '') || door === 'response') {
     return
   }
   const times = (o: Owed) =>
     o.kind === 'report'
-      ? text.split(o.mark).length + deep.split(o.mark).length - 2
+      ? showsReport(result === '' ? text : result, o)
       : o.kind !== 'prompt'
         ? text.split(o.mark).length - 1
         : door === 'tool-result'
           ? 0
-          : standsIn(text, o.mark.trim(), o.text.length > o.mark.length)
+          : standsIn(text, o.mark, o.text.length > o.mark.length)
   const left = new Map<string, number>()
   loop.owed = loop.owed.filter((o) => {
     const n = left.get(o.mark) ?? times(o)

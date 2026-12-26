@@ -150,7 +150,7 @@ class Files(Home):
         S.write_json(caught, [{"text": "of this one"}])
         G.write(self.session, "op2", plan)
         self.assertEqual(S.json_at(caught), [{"text": "of this one"}])
-        with mock.patch.object(G, "compose", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+        with mock.patch.object(G.os, "listdir", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             G.write(self.session, "op3", plan)
         self.assertTrue(G.clear(self.session, "op3")["cleared"], "one that was only begun is this move's to clear")
 

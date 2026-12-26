@@ -200,11 +200,16 @@ class Stop(Rig):
         self.assertIsNotNone(self.engine.wait(5))
         self.assertIn("60", self.alive())
 
+    def test_one_that_may_have_been_told_is_not_let_run_by_a_row_either(self):
+        self.frozen("_claude_stop")
+        self.write(self.transcript, row("user"))
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
+
     def test_what_was_caught_after_the_last_answer_is_kept(self):
         path = os.path.join(os.path.dirname(R._note_path(self.op)), "caught.json")
         os.makedirs(os.path.dirname(path))
-        self.write(path, [{"text": "late", "origin": "person"}])
-        self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "origin": "person"}])
+        self.write(path, [{"text": "given before", "at": 500}, {"text": "late", "at": 1500}])
+        self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
 
     def test_a_pid_taken_by_another_process_gets_no_signal(self):
         with mock.patch.object(os, "kill") as kill:
@@ -300,6 +305,25 @@ class Quiet(Rig):
         self.assertEqual([v for k, v in named.items() if k.startswith("pid-")], [("main", "")])
         self.assertTrue({"60", "62", "64"} <= self.alive(), self.alive())
         self.assertFalse({"61", "63"} & self.alive(), self.alive())
+
+
+class Alike(Rig):
+    """A command and a monitor of one text, and an earlier move's wait for a report."""
+    TEXT = "exec >/dev/null 2>&1; sleep 65; true"
+    WAIT = "exec >/dev/null 2>&1; sleep 66; true sminos_move_follow.py /g/commands/report-a2.json"
+    extra = tuple("true shell-snapshots/snapshot-x && eval '%s' && pwd -P >| /dev/null" % t for t in (TEXT, TEXT, WAIT))
+
+    def test_neither_is_ended_and_the_wait_is_nobodys_command(self):
+        jobs = [{"taskId": "b2", "kind": "shell", "status": "running", "description": "", "command": self.TEXT},
+                {"taskId": "m1", "kind": "monitor", "status": "running", "description": "", "command": self.TEXT},
+                {"taskId": "b3", "kind": "shell", "status": "running", "description": "", "command": self.WAIT}]
+        ledger = mock.Mock(jobs_body=lambda _: jobs)
+        with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)):
+            got = R.stop(self.session, self.op)
+        self.assertEqual(sum("sleep 65" in c["command"] for c in got["commands"]), 2)
+        self.assertFalse([c for c in got["commands"] if "report-" in c["command"]])
+        self.assertIn("65", self.alive())
+        self.assertNotIn("66", self.alive())
 
 
 REAL_RUN, UNTIL = subprocess.run, R._until
