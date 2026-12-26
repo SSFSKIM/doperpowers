@@ -138,7 +138,7 @@ def load_parts():
 def words_of(e):
     """An exception as the person reads it: a refusal's own sentence, else what broke."""
     text = " ".join(str(e).split())
-    if isinstance(e, (Refused, L.NoRoute, L.NoFar, L.Broken)) or type(e).__name__ == "Refused":
+    if isinstance(e, (Refused, L.NoRoute, L.NoFar, L.Broken)) or type(e).__name__ in ("Refused", "LinkLost"):
         return text
     return "%s: %s" % (type(e).__name__, text) if text else type(e).__name__
 
