@@ -279,7 +279,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None, car
     """push_live's routes, the peer bound: a receipt's marker to the inbox;
     a person's words through the bridge, then the supervisor; else the inbox
     frame. A machine's notice (S.notice_of) is nobody's words: the inbox
-    frame from its S.notice_sender, whatever the verdict (X8), so that a
+    frame (or the queue of the subagent it names) from its S.notice_sender, whatever the verdict (X8), so that a
     verdict of `words`, which the VM's own endpoint gives for the VM's own
     line, never puts it before a session as its human's prompt. A reply's
     event goes by G13's routes alone (push_live's last paragraph)."""
@@ -338,13 +338,15 @@ def _routes(peer, session, text, event, project, words, marker, thread=None, car
     # A SpawnThread outcome event (SPAWN_MARK) is the session's own, told to its own loop: nobody to reply to.
     told = event is not None and bool(event.get(S.SPAWN_MARK))
     member_reply = origin is None and event is not None and S.is_channel_id(project)
-    agent = "" if event is None or reply or S.notice_of(event) else S.agent_of(event, session)
-    if agent and marker is None and not (words if words is not None else S.owner_event(event)):
+    agent = "" if event is None or reply else S.agent_of(event, session)
+    notice = bool(agent) and bool(S.notice_of(event))   # one names a subagent alone: the Task Board's, of an asker
+    #                                                     that lives here since a move (sminos.board_notice_event)
+    if agent and marker is None and (notice or not (words if words is not None else S.owner_event(event))):
         # A peer's message for a subagent of this session (Phase 2 C3): into that subagent's queue through
         # the bridge's `peer-tell` with durable pre-handoff crash fence; definite non-delivery clears the
         # fence and falls back to the main loop, labelled.
         reply_log = project if member_reply else origin or project
-        if told:
+        if told or notice:
             into = S.agent_body(text, agent)
         elif writer == session and not from_agent:
             into = "%s\n%s" % (S.agent_body(text, agent), S.OWN_MAIN_REPLY)
@@ -392,6 +394,14 @@ def agent_refusal(status, out):
     return None
 
 
+def _noted_agent(project, session, event):
+    try:
+        S.sibling_module("sminos_handoff").note_agent(project, session, event)
+    except OSError as e:
+        S.daemon_log("delivery: that %s went to a subagent of %s could not be noted (%s)" % (
+            S.event_ref(event), session[:8], e))
+
+
 def deliver_agent(session, agent, text, project=None, event=None, thread=None):
     """Post peer-tell only after fencing the event in the locked log.
     True on delivery, a reason to fall back on definite non-delivery,
@@ -402,11 +412,11 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
     sock = B.endpoint(session)
     if not os.path.exists(sock):
         return "the session has no bridge (its sminos mod is not loaded)"
-    writer, seq = event["writer"], event["seq"]
+    writer, seq, at = event["writer"], event["seq"], S.position(event)   # `at`: its place in the record here
     rec_key = thread or session
     dkey = "%s:%s:%d:%s:%s" % (project.id, writer, seq, session, agent)
     try:
-        S.delivered_handoff(project, rec_key, writer, seq, "sent?")
+        S.delivered_handoff(project, rec_key, at, seq, "sent?")
     except (S.PositionsUnread, S.DeliveryUnreadable):
         raise
     except (OSError, ValueError) as e:
@@ -415,13 +425,15 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
     try:
         r = post_command(sock, body, AGENT_WAIT_MS)
     except Unanswered as e:
+        _noted_agent(project, session, event)
         raise S.SendFailed("after", "the bridge gave no answer about subagent %s: %s" % (agent, e))
     if r is None:
         reason = "the session has no bridge (its sminos mod is not loaded)"
     else:
         status, out = r
         if status == 200 and isinstance(out, dict) and out.get("ok"):
-            S.delivered_pushed(project, rec_key, writer, seq, "sent")
+            _noted_agent(project, session, event)
+            S.delivered_pushed(project, rec_key, at, seq, "sent")
             return True
         why = agent_refusal(status, out)
         if why is None:
@@ -430,7 +442,7 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
                                                   and isinstance(out.get("error"), str) else ""))
         reason = "its bridge refused it: %s" % why
     try:
-        S.delivered_handoff_clear(project, rec_key, writer, seq)
+        S.delivered_handoff_clear(project, rec_key, at, seq)
     except (S.PositionsUnread, S.DeliveryUnreadable):
         raise
     except (OSError, ValueError) as e:

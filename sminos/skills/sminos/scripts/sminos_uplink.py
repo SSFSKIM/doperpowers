@@ -1703,7 +1703,7 @@ class Link:
             log("an org frame without its projects and machines: passed by")
             return
         if not took and moves():
-            self.want.projects |= {m["project"] for _, m in sminos.home_module().untaken()}   # their `moved` waited
+            self.want.projects |= {x["project"] for _, x, _ in sminos.home_module().untaken()}   # their `moved` waited
         locations = frame_locations(frame)
         if locations is not None:
             # Acknowledged once what the frame reset is kept too: now, or at the scan whose write keeps it
@@ -2450,11 +2450,11 @@ class Link:
                         # frame goes, and one sent before is withdrawn (`gone` below), until it reads again.
                         continue
                     current[sid] = frame
-        for sid, m in sminos.home_module().untaken():
+        for sid, x, here in sminos.home_module().untaken():
             # It lives on another machine since its move, which the hub has not confirmed: until then it stays among
             # this machine's members as it left (X1), whatever the rows still say.
-            if m.get("member"):
-                current[sid] = {k: v for k, v in m["member"].items()
+            if x.get("member") and not here:
+                current[sid] = {k: v for k, v in x["member"].items()
                                 if (self.visibility or k not in ("access", "shares", "policyRev"))
                                 and (self.serves_channels or k != "channels")}
         if len(self.frames) > len(seen):
@@ -2491,10 +2491,10 @@ class Link:
         """The hub's `have` asked for (a project's `hello`) where a session's `moved` went up and is not confirmed:
         it is sent in answer to nothing else (X1). After MOVE_ASK, then twice as long each time, up to a minute."""
         left = {}
-        for sid, m in sminos.home_module().untaken():
-            hl = self.logs.get(m["project"]) if m["project"] in self.opened else None
-            at = m["moved"]
-            if hl is None or hl.sent.get(at["writer"], 0) < at["seq"] or at["seq"] in hl.withheld().get(at["writer"], ()):
+        for sid, x, _ in sminos.home_module().untaken():
+            hl = self.logs.get(x["project"]) if x["project"] in self.opened else None
+            at = x.get("moved")
+            if hl is None or not at or hl.sent.get(at["writer"], 0) < at["seq"] or at["seq"] in hl.withheld().get(at["writer"], ()):
                 continue
             due, wait = self.move_asks.get(sid) or (mono + MOVE_ASK, MOVE_ASK)
             if mono >= due:
@@ -2506,11 +2506,11 @@ class Link:
 
     def hear_moves(self):
         """The projects whose own events waited for the `moved` of a session that lives here now, and need not since
-        it is in this machine's log (sminos_home.upload_waits)."""
+        it is in this machine's log (sminos_home.held_from)."""
         home = sminos.home_module()
         out = set()
         for sid, m in home.awaiting():
-            if m["project"] in self.opened and home.heard(self.logs[m["project"]].project, sid, m):
+            if m["project"] in self.opened and home.heard(self.logs[m["project"]].project, sid, m["awaits"]):
                 try:
                     home.moved_seen(sid, m["op"])
                 except home.Refused as e:

@@ -56,18 +56,19 @@ def _agent_text(row):
 
 
 def frames(path, text_of):
-    """{a frame's name: [(the log's name or "", the text under it)]} of a transcript, in the order read; OSError where
-    it cannot be read."""
-    out = {}
+    """[row: [(a frame's name, the log's name or "", its first line, the text under it)]] of a transcript, in the order
+    read, what looks like a frame inside a message's text among them; OSError where it cannot be read."""
+    out = []
     with open(path, "rb") as f:
         for line in f:
             if b"[sminos " not in line or b'"origin"' not in line:
                 continue
             row = S._record(line)
             text = text_of(row) if row else ""
-            for m in FRAME_RE.finditer(text):
-                out.setdefault("id=%s" % m.group(3) if m.group(3) else m.group(2), []).append(
-                    (m.group(1) or "", _same(text[m.end():])))
+            row = [("id=%s" % m.group(3) if m.group(3) else m.group(2), m.group(1) or "", m.group(0).strip("\n"),
+                    _same(text[m.end():])) for m in FRAME_RE.finditer(text)]
+            if row:
+                out.append(row)
     return out
 
 
@@ -80,7 +81,7 @@ class Conversations:
     def _frames(self, agent=""):
         if agent not in self.read:
             path = self._agent_path(agent) if agent else self.main
-            self.read[agent] = frames(path, _agent_text if agent else S._delivered_text) if path else {}
+            self.read[agent] = frames(path, _agent_text if agent else S._delivered_text) if path else []
         return self.read[agent]
 
     def _agent_path(self, agent):
@@ -101,24 +102,31 @@ class Conversations:
         got = set()
         for agent in sorted({a for _, _, a in events} | {""}):
             mine = [(i, name, e, a) for i, (name, e, a) in enumerate(events) if a == agent or not agent and i not in got]
-            got |= _matched(self._frames(agent) if mine else {}, mine)
+            got |= _matched(self._frames(agent) if mine else (), mine)
         return got
 
 
-def _matched(held, events):
+def _matched(rows, events):
+    """The indexes of the events the rows deliver. A row opens with a frame, and another follows where one ends: what
+    stands in the text of the message before it is that message's quote, not a delivery."""
     named = {}
     for i, name, e, agent in events:
         text = str(e.get("text") or "")
         texts = {_same(S.sender_text(text))} | ({_same(S.sender_text(S.agent_body(text, agent)))} if agent else set())
         named.setdefault(key_of(e), []).append((i, name, texts))
     got = set()
-    for key, mine in named.items():
-        for name, body in held.get(key, ()):
+    for row in rows:
+        before = ()   # the texts the frame before may hold; None where it is no message known here
+        for key, name, head, body in row:
+            if before and any(head in t for t in before):
+                continue
+            mine = named.get(key, ())
+            bounded, before = before is not None, [t for _, _, texts in mine for t in texts] or None
             fits = [(max(len(t) for t in texts if _opens(body, t)), i, log) for i, log, texts in mine
                     if any(_opens(body, t) for t in texts)]
             if not fits:
-                if len(mine) == 1:   # its only event of that name: a text the engine or a verb worded otherwise
-                    got.add(mine[0][0])
+                if bounded and len(mine) == 1 and name in ("", mine[0][1]):
+                    got.add(mine[0][0])   # its only event of that name: a text the engine or a verb worded otherwise
                 continue
             longest = max(n for n, _, _ in fits)
             fits = [(i, log) for n, i, log in fits if n == longest]
@@ -185,7 +193,7 @@ def handed_over(project, key, session):
     (sminos_handoff) and what the arrival ledger still watches."""
     got = set()
     try:
-        got |= set(S.sibling_module("sminos_handoff")._recent(project, session))
+        got |= S.sibling_module("sminos_handoff").handed(project, session)
     except OSError:
         pass
     for x in S.sibling_module("sminos_arrival").load(session)["sent"]:

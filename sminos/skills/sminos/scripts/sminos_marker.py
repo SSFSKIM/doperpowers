@@ -106,9 +106,10 @@ def held(session, home=None):
     """Why nothing is handed to the session here and nothing wakes it: moving()'s states, or `mail` while it is home
     and what is written to it waits; "" for a session that is as any other."""
     m = _state(session, home)
-    if m.get("state") == "here" and m.get("mail") is False:
-        return "mail"
-    return moving(session, home)
+    state = m.get("state") or ""
+    if state == "here":
+        return "mail" if m.get("mail") is False else ""
+    return state
 
 
 def moving(session, home=None):
