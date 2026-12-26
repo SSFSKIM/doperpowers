@@ -1688,11 +1688,11 @@ class Shared(Case):
         self.assertEqual(0o775, mode(deep))
 
     def test_the_older_name_of_the_state_root(self):
-        with self.B.here(), mock.patch.dict(os.environ, {"DAEMON_HOME": self.B.state}):
+        with self.B.here(), mock.patch.dict(os.environ, {"DAEMON_HOME": self.B.at("state")}):
             del os.environ["SMINOS_HOME"]
-            write(os.path.join(self.B.state, "moves/far"), "#!/bin/sh\necho reached $1\n")
-            os.chmod(os.path.join(self.B.state, "moves/far"), 0o755)
-            self.assertEqual(self.B.state, wire.state_root())
+            write(self.B.at("state/moves/far"), "#!/bin/sh\necho reached $1\n")
+            os.chmod(self.B.at("state/moves/far"), 0o755)
+            self.assertEqual(self.B.at("state"), wire.state_root())
             self.assertEqual("reached cargo\n", subprocess.run(["sh", "-c", cargo.FAR], capture_output=True, text=True).stdout)
 
 
