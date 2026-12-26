@@ -131,20 +131,30 @@ def lock_path(session):
 class Lock:
     """The record's lock: an exclusive flock on the file beside it, waited for at most LOCK_WAIT_S. The file is
     never unlinked: a process may hold its inode while another makes a new file at the path. `kind` ".log" is the
-    projection's own lock for the record (`<storage session>.log.lock`, N17), never the record's."""
+    projection's own lock for the record (`<storage session>.log.lock`, N17), never the record's. The record of a
+    session whose move to another machine has taken it is had by nobody but that move (Busy at once): what is
+    written here now would be left behind."""
 
     def __init__(self, session, kind=""):
         self.path = os.path.join(sheet_root(), session + kind + ".lock")
+        self.session, self.kind = session, kind
         self.fd = None
 
     def __enter__(self):
+        self._have()
+        if not self.kind and self.session not in _log_held() and _taken(self.session):
+            self.__exit__()
+            raise Busy()
+        return self
+
+    def _have(self):
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
         self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         deadline = time.monotonic() + LOCK_WAIT_S
         while True:
             try:
                 fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
+                return
             except OSError as e:
                 if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
                     raise
@@ -158,6 +168,19 @@ class Lock:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
         finally:
             os.close(self.fd)
+
+
+def _taken(storage):
+    """Whether the record at `storage` is with its keeper's move (sminos.frozen), whichever session's directory it is
+    in and whichever address it was asked for by. A projection that began before the move took it is waited for
+    (sminos_home, under its lock), and takes off what it wrote."""
+    if not S.marker_module().any_here():
+        return False
+    try:
+        keeper = keeper_of(_state_of(storage))
+    except (Unreadable, KeyError, TypeError, AttributeError):
+        keeper = storage   # no record, or none that reads: its own address's
+    return S.frozen(keeper)
 
 
 # ------------------------------------------------------------------ a line
@@ -1213,8 +1236,6 @@ def append(session, lines, progress=None, judged=None, own=None, took=None, exac
             with Lock(storage):
                 if not exact and storage_of(asked) != storage:
                     continue
-                if S.frozen(asked):
-                    raise Busy()   # the record is with its session's move to another machine: asked again after it
                 why = record_problem(rec)
                 if why:
                     S.die("sheet put: %s; nothing appended" % why, 1)
@@ -2976,11 +2997,15 @@ def _log_problem(rec):
 _LOG_HELD = threading.local()
 
 
+def _log_held():
+    return _LOG_HELD.__dict__.setdefault("storages", set())
+
+
 @contextlib.contextmanager
 def _log_lock(storage):
     """The projection's own lock for the record (N17), taken once per thread: a projection a removal makes inside
     another's append (the same thread, the same record) goes on under the lock it holds."""
-    held = _LOG_HELD.__dict__.setdefault("storages", set())
+    held = _log_held()
     if storage in held:
         yield
         return
@@ -3157,12 +3182,12 @@ def project_log(session, here=None, closing=False, rec=None):
         session = storage_of(session)
         rec = record_dir(session)
     detached = rec != record_dir(session)
-    if not detached and S.frozen(session):
-        raise Busy()   # what it owes goes with its session's move, and is written where that ends
     # The projection's own lock is held from the snapshot that names the writer to the replace that takes what was
     # written off `log.owed`: two projections of the record (an earlier keeper's and the new one's, around an
     # adoption) never both append what one snapshot owed.
     with _log_lock(session):
+        if not detached and _taken(session):
+            raise Busy()   # what it owes goes with its keeper's move, and is written where that ends
         for _ in range(PROJECT_TRIES):
             done = _project_once(session, rec, detached, here_of, closing)
             if done is not _MOVED:

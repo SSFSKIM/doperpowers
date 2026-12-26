@@ -163,6 +163,16 @@ def all_elsewhere(home=None):
     return got
 
 
+def generation(home=None):
+    """Another value once a marker was written, for whatever is kept of a listing that leaves sessions out by them:
+    the folder's (inode, mtime in ns), or None."""
+    try:
+        st = os.stat(folder(home))
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns
+
+
 def any_here(home=None):
     """The sessions that have a marker here, in no order; [] for none."""
     try:
