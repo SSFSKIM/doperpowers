@@ -4406,17 +4406,18 @@ def log_append_batch(project, writer, events, skip_src=True):
     return _append(project, writer, events, skip_src)
 
 
-def addressed_to(e, session, reader=None):
-    """Whether the event is owed to the session (to `reader`, which continues it and has it carried). A `copy` — the sender's own
+def addressed_to(e, session, carried=False):
+    """Whether the event is owed to the session. One `carried` was owed on this installation, or on one its reader
+    lived on, when its slot was made (carry_slot): where it is bound to is not asked again. A `copy` — the sender's own
     log's record of a message another project's log delivers (§6 of the org
     directory design) — is owed to no one: its `to` names who the other
     event reached."""
     to = e.get("to")
     return (isinstance(to, list) and "copy" not in e
-            and any(isinstance(r, dict) and r.get("session") == session and bound_here(r, reader) for r in to))
+            and any(isinstance(r, dict) and r.get("session") == session and (carried or bound_here(r)) for r in to))
 
 
-def bound_here(r, reader=None):
+def bound_here(r):
     """Whether a recipient entry may be owed on this installation: one
     naming none, or this one (a guarded send binds its session to the
     installation it was sent on, record_message: its instance id, which a
@@ -4428,7 +4429,7 @@ def bound_here(r, reader=None):
     try:
         # A session that moved here brought what was bound to it where it lived before (sminos_home).
         return instance == instance_id() or instance in (
-            marker_module().read(reader or str(r.get("session") or "")).get("instances") or ())
+            marker_module().read(str(r.get("session") or "")).get("instances") or ())
     except (OSError, daemon_module().SyncFailed):
         return False
 
@@ -9038,7 +9039,7 @@ def _owed(events, session, record):
     moved = carried_entries(record)
     for e in events:
         source = moved.get((e["writer"], e["seq"]))
-        if source and addressed_to(e, source, session):
+        if source and addressed_to(e, source, carried=True):
             out.append(CarriedEvent(e, source))
             continue
         if e["writer"].startswith("legacy/") or (writer_session(e["writer"]) == session

@@ -189,7 +189,15 @@ class Mail(Two):
         self.sync()
         with self.on("ma"):               # what the first one held is gone from it too
             os.unlink(S.writer_path(self.p, FAR))
-        self.move("op-2", "mb", "ma")
+        real = H._compared
+
+        def comes_late(*a):               # the hub brings it while the second move compares
+            out = real(*a)
+            with open(S.writer_path(self.p, FAR), "a") as f:
+                f.write(json.dumps(first) + "\n")
+            return out
+        with mock.patch.object(H, "_compared", comes_late):
+            self.move("op-2", "mb", "ma")
         self.sync()
         self.say_to(self.sid, "m-1")
         self.tick()
@@ -442,6 +450,19 @@ class Judged(Two):
         self.sync()
         self.tick()
         self.assertEqual(self.got(), ["m-0"], "not read there: owed again back here")
+
+    def test_one_bound_to_the_machine_it_left_goes_on_to_the_job_that_continues_it(self):
+        self.begin()
+        H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+        self.say_to(self.sid, "m-0", to=[{"session": self.sid, "alias": "alpha", "instance": S.instance_id()}])
+        H.release(self.sid, OP)
+        self.sync()
+        self.move()
+        self.sync()
+        job = str(uuid.uuid4())
+        self.assertTrue(handoff.transfer(self.p, self.sid, job))
+        S.forget_caches()
+        self.assertEqual([e["text"] for e in S._owed(S.log_read(self.p), job, S.delivered_load(self.p, job))], ["m-0"])
 
     def test_a_message_that_shares_its_short_name_with_another_is_not_settled_by_it(self):
         """Each audience stream of a writer numbers its own."""

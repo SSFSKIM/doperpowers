@@ -1203,7 +1203,7 @@ class Delivery:
             for path, named, r in self.to.get(source, ()):
                 if named == w:
                     j = bisect.bisect_left(r.seqs, seq)
-                    if j < len(r.seqs) and r.seqs[j] == seq and r.bound(j, here):
+                    if j < len(r.seqs) and r.seqs[j] == seq:   # bound or not, as addressed_to takes one carried
                         by_writer.setdefault(w, []).append((r.ranks[j], w, seq, path, r.offs[j]))
                         break
             else:

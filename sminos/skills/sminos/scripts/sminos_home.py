@@ -281,7 +281,7 @@ class _Log:
         for e in self.events:
             at = (e["writer"], e["seq"])
             source = carried.get(at)
-            if source and source != self.session and (self.thread or S.addressed_to(e, source, self.session)):
+            if source and source != self.session and (self.thread or S.addressed_to(e, source, carried=True)):
                 out.append(S.CarriedEvent(e, source))
             elif at in mine:
                 out.append(e)
@@ -676,7 +676,7 @@ def _bundled(session, op, m, thread, transcripts):
             agent = log.agent(e)
             owed.append({"project": log.p.id, "writer": e["writer"], "seq": e["seq"], **({"agent": agent} if agent
                                                                                         else {})})
-        for w, n in _unmet(log.p, m.get("before") or {}).items():
+        for w, n in _unmet(log, m.get("before") or {}).items():
             frontier[w] = max(frontier.get(w, 0), n)   # this machine never came to hold it: the next one waits too
         logs[log.p.id] = {"name": log.p.name, "channel": bool(log.thread), "record": landing.dumps(record),
                           "frontier": frontier}
@@ -1003,12 +1003,14 @@ def rejoin(project, session, joined):
 # ------------------------------------------------------------------ at the destination, until the logs have caught up
 
 
-def _unmet(project, m):
-    """{writer: seq} the session's mail from this log still waits for here, by its marker `m`; {} once it does not."""
-    want = (m.get("frontier") or {}).get(project.id) or {}
+def _unmet(log, m):
+    """{writer: seq} the session's mail from this log still waits for here, by its marker `m`; {} once it does not. By
+    the log as it was read for the comparison: what came since is in neither."""
+    want = (m.get("frontier") or {}).get(log.p.id) or {}
     if time.time() - float(m.get("since") or 0) >= FRONTIER_WAIT:
         return {}
-    return {w: n for w, n in want.items() if _last(project, w) < n}
+    held = {(e["writer"], e["seq"]) for e in log.events if e["writer"] in want}
+    return {w: n for w, n in want.items() if (w, n) not in held}
 
 
 _CAUGHT = {}   # (session, op, project) → True once its log held what the source's held at the cut

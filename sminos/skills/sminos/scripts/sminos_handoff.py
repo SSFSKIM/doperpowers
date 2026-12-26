@@ -195,7 +195,7 @@ def _move(project, old, new, thread, deadline, end):
                 notes[e["writer"], e["seq"]] = S.recipient(e, old)
         for e in events:
             source = notes.get((e["writer"], e["seq"]))
-            if not source or not S.addressed_to(e, source, old):
+            if not source or not S.addressed_to(e, source, carried=True):
                 continue
             # A prejoined job can be named too. Only its still-open
             # position suffices: a closed one may only mean “no inbox”.
