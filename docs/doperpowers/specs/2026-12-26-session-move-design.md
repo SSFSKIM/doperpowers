@@ -291,13 +291,14 @@ A move that starts has passed the check. What the check could only warn of is in
 1. *Hub:* taken from the machine the session is bound to at the event's place in the upload batch, when `to.ref` is another active machine of the org and `home` is greater than every one
    recorded for the session; the binding becomes `to.ref`, audience and `policyRev` stay. Otherwise it is withheld as a foreign snapshot is (`refused not-reachable`, the position in `have.withheld`),
    and nothing changed: A may write another with the same `home`. Taken is: `have[writer]` has reached it and it is not withheld.
-2. *Endpoint:* the policy cache moves an entry on the same event from the entry's machine, live and on a rebuild; the source's endpoint forgets the session as its own when it signs it. For the rebuild,
+2. *Endpoint:* the policy cache moves an entry on the same event from the entry's machine, live and on a rebuild; the source's endpoint forgets the session as its own once the hub's `have` says the event was taken. For the rebuild,
    `snapshots` pages of a sminos that lists the capability carry every stored `moved` of the project, its own machine's included except withheld ones.
 3. *Capability `moved`:* in sminos's hello; in the endpoint's welcome in answer to it; and `hub_takes_moved: true|false` in the `org` frame while the standing hub connection takes it. The check asks for all of it at
    both ends (B's over ssh). Anything absent is an older side: no move.
-4. *Order at A:* `moved` is uploaded while the session is still among A's member rows; `gone` follows once the hub took it. A rebuild counts only transfers the hub took.
+4. *Order at A:* `moved` is uploaded while the session is still among A's member rows; `gone` follows once the hub took it. The hub sends `have` only in answer to a project's `hello`, so A sends that hello again after the upload, until the `have` covers the event. A rebuild counts only transfers the hub took. B's snapshots go on from A's `policyRev`.
 5. *App and inbox:* a spawner or child shown on exactly one machine is found there whatever machine its origin names; messages the session sent its human before the move stay in the hosted inbox and
-   stay answerable: A's endpoint hands a reply to A's sminos, which passes it on (D7).
+   stay answerable: A's endpoint judges a reply by the owners the session left with and hands it to A's sminos, which asks `press?` there first (B's endpoint cannot judge a press made to A) and passes it on (D7). An answer on the
+   old card of a question sheet is refused at once, naming the machine.
 
 **X2 (M2 owns; M5 consumes).** The home's sminos state as one bundle: `hold`, `export` (after the stop, landings reconciled), `install` (at B, before the
 process), `retake` (at A after an undone move), `transfer` (the `moved` event, the member row, what is set aside), and the marker of D8. Each idempotent by `op`.
