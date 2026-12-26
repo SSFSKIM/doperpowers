@@ -1,0 +1,295 @@
+"""The queue, including snapshots with answers we know and random calendars."""
+
+import copy
+import random
+import unittest
+
+import _path  # noqa: F401
+from pool.coord.plan import plan
+from pool.coord.plan_api import History, Job, Machine
+
+NOW = 10_000
+
+
+def host(name="a", cores=8, gb=20, cards=()):
+    facts = dict(os="linux", cores=cores, gb=gb, reserve_gb=4, disk_gb=200,
+                 gpus=[dict(index=i, gb=size) for i, size in enumerate(cards)])
+    now = dict(open=True, why="", busy_cores=0, pool_cores=0, free_gb=gb, disk_free_gb=80,
+               gpus=[dict(index=i, use=0, used_gb=0, pool_gb=0) for i in range(len(cards))])
+    return Machine(name, facts, now, heard=NOW)
+
+
+def job(n, cores=1, gb=1, gpu_gb=0, seconds=180, alone=False, risky=False,
+        age=0, first=False, project="p", **kwargs):
+    needs = dict(os="linux", cores=cores, gb=gb, gpu=bool(gpu_gb), gpu_gb=gpu_gb, alone=alone, risky=risky)
+    sub = dict(project=project, worktree="tree", command="run", name=f"task{n}", needs=needs,
+               limit_s=seconds, background=False, on=None)
+    sub.update(kwargs)
+    return Job(n, sub, NOW - age, first=first)
+
+
+def active(j, elapsed=30, machine="a", card=None, **use):
+    j.machine, j.gpu, j.state, j.began, j.use = machine, card, "running", NOW - elapsed, use
+    return j
+
+
+def workspace(busy=False):
+    return dict(id="w", project="p", worktree="tree", commit="c", job=42, attempt=1, busy=busy)
+
+
+class Placement(unittest.TestCase):
+    def decide(self, jobs, machines=None, history=()):
+        return {d.job: d for d in plan(NOW, jobs, machines or [host()], history)}
+
+    def test_a_free_card_elsewhere(self):
+        a, b = host("worker-0", cards=[12]), host("worker-1", cards=[12])
+        jobs = [job(i, gpu_gb=4) for i in range(1, 8)]
+        d = self.decide(jobs, [a, b])
+        self.assertEqual(sorted(v.machine for v in d.values() if v.machine), ["worker-0"] * 3 + ["worker-1"] * 3)
+        reason = d[7].reason
+        self.assertIn(reason["kind"], ("gpu", "gpu-memory"))
+        self.assertIn(reason["machine"], reason["text"])
+        self.assertEqual(reason["until"], NOW + 180)
+        self.assertEqual(set(reason["holders"]), {i for i in d if d[i].machine == reason["machine"]})
+
+    def test_one_peak_does_not_reserve_the_card_forever_but_repeated_peaks_count(self):
+        # A single busy run has weak predictive value. Ongoing work can
+        # use the remaining share; repeated full use is different.
+        h = History("p", "task2", 60, "a", 1, 2, .98, 2)
+        jobs = [active(job(1, gpu_gb=2), card=0, gpu=.35), job(2, gpu_gb=2)]
+        m = host(cards=[24])
+        self.assertEqual(self.decide(jobs, [m], [h])[2].machine, "a")
+        self.assertEqual(self.decide(jobs, [m], [h] * 20)[2].reason["kind"], "gpu")
+
+    def test_disappearing_gpu_does_not_lose_the_rest_of_the_grant(self):
+        run = active(job(1, gb=14, gpu_gb=4), card=0)
+        d = self.decide([run, job(2, gb=4)], [host()])
+        self.assertEqual(d[2].reason["kind"], "memory")
+        self.assertEqual(d[2].reason["holders"], [1])
+
+    def test_card_memory_and_risk_are_per_card(self):
+        m = host(cards=[12, 8])
+        run = active(job(1, gpu_gb=4, risky=True), card=0, gpu=.1)
+        d = self.decide([run, job(2, gpu_gb=5), job(3, gpu_gb=4), job(4)], [m])
+        self.assertEqual(d[2].gpu, 1)
+        self.assertIsNone(d[3].machine)
+        self.assertEqual(d[4].machine, "a")
+        d = self.decide([active(job(1, gpu_gb=4), card=0, gpu=.1), job(2, gpu_gb=4, risky=True)],
+                        [host(cards=[24])])
+        self.assertEqual(d[2].reason["kind"], "gpu")
+        self.assertEqual(d[2].reason["holders"], [1])
+
+    def test_reported_processor_load_not_figures_but_memory_is_always_by_limit(self):
+        m = host()
+        run = active(job(1, cores=8, gb=12), cores=1, gb=2)
+        m.now.update(busy_cores=4, pool_cores=1, free_gb=16)  # 3 cores, 2 GB outside
+        d = self.decide([run, job(2, cores=3, gb=2), job(3, gb=1)], [m])
+        self.assertEqual(d[2].machine, "a")
+        self.assertEqual(d[3].reason["kind"], "memory")
+        self.assertIn(1, d[3].reason["holders"])
+        stretched = self.decide([run, job(4, cores=5)], [m])[4]
+        self.assertEqual(stretched.machine, "a")
+        self.assertGreater(stretched.stretch, 1)
+        run.began = NOW - 5
+        self.assertIsNone(self.decide([run, job(2)], [m])[2].machine)
+        run.state, run.began = "granted", None
+        self.assertIsNone(self.decide([run, job(2)], [m])[2].machine)
+
+    def test_outside_processors_slow_us_down_but_do_not_make_us_queue(self):
+        a, b = host(), host("b")
+        a.now.update(busy_cores=8, load_cores=24)
+        d = self.decide([job(1, cores=8, seconds=60)], [a])[1]
+        self.assertEqual(d.machine, "a")
+        self.assertEqual(d.stretch, 4)
+        self.assertEqual(d.finish, NOW + 240)
+        d = self.decide([job(1, cores=8, seconds=60)], [a, b])[1]
+        self.assertEqual(d.machine, "b")
+        self.assertEqual(d.finish, NOW + 60)
+        self.assertEqual(self.decide([job(1, alone=True)], [a])[1].reason["kind"], "cores")
+        del a.now["load_cores"]
+        self.assertEqual(self.decide([job(1, cores=8, seconds=60)], [a])[1].stretch, 2)
+        # A short wait on a quiet machine can beat starting stretched.
+        d = self.decide([active(job(1, cores=8, seconds=50), machine="b"),
+                         job(2, cores=8, seconds=60)], [a, b])[2]
+        self.assertEqual((d.reason["machine"], d.reason["until"]), ("b", NOW + 20))
+
+    def test_outside_load_is_not_charged_to_a_job(self):
+        for change, kind in ((dict(free_gb=4), "memory"),
+                             (dict(disk_free_gb=8), "disk"), (dict(open=False, why="quiet"), "local-rule")):
+            m = host()
+            m.now.update(change)
+            reason = self.decide([job(1)], [m])[1].reason
+            self.assertEqual((reason["kind"], reason["holders"]), (kind, []))
+            self.assertIn("until", reason)
+        m = host(cards=[12])
+        m.now["gpus"][0].update(used_gb=10, pool_gb=0)
+        self.assertEqual(self.decide([job(2, gpu_gb=4)], [m])[2].reason["kind"], "gpu-memory")
+        m.now["gpus"][0].update(used_gb=1, use=1)
+        self.assertEqual(self.decide([job(2, gpu_gb=4)], [m])[2].reason["kind"], "gpu")
+        m.heard = NOW - 46
+        self.assertEqual(self.decide([job(3)], [m])[3].reason["kind"], "unreachable")
+
+    def test_only_one_machine_empties_and_small_jobs_backfill(self):
+        machines = [host(), host("b")]
+        jobs = [active(job(1, seconds=90)), active(job(2, seconds=100), machine="b"),
+                job(3, alone=True, age=350), job(4, cores=6, seconds=200), job(5, cores=7, seconds=50)]
+        d = self.decide(jobs, machines)
+        self.assertEqual((d[3].reason["machine"], d[3].reason["until"]), ("a", NOW + 60))
+        self.assertEqual(d[4].machine, "b")
+        self.assertEqual(d[5].machine, "a")
+
+    def test_idle_cards_absorb_small_jobs_but_stop_at_ten(self):
+        m = host(cores=32, gb=128, cards=[48])
+        running = [active(job(i, gpu_gb=1), card=0, gpu=.01) for i in range(9)]
+        m.now["gpus"][0].update(used_gb=9, pool_gb=9, use=.09)
+        # With credit for the use we see, a tenth fits. An eleventh
+        # waits even with plenty of memory and hardly any card activity.
+        history = [History("p", "tiny", 30, "a", 1, 1, .01, 1)] * 20
+        d = self.decide(running + [job(i, gpu_gb=1, name="tiny") for i in (9, 10)], [m], history)
+        self.assertEqual(d[9].machine, "a")
+        self.assertEqual(d[10].reason["kind"], "gpu")
+
+    def test_aged_large_job_cannot_be_kept_out_by_repeatedly_overrunning_short_jobs(self):
+        for alone in (True, False):
+            jobs = [active(job(1, cores=4, seconds=10), elapsed=50),
+                    job(2, cores=8, alone=alone, age=1800), job(3, cores=3, seconds=1)]
+            d = self.decide(jobs)
+            self.assertIsNone(d[3].machine)
+            self.assertGreater(d[2].reason["until"], NOW)
+            self.assertEqual(self.decide(jobs[1:])[2].machine, "a")
+
+    def test_first_short_and_foreground(self):
+        for a, b in ((job(1, age=5), job(2, seconds=30)), (job(1, seconds=30), job(2, first=True)),
+                     (job(1, background=True, seconds=15), job(2))):
+            self.assertEqual(self.decide([a, b], [host(cores=1)])[2].machine, "a")
+
+    def test_do_not_spend_the_only_place_for_another_job(self):
+        a, b = host("a", gb=40), host("b")
+        d = self.decide([job(1, cores=8), job(2, gb=24)], [a, b])
+        self.assertEqual((d[1].machine, d[2].machine), ("b", "a"))
+        a, b = host(cards=[24]), host("b")
+        self.assertEqual(self.decide([job(3)], [a, b])[3].machine, "b")
+
+    def test_wait_twenty_seconds_for_the_build_not_minutes(self):
+        a, b = host(), host("b")
+        a.workspaces = [workspace()]
+        run = active(job(1, cores=8, seconds=50))
+        d = self.decide([run, job(2, cores=8, seconds=250)], [a, b])[2]
+        self.assertEqual((d.machine, d.reason["machine"], d.reason["until"]), (None, "a", NOW + 20))
+        self.assertIn("b", {x["machine"] for x in d.alternatives})
+        run.submission["limit_s"] = 900
+        self.assertEqual(self.decide([run, job(2, cores=8, seconds=250)], [a, b])[2].machine, "b")
+
+    def test_unknown_work_is_not_a_four_minute_build_by_default(self):
+        a, b = host(), host("b")
+        a.workspaces = [workspace()]
+        d = self.decide([active(job(1, cores=8, seconds=110)), job(2, cores=2, seconds=None)], [a, b])[2]
+        self.assertEqual(d.machine, "b")
+
+    def test_duration_from_job_history_can_change_machine_and_backfill(self):
+        history = [History("p", "task2", t, m, 3, 4) for m, t in (("a", 150), ("b", 40))]
+        d = self.decide([job(2, cores=3)], [host(), host("b")], history)
+        self.assertEqual(d[2].machine, "b")
+        d = self.decide([active(job(1, seconds=100), machine="b"), job(3, alone=True, age=350),
+                         job(2, cores=3, seconds=400)], [host("b")], history)
+        self.assertEqual(d[2].machine, "b")
+
+    def test_dependency_copy_and_missing_source(self):
+        j = job(2)
+        j.inputs = [dict(machine="b", job=1, path="f")]
+        a, b = host(), host("b")
+        self.assertEqual(self.decide([j], [a, b])[2].machine, "b")
+        b.heard = None
+        reason = self.decide([j], [a, b])[2].reason
+        self.assertEqual((reason["kind"], reason["holders"]), ("input", [1]))
+
+    def test_workspace_is_not_granted_twice_or_while_reserved(self):
+        m = host()
+        m.workspaces = [workspace()]
+        d = self.decide([job(1), job(2)], [m])
+        self.assertEqual({d[1].workspace, d[2].workspace}, {"w", None})
+        continuation = job(3, cores=8)
+        continuation.machine, continuation.workspace = "a", "w"
+        d = self.decide([active(job(1)), job(2), continuation], [m, host("b")])
+        self.assertNotEqual(d[2].workspace, "w")
+        self.assertEqual(d[3].reason["machine"], "a")
+        m.workspaces = [workspace(busy=True)]
+        run = active(job(42))
+        run.workspace = "w"
+        reason = self.decide([run, continuation], [m])[3].reason
+        self.assertEqual((reason["kind"], reason["holders"]), ("workspace", [42]))
+
+    def test_two_continuations_cannot_take_the_same_workspace(self):
+        m = host()
+        m.workspaces = [workspace()]
+        jobs = [job(1), job(2)]
+        for j in jobs:
+            j.machine, j.workspace = "a", "w"
+        d = self.decide(jobs, [m])
+        self.assertEqual(d[1].machine, "a")
+        self.assertEqual(d[2].reason["kind"], "workspace")
+        self.assertEqual(d[2].reason["holders"], [1])
+
+    def test_on_kind_and_size_even_if_a_machine_is_closed(self):
+        a, b = host(), host("b")
+        a.kind, b.kind, b.state = "small", "large", "draining"
+        self.assertEqual(self.decide([job(1, on="small")], [a, b])[1].machine, "a")
+        self.assertEqual(self.decide([job(2, on="large")], [a, b])[2].reason["kind"], "local-rule")
+        self.assertEqual(self.decide([job(3, gb=50)], [a, b])[3].reason["kind"], "none-fits")
+
+    def test_random_pools(self):
+        r = random.Random(372)
+        for _ in range(80):
+            hosts = [host(str(n), r.randint(4, 16), r.randint(20, 64), [8, 16][:r.randint(0, 2)])
+                     for n in range(6)]
+            hosts[0].state, hosts[1].projects, hosts[2].now["open"] = "draining", ["other"], False
+            hosts[3].heard = NOW - 80
+            jobs = [job(n, r.randint(1, 8), r.randint(1, 16), r.choice([0, 0, 3, 8]),
+                        seconds=r.randint(120, 600), alone=r.random() < .09, risky=r.random() < .15)
+                    for n in range(35)]
+            snapshot = copy.deepcopy((jobs, hosts))
+            results = plan(NOW, jobs, hosts, [])
+            self.assertEqual((jobs, hosts), snapshot)
+            self.assertEqual(len(results), len(jobs))
+            # On one calendar compare reservations before and after adding
+            # later arrivals. Across hosts a new constraint can break a tie.
+            pinned = [hosts[4]]
+            earlier = plan(NOW, jobs[:15], pinned, [])
+            self.assertEqual(earlier, plan(NOW, jobs, pinned, [])[:15])
+            # Recompute from recorded starts/ends, independent of the planner's fit check.
+            for i, d in enumerate(results):
+                if d.machine is None:
+                    self.assertTrue(d.reason["text"])
+                    self.assertIn("until", d.reason)
+                    if d.reason["until"]:
+                        self.assertTrue(d.reason["holders"])
+                        for h in d.reason["holders"]:
+                            self.assertIn(h, range(i))
+                            self.assertEqual(results[h].machine or results[h].reason["machine"], d.reason["machine"])
+                else:
+                    self.assertIn(d.machine, ("4", "5"))
+            for m in hosts[4:]:
+                events = []
+                for d in results:
+                    if d.finish and (d.machine or d.reason["machine"]) == m.name:
+                        start = NOW if d.machine else d.reason["until"]
+                        events.extend([(start, 1, d.job), (d.finish, -1, d.job)])
+                running = {}
+                for _, sign, n in sorted(events):
+                    if sign < 0:
+                        del running[n]
+                        continue
+                    running[n] = jobs[n].submission["needs"]
+                    self.assertLessEqual(sum(q["gb"] for q in running.values()), m.facts["gb"] - 4)
+                    self.assertLessEqual(sum(q["cores"] for q in running.values()), m.facts["cores"])
+                    if any(q["alone"] for q in running.values()):
+                        self.assertEqual(len(running), 1)
+                    for card in m.facts["gpus"]:
+                        occupants = [q for i, q in running.items() if results[i].gpu == card["index"]]
+                        self.assertLessEqual(sum(q["gpu_gb"] for q in occupants), card["gb"])
+                        if any(q["risky"] for q in occupants):
+                            self.assertEqual(len(occupants), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

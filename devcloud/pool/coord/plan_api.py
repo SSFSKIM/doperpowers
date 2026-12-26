@@ -51,3 +51,4 @@ class Decision:
     gpu: int | None = None
     finish: float | None = None
     alternatives: list[dict] = field(default_factory=list)
+    stretch: float = 1.0  # estimated slowdown from work outside the pool
