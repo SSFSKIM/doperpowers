@@ -66,7 +66,8 @@ def move(d, to, limit, fault, say):
         env["SMINOS_MOVE_FAULT"] = fault.split(":", 1)[1] + ":kill"
     argv = ["/usr/bin/env"] + ["%s=%s" % kv for kv in env.items()] if env else []
     code, out = src.run(argv + ["sminos", "move", d["session"], "--to", dst.name, "--wait", "--json"] +
-                        (["--limit", "%ds" % limit] if limit else []), timeout=1800)
+                        (["--limit", "%ds" % limit] if limit else []) +
+                        (["--with", d["with"]] if d.get("with") and not d.get("moves") else []), timeout=1800)
     if fault == "cut-log":
         time.sleep(30)
         rig.cut("log", [], False)

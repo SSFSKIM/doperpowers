@@ -48,11 +48,11 @@ mover needs no switch to be tested: git, rsync and `ssh` go the way they go for 
 | A1 | `run.py mixed --writers --do move`, from a and from b |
 | A2 | `run.py compacted --do move` |
 | A3 | `run.py commands --do move --limit 60 --cut D:1` |
-| A4 | `run.py trees --do move` |
+| A4 | `run.py trees --do move`; `refusals.py` for what the check refuses |
 | A5 | `run.py mixed --writers --do move --scale 2`, `run.py asks --do move` |
 | A6 | `run.py big --do move`; `--scale` below 1 makes it smaller |
 | A7, live part | `--fault cut-ssh`, `cut-log`, `disk`, `kill-mover:<fault point>` with any of them |
-| A8 | `run.py … --keep`, then `sminos move` back by hand, `judge.py <run> --at …` |
+| A8 | `run.py mixed --writers --do move --to b,a,b --scale 2`, `run.py trees --do move --to b,a`; `refusals.py` for the worktree changed meanwhile |
 | A9, A10 | `--keep`, then `rig.py sh a 'claude --resume …'`; `judge.py <run> --only views` |
 | A11 | the `cache` judge of any moved run |
 

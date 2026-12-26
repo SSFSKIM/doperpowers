@@ -40,7 +40,7 @@ def main():
         there = lambda: ms[a.to].sh("cd %s && git for-each-ref; git worktree list; git status --porcelain; "  # noqa: E731
                                     "ls -laR .claude/worktrees/%s 2>/dev/null; true" % (app, d["run"]))
         for name, make, unmake in (
-                (branch, "git -C %s branch %s origin/main~1" % (app, branch), "git -C %s branch -D %s" % (app, branch)),
+                (branch, "cd %s && git branch %s $(git commit-tree origin/main^{tree} -p origin/main -m other)" % (app, branch), "git -C %s branch -D %s" % (app, branch)),
                 (one, "mkdir -p %s && echo mine > %s/mine.txt" % (one, one), "rm -rf %s" % os.path.dirname(one))):
             ms[a.to].sh(make)
             before = there()

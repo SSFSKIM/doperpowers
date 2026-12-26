@@ -55,17 +55,17 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
     m = C.machines()[on]
     sc = scenarios.make(kind.replace("-", "_"), scale)
     run = "%s-%s" % (kind.replace("-", ""), secrets.token_hex(3))
-    cwd = os.path.join(m.root, "w", "app")
+    cwd, beside = os.path.join(m.root, "w", "app"), None
     if sc.get("trees"):
         got = m.local("trees", "make", run)
-        cwd = got["one"]
+        cwd, beside = got["one"], got["two"]     # it writes to that one once, by a relative path: named with the first move
     at = time.time()
     short = launch(m, ["--bg", "--name", "rig-" + run, "--model", model, "--effort", "low",
                        *(["--settings", os.path.join(m.root, sc["settings"])] if sc.get("settings") else []), sc["prompt"]],
                    cwd)
     sid = session_of(m, short)
     d = {"run": run, "scenario": kind, "scale": scale, "on": on, "session": sid, "words": sc["words"], "model": model,
-         "loops": sc["loops"], "acts": sc["acts"], "cwd": cwd, "started": at, "steps": []}
+         "loops": sc["loops"], "acts": sc["acts"], "cwd": cwd, "started": at, "steps": [], "with": beside}
     save(d)
     say("%s: session %s on %s" % (run, sid[:8], m.name))
     for what, arg in sc.get("then", []):
