@@ -260,6 +260,40 @@ describe('coming to rest', () => {
     expect(h.files.has(`${HOME}/moves/${OP}/rest/caught.json`)).toBe(false)
   })
 
+  test('what is caught as the hold is let go is given, not lost', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.op('move-rest', REST)
+    const peer = h.raise('session.receive', { text: 'a peer writes', origin: { kind: 'peer' } }, () => ({ isTaken: true }))
+    const phone = h.submit('from the phone', 'remote')
+    await h.op('move-release')
+    expect((await peer).consumed).toBeDefined()
+    expect((await phone).drop).toContain('did not reach it here')
+    await h.pass(3_000)
+    expect(h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)).toEqual(['a peer writes', 'from the phone'])
+  })
+
+  test('a call a hook answers has begun, and is waited for; one that is put to the person has not, begun before the hold or in it', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.turn(undefined, 'go')
+    const ASK = 'mcp__sminos__AskUserQuestion'
+    const put = (id: string) => h.raise('tool.check', { tool: 'mcp__x__send', input: {}, tool_use_id: id }, () => ({ decision: 'ask' }))
+    const sheet = await h.call(ASK, { begins: false })
+    const before = await h.call('mcp__x__send', { begins: false, id: 'toolu_01a' })
+    const during = await h.call('mcp__x__send', { begins: false, id: 'toolu_01b' })
+    await put('toolu_01a')
+    await h.op('move-rest', REST)
+    expect(sheet.outcome.result).toBeUndefined()
+    expect(before.outcome.result).toEqual({ deny: notRun('bee') })
+    expect(during.outcome.result).toBeUndefined()
+    await put('toolu_01b')
+    await h.settle()
+    expect(during.outcome.result).toEqual({ deny: notRun('bee') })
+    await sheet.end({ text: 'the sheet was put' })
+    expect(sheet.outcome.result).toEqual({ text: 'the sheet was put' })
+  })
+
   test('no compaction, no new agent and no reload of the plugins begins; a compaction under way is waited for', async () => {
     const h = moveHarness()
     await h.start()
@@ -472,7 +506,7 @@ describe('behind the gate', () => {
     expect(revivalOf(h).caughtGiven).toBe(2)
   })
 
-  test("a word main never takes in leaves the revival undone, and says so; it is given still", async () => {
+  test("a word main does not take in keeps the revival undone while it is given still", async () => {
     const h = moveHarness({ files: gated(plan({ agents: [], commands: [] })), drops: Array(4).fill('main: moved') as string[] })
     await h.start()
     await open(h)
@@ -480,6 +514,19 @@ describe('behind the gate', () => {
     expect(revivalOf(h)).toMatchObject({ main: 'failed', done: false })
     await h.pass(62_000, 1_000)
     expect(revivalOf(h)).toMatchObject({ main: 'prompted', done: true })
+  })
+
+  test('a word main never takes in ends the revival as failed, and the next process gives it', async () => {
+    const one = moveHarness({ files: gated(plan({ agents: [], commands: [] })), drops: Array(20).fill('main: moved') as string[] })
+    await one.start()
+    await open(one)
+    await one.pass(600_000, 1_000)
+    expect(revivalOf(one)).toMatchObject({ main: 'failed', done: true, pid: 4000 })
+    const two = moveHarness({ files: Object.fromEntries(one.files), pid: 4001 })
+    await two.start()
+    await two.pass(2_000)
+    expect(two.requests).toEqual(['main'])
+    expect(revivalOf(two)).toMatchObject({ main: 'prompted', done: true, pid: 4001 })
   })
 
   test("main's word to go on is given again where it is dropped, and the revival is not done before it is in", async () => {
@@ -523,15 +570,93 @@ describe('behind the gate', () => {
     expect(revivalOf(h)).toMatchObject({ done: true, main: 'noted' })
   })
 
-  test('taken up by a second process, those that did not show they go on are started again, with the loops above them', async () => {
-    const half: Partial<Revival> = { op: OP, tree: true, done: false, main: 'prompted', told: [], commands: {}, agents: { [A]: { state: 'waiting', tries: 1 }, [B]: { state: 'waiting', tries: 1 }, [C]: { state: 'released', tries: 1 }, [D]: { state: 'on', tries: 1 } } }
-    const files = gated(plan({ commands: [] }), { [gateFile('revival.json')]: JSON.stringify(half) })
-    delete (files as Record<string, string>)[gateFile('closed')]
-    const h = moveHarness({ files })
+  describe('taken up again', () => {
+    const half = (over: Partial<Revival> = {}): Partial<Revival> => ({
+      op: OP, tree: true, done: false, main: 'prompted', told: [], pid: 4000,
+      commands: { b1: { loop: D, id: 'bg9' }, [`report-${C}`]: { loop: B, id: 'bg8' } },
+      agents: { [A]: { state: 'waiting', tries: 1 }, [B]: { state: 'waiting', tries: 1 }, [C]: { state: 'on', tries: 1, hasReported: true }, [D]: { state: 'waiting', tries: 1 } },
+      ...over,
+    })
+    const taken = (r: Partial<Revival>, pid: number) => {
+      const files = gated(plan(), { [gateFile('revival.json')]: JSON.stringify(r), [gateFile(`reports/${C}.json`)]: '{}' })
+      delete (files as Record<string, string>)[gateFile('closed')]
+      return moveHarness({ files, pid })
+    }
+
+    test('by a second process: all that had not reported is started again, with its stand-ins, whatever it had shown', async () => {
+      const h = taken(half({ agents: { ...half().agents, [C]: { state: 'on', tries: 1 } } }), 4001)
+      await h.start()
+      await h.pass(2_000)
+      expect(h.spawned.map((s) => s.id)).toEqual([A, D, B, C])
+      expect(h.shells.map((s) => [s.loop, s.command])).toEqual([[D, 'follow b1']])
+      expect(revivalOf(h)).toMatchObject({ pid: 4001, tree: true, commands: { b1: { loop: D, id: 'bg1' } } })
+    })
+
+    test('by a second process: one that had reported is not, and the report its parent waited for is there again', async () => {
+      const h = taken(half(), 4001)
+      await h.start()
+      await h.pass(2_000)
+      expect(h.spawned.map((s) => s.id)).toEqual([A, D, B])
+      expect(h.shells.map((s) => [s.loop, s.command])).toEqual(expect.arrayContaining([[D, 'follow b1'], [B, 'follow report-C']]))
+    })
+
+    test('main is given its word again where the process ended in the turn of it, and only there', async () => {
+      for (const [isMainOver, submits] of [[undefined, ['main: moved']], [true, []]] as const) {
+        const h = taken(half({ isMainOver }), 4001)
+        await h.start()
+        await h.pass(2_000)
+        expect(h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)).toEqual([...submits])
+      }
+      const h = moveHarness({ files: gated() })
+      await h.start()
+      await open(h)
+      expect(revivalOf(h).isMainOver).toBeUndefined()
+      h.answers.set('main', 'done')
+      await h.pass(200)
+      expect(revivalOf(h)).toMatchObject({ isMainOver: true, done: false })
+    })
+
+    test('by the same process, its module loaded anew: what goes on goes on', async () => {
+      const h = taken(half(), 4000)
+      await h.start()
+      await h.pass(2_000)
+      expect(h.spawned).toEqual([])
+      expect(h.shells).toEqual([])
+      expect(h.calls.filter((c) => c.op === 'submit')).toEqual([])
+      expect(revivalOf(h)).toMatchObject({ done: true, commands: half().commands })
+    })
+  })
+
+  test('the tree is not live before the stand-ins are let speak, however long that cannot be written', async () => {
+    const h = moveHarness({ files: gated(), failing: [gateFile('live')] })
     await h.start()
-    await h.pass(2_000)
-    expect(h.spawned.map((s) => s.id)).toEqual([A, B, C])
-    expect(h.calls.filter((c) => c.op === 'submit')).toEqual([])
+    await open(h)
+    await h.pass(120_000, 1_000)
+    expect(revivalOf(h).tree).toBe(false)
+    expect(h.requests).toEqual([])
+    h.failing.clear()
+    await h.pass(31_000, 1_000)
+    expect(h.files.has(gateFile('live'))).toBe(true)
+    expect(revivalOf(h).tree).toBe(true)
+    expect(revivalOf(h).commands.b1).toEqual({ loop: D, id: 'bg1' })
+  })
+
+  test('the stand-in for the report of one that did not go on ends with that word', async () => {
+    const h = moveHarness({ files: gated(), noSend: [B] })
+    await h.start()
+    await open(h)
+    // C is started under main, and its turn ends with nothing of its own in it; so does the one it is given then.
+    loopOf(C).phase = 'idle'
+    await h.pass(63_000, 1_000)
+    loopOf(C).phase = 'idle'
+    h.gone.add(C)
+    await h.pass(65_000, 1_000)
+    expect(revivalOf(h)).toMatchObject({ done: true, agents: { [C]: { state: 'missing' } } })
+    expect(JSON.parse(h.files.get(gateFile(`reports/${C}.json`)) as string)).toMatchObject({ task: C, status: 'failed', result: expect.stringContaining('MessageAgent') as unknown as string })
+    // Its parent has it from there, and is not told twice.
+    expect(h.calls.filter((c) => c.op === 'send' && (c.args as { text: string }).text.includes('did not go on'))).toEqual([])
+    // Brought back, its report is its caller's.
+    expect(revivalOf(h).agents[C]?.detour).toBeUndefined()
   })
 
   test("the engine's words about agents and stand-ins are put right in the row", async () => {
@@ -540,9 +665,29 @@ describe('behind the gate', () => {
     await h.append('prompt', `<task-notification>\n<task-id>${A}</task-id>\n<status>failed</status>\n<summary>Agent didn't finish before the previous session ended</summary>\n</task-notification>`)
     expect(h.rows.at(-1)?.text).toContain('goes on with its work')
     await open(h)
+    const orphan = `<task-notification>\n<task-id>${A}</task-id>\n<status>failed</status>\n<summary>Agent didn't finish before the previous session ended</summary>\n</task-notification>`
     h.files.set(gateFile('ends/b1.json'), JSON.stringify({ task: 'b1', status: 'completed', summary: 'Background command "build" ended on ay', result: 'The end of its output:\nok' }))
     await h.append('prompt', '<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>Background command "follow" completed (exit code 0)</summary>\n</task-notification>', D)
     expect(h.rows.at(-1)?.text).toBe('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "build" ended on ay</summary>\n<result>\nThe end of its output:\nok\n</result>\n</task-notification>')
+    // Several in a row, with other words and what is no text: each for itself.
+    const other = '<task-notification>\n<task-id>zz</task-id>\n<status>completed</status>\n<summary>other</summary>\n</task-notification>'
+    const image = { type: 'image', source: {} }
+    let stored: unknown
+    await h.raise('session.append', { door: 'prompt', uuid: 'r', origin: { kind: 'engine' }, message: { type: 'user', content: [{ type: 'text', text: `before\n${orphan}\n${other}\n<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>follow</summary>\n</task-notification>\nafter` }, image] } }, (e) => ((stored = (e.message as { content: unknown }).content), {}))
+    const [text, second] = stored as [{ text: string }, unknown]
+    expect(second).toEqual(image)
+    expect(text.text.startsWith('before\n')).toBe(true)
+    expect(text.text.endsWith('\nafter')).toBe(true)
+    for (const has of ['goes on with its work', other, 'Background command "build" ended on ay']) {
+      expect(text.text).toContain(has)
+    }
+    // A later process of the session, its move long done: one that did not come back then did not.
+    await h.append('response', 'C goes on', C)
+    await h.pass(2_000)
+    const later = moveHarness({ files: Object.fromEntries(h.files), pid: 4001 })
+    await later.start()
+    await later.append('prompt', orphan)
+    expect(later.rows.at(-1)?.text).toBe(orphan)
   })
 })
 

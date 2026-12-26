@@ -3,6 +3,7 @@ import type { EngineInterface, On, ToolDescribeResult } from 'claude-code'
 import type { AskSnapshot } from '../../types/sminos'
 import { questionRow, rowStateOf } from './question-row'
 import { askedLines, fromSheet, isSheetCall, validateCall } from './sheet-model'
+import { moving } from './move-state'
 import { runCli } from './run'
 
 // The ask tool, `mcp__sminos__AskUserQuestion` (its manual: README.md, "ask";
@@ -2201,7 +2202,8 @@ export function registerAsk(on: On) {
       return { deny: `The question could not be asked: ${message(error)}` }
     }
     if (outcome.kind === 'refused') {
-      if (!outcome.hasFeedback) {
+      // Declined by the person, not by the session's move, which ends the dialog too and has the call made again.
+      if (!outcome.hasFeedback && moving.rest === undefined) {
         isLatched = true
       }
       // A refusal is text: the pictures kept with "Chat about this" go as

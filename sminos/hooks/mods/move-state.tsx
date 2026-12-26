@@ -12,7 +12,11 @@ import type { EngineInterface } from 'claude-code'
 
 export const MAIN = 'main'
 
-/** A tool call between its `tool.call` and its result. `begun`: the engine ran it (`tool.run`), so ending it leaves something half done. */
+/**
+ * A tool call between its `tool.call` and its result. `begun`: it may have done something, so ending it leaves that half
+ * done. The engine's own tools begin at `tool.run`; one a plugin registered (`mcp__…`) may be answered by a hook that never
+ * gets there, and counts as begun from the start. What is put to a person or the classifier has not begun (`tool.check`).
+ */
 export type MoveCall = {
   id: string
   tool: string

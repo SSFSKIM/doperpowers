@@ -83,6 +83,13 @@ function cutCall(call: MoveCall, how: 'not-run' | 'ended', words: string) {
   }
 }
 
+/** A call found to wait for a person, or the classifier, while the session is held: it has not begun, and is answered so. */
+export function cutWaiting(call: MoveCall) {
+  if (moving.rest !== undefined && !isHand(call.tool)) {
+    cutCall(call, 'not-run', notRun(moving.rest.to))
+  }
+}
+
 /** Once a second while the session is held: the lease, and the limit of the calls that run on. */
 async function tick($: EngineInterface) {
   const rest = moving.rest

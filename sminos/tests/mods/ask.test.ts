@@ -2,6 +2,7 @@ import { describe, expect, test, tier } from 'claude-code/testing'
 import type { EngineInterface, On, SessionMessage } from 'claude-code'
 
 import type { AskNote, AskQuestion } from '../../hooks/mods/ask'
+import { moving } from '../../hooks/mods/move-state'
 import {
   ASK_TOOL,
   ASK_TOOLS,
@@ -756,6 +757,18 @@ describe('registerAsk: a blocking ask', () => {
     expect((await pending).result).toEqual({ deny: CHAT })
     const after = await h.call('Bash', { command: 'ls' })
     expect(after.ran.length).toBe(1)
+  })
+
+  test('a dialog the move of the session ends latches nothing: the person declined nothing', async () => {
+    const h = harness()
+    await h.start()
+    const pending = h.call(ASK_TOOL, { questions: [BACKEND], async: false })
+    await h.settle()
+    moving.rest = { op: 'x', to: 'bee', until: 0, leaseMs: 0, limitAt: 0, stallMs: 0, sealedUntil: 0, since: 0, caught: [] }
+    await h.raise(0, refused(ESC))
+    await pending
+    moving.rest = undefined
+    expect((await h.call('Write', { file_path: 'x.txt', content: 'hi' })).ran.length).toBe(1)
   })
 
   test('Esc returns its text as the error result and latches the turn: later model calls are refused before they run', async () => {

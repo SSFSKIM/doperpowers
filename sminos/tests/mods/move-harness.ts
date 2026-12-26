@@ -17,7 +17,7 @@ type Handler = (...args: unknown[]) => unknown
 type Hook = { event: string; matcher: Record<string, unknown> | undefined; handler: Handler; onError?: Handler }
 type Row = { door: string; agentId?: string; text: string; uuid: string }
 
-export function moveHarness(options: { files?: Record<string, string>; env?: Record<string, string>; state?: Map<string, unknown>; noSend?: string[]; unreadable?: boolean; noProcess?: boolean; drops?: string[]; failing?: string[] } = {}) {
+export function moveHarness(options: { files?: Record<string, string>; env?: Record<string, string>; state?: Map<string, unknown>; noSend?: string[]; unreadable?: boolean; noProcess?: boolean; drops?: string[]; failing?: string[]; pid?: number } = {}) {
   resetMoving()
   resetGate()
   resetMoveHooks()
@@ -244,6 +244,9 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
         if (argv[0] === '/bin/sleep') {
           return new Promise((resolve) => plant(Number(argv[1]) * 1000, () => resolve({ exitCode: 0, stdout: '', stderr: '' })))
         }
+        if (argv.join(' ') === '/bin/sh -c echo $PPID') {
+          return Promise.resolve({ exitCode: 0, stdout: `${options.pid ?? 4000}\n`, stderr: '' })
+        }
         calls.push({ op: 'run', args: { argv, stdin: init?.stdin } })
         return Promise.resolve({ exitCode: 0, stdout: argv[0]!.endsWith('guide.sh') ? 'the guide\n' : '', stderr: '' })
       },
@@ -262,7 +265,12 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
         }
         return text
       },
-      write: async (path: string, text: string) => void files.set(path, text),
+      write: async (path: string, text: string) => {
+        if (failing.has(path)) {
+          throw new Error('ENOSPC')
+        }
+        files.set(path, text)
+      },
       rename: async (from: string, to: string) => {
         files.set(to, files.get(from) as string)
         files.delete(from)
