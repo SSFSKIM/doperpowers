@@ -177,6 +177,8 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     return r
   }
   const gone = new Set<string>()
+  /** What the engine's scheduler lists. */
+  const crons: { id: string; prompt: string; recurring?: boolean; durable?: boolean; nextFireAt: number }[] = []
   /** The prompts another hook drops, each once. */
   const drops = [...(options.drops ?? [])]
   /** The paths that cannot be looked at. */
@@ -221,7 +223,7 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
         return bash(args.agentId, args.input)
       },
     },
-    tool: { call: async ({ tool, ...input }: { tool: string } & Record<string, unknown>) => (calls.push({ op: `tool.${tool}`, args: input }), bash('main', input)) },
+    tool: { call: async ({ tool, ...input }: { tool: string } & Record<string, unknown>) => (calls.push({ op: `tool.${tool}`, args: input }), tool === 'CronList' ? { result: { jobs: crons } } : bash('main', input)) },
     prompt: {
       submit: async (args: { text: string }) => {
         calls.push({ op: 'submit', args })
@@ -328,7 +330,7 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await settle()
   }
   const submit = (text: string, kind = 'composer') => raise('prompt.submit', { text, origin: { kind } }, (e) => ({ text: e.text }))
-  return { $, answers, append, call, calls, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
+  return { $, answers, append, call, calls, crons, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
 }
 
 export const gateFile = (name: string) => `${HOME}/gate/${SID}/${name}`

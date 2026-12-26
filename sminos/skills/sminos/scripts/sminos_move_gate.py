@@ -166,7 +166,8 @@ def compose(session, op, plan, here):
     finished = sorted((set(rest.get("finished") or []) | {i for i in loops if i != MAIN and i not in going}) - set(going))
     gate = {"v": 1, "op": op, "session": session, "main": {"go": goes, "text": text}, "agents": agents, "commands": commands,
             "finished": {"ids": finished, "text": "\n\n".join([theirs_head, *facts("")])},
-            "caught": [{"text": c["text"], "origin": c.get("origin") or ""} for c in rest.get("caught") or []]}
+            "caught": [{"text": c["text"], "origin": c.get("origin") or ""} for c in rest.get("caught") or []],
+            "scheduled": rest.get("scheduled") or []}
     return gate, orders
 
 

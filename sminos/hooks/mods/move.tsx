@@ -4,7 +4,7 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, textOf, waitForWord, wakeAll } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
 import { NOT_REPORTED, STALL_MS, cutWaiting, fileCaught, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
 import { ORPHAN, gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
@@ -566,8 +566,10 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
       if (command.sealMs === undefined) {
         return { ok: true, result: await restNow($, now) }
       }
+      // Before the look: one that fires in between is caught.
+      const scheduled = await schedules($)
       // Sealed before it is looked at, so that no request goes between the look and its answer.
-      rest.sealedUntil = now + Math.min(LEASE_MAX_MS, ms(command.sealMs, 0))
+      rest.sealedUntil = (await $.clock.now()) + Math.min(LEASE_MAX_MS, ms(command.sealMs, 0))
       const answer = await restNow($, now)
       if (!answer.isAtRest) {
         rest.sealedUntil = 0
@@ -575,7 +577,7 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
         return { ok: true, result: answer }
       }
       await keepRest($)
-      return { ok: true, result: { ...answer, sealedUntil: rest.sealedUntil } }
+      return { ok: true, result: { ...answer, sealedUntil: rest.sealedUntil, scheduled } }
     }
     case 'move-release': {
       if (moving.rest === undefined || (command.move !== undefined && moving.rest.op !== command.move)) {

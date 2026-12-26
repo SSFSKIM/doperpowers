@@ -1,6 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
+import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
+import type { Scheduled } from './move-state'
 import { NOT_REPORTED, NO_REPORT } from './move-rest'
 import { runCli } from './run'
 
@@ -53,6 +54,8 @@ export type Plan = {
   finished: { ids: string[]; text: string }
   /** What was meant for the session and reached the engine at the old place while it was held: given once main goes on. */
   caught: { text: string; origin: string }[]
+  /** The prompts the session had scheduled as it was stopped, each with its next run. */
+  scheduled?: Scheduled[]
 }
 
 export type AgentFate = { state: 'starting' | 'held' | 'parked' | 'released' | 'on' | 'waiting' | 'missing'; tries: number; why?: string; detour?: string; hasReported?: boolean; isNamed?: boolean }
@@ -74,6 +77,8 @@ export type Revival = {
   pid?: number
   /** The agents and commands whose report, or end, the one that waited for it has read: the next process gives it none of these again. */
   read?: string[]
+  /** The scheduled prompts whose time passed while no process of the session ran are among what was caught. */
+  isDueKept?: boolean
   /** How many of what was caught, the plan's first, then the gate's, are given. */
   caughtGiven?: number
 }
@@ -611,6 +616,10 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
       return
     }
   }
+  await keepMissed($, gate)
+  if (!isOurs()) {
+    return
+  }
   for (const agent of agents) {
     const fate = revival.agents[agent.id] as AgentFate
     if (fate.state === 'held') {
@@ -725,6 +734,39 @@ async function caughtHere($: EngineInterface, session: string): Promise<{ text: 
   }
   return gating.caught
 }
+
+/** How late the engine's scheduler may run a prompt that is due and be no less sure to. */
+const FIRE_SLACK_MS = 5_000
+
+/**
+ * The scheduled prompts whose time came while no process of the session ran: the engine starts such a schedule again from its
+ * next run, and a prompt that was to run once it drops, saying nothing (2.1.358). Each is kept once with what came behind the gate,
+ * and given with it; not one the engine ran at either end meanwhile, which was caught, nor one it still has before it. Looked
+ * for while the gate still holds, so that whatever this process ran is caught too.
+ */
+async function keepMissed($: EngineInterface, gate: Gated) {
+  const { revival } = gate
+  const plan = gate.plan as Plan
+  const now = await $.clock.now()
+  // `<<autonomous-loop>>` and its like stand for words the engine puts in as it runs them, and recur.
+  const past = (plan.scheduled ?? []).filter((s) => s.at < now - FIRE_SLACK_MS && !s.prompt.startsWith('<<autonomous-loop'))
+  if (revival.isDueKept === true) {
+    return
+  }
+  if (past.length > 0) {
+    const ahead = new Set((await schedules($)).filter((s) => !s.isRecurring).map((s) => s.id))
+    const list = await caughtHere($, gate.session)
+    for (const s of past) {
+      const hasRun = [...plan.caught, ...list].some((c) => c.origin === SCHEDULED && c.text === s.prompt)
+      if (!ahead.has(s.id) && !hasRun) {
+        await keepCaught($, { text: s.prompt, origin: SCHEDULED })
+      }
+    }
+  }
+  revival.isDueKept = true
+}
+/** The origin of a prompt the engine's scheduler runs. */
+const SCHEDULED = 'scheduled-trigger'
 
 export async function keepCaught($: EngineInterface, item: { text: string; origin: string }) {
   if (gating.gate?.kind !== 'gated') {

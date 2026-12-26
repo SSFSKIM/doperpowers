@@ -75,6 +75,18 @@ export type Rest = {
   isUnfiled?: boolean
 }
 
+/** A prompt the session has scheduled: `at`, its next run (epoch ms), the engine's offset of the job included. */
+export type Scheduled = { id: string; prompt: string; isRecurring: boolean; at: number }
+
+/** The session's own schedules, as the engine lists them. A durable one is the project's file's, whose missed runs the engine tells of itself. */
+export async function schedules($: EngineInterface): Promise<Scheduled[]> {
+  type Job = { id: string; prompt: string; recurring?: boolean; durable?: boolean; nextFireAt?: number }
+  const r = await Promise.race([$.tool.call({ tool: 'CronList' }), $.clock.sleep(LIST_WAIT_MS)]).catch(() => undefined)
+  const jobs = (r as { result?: { jobs?: Job[] } } | undefined)?.result?.jobs
+  return (Array.isArray(jobs) ? jobs : []).flatMap((j) => (j.durable === true || typeof j.nextFireAt !== 'number' ? [] : [{ id: j.id, prompt: j.prompt, isRecurring: j.recurring === true, at: j.nextFireAt }]))
+}
+const LIST_WAIT_MS = 3_000
+
 /** What reached the engine for the session while it was being moved: kept, and given once it goes on. */
 export type Caught = { to: string; text: string; origin: string; at: number }
 

@@ -244,7 +244,7 @@ def hold(session, op, to, limit_s=LIMIT_S, lease_s=LEASE_S):
 
 def state(session, op, lease_s=None, seal_s=None):
     """How far the session is on its way to rest, its lease renewed: {at_rest, waits_for, since, limit_at, stall_at, unread,
-    caught, loops}; at rest also {commands, monitors, workflows, sealed_until}, and `at_rest` holds only once every loop's
+    caught, loops}; at rest also {commands, monitors, workflows, sealed_until}, `scheduled` (what stop() asks: each prompt the session has scheduled, `at` its next run), and `at_rest` holds only once every loop's
     last row is on disk. `seal_s`: the hold then stands that long whatever becomes of the lease (stop asks for it).
 
     A loop: {id, parent, depth, type, description, state, role: "work" (held in a turn) | "wait" (its turn is over, work of
@@ -334,6 +334,19 @@ def _holds(path, uuid):
         return False
 
 
+def _scheduled(session, jobs):
+    """The prompts the session has scheduled, without the wakeup of a /loop: the mover puts that one back where the engine looks
+    for it, and the engine says itself where its time has passed."""
+    if not jobs:
+        return []
+    short, path, _ = _job(session, _record(session))
+    try:
+        wakeup = S.json_at(os.path.join(os.path.dirname(path), ".pending-wakeup")).get("scheduledFor") if short else None
+    except (OSError, ValueError, AttributeError):
+        wakeup = None
+    return [j for j in jobs if j["at"] != wakeup]
+
+
 def _shown(session, op, answer):
     transcript = _transcript(session)
     agents = Agents(transcript)
@@ -362,6 +375,7 @@ def _shown(session, op, answer):
     out = {"op": op, "session": session, "at_rest": at_rest, "now": answer.get("now"), "since": answer.get("since"),
            "limit_at": answer.get("limitAt"), "stall_at": answer.get("stallAt"), "sealed_until": answer.get("sealedUntil"),
            "waits_for": answer.get("waitsFor") or [], "unread": answer.get("unread") or [], "caught": answer.get("caught") or [],
+           "scheduled": _scheduled(session, answer.get("scheduled") or []),
            "transcript": transcript, "loops": sorted(loops, key=lambda x: (x["depth"], x["id"]))}
     if late:
         out["waits_for"] = out["waits_for"] + [{"id": i, "state": "writing", "calls": []} for i in late]

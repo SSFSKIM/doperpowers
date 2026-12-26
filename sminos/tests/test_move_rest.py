@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "skills", "sminos", "scripts"))
 import sminos as S  # noqa: E402
+import sminos_move_gate as G  # noqa: E402
 import sminos_move_rest as R  # noqa: E402
 
 # The engine: a command in a shell of its own session with a process beneath it, and a helper that ignores a closed socket. An extra that
@@ -40,6 +41,7 @@ def row(kind, text="x"):
 
 class Rig(unittest.TestCase):
     extra = ()
+    scheduled = ()
     seal_ms = 90_000
 
     def setUp(self):
@@ -97,7 +99,7 @@ class Rig(unittest.TestCase):
         loops = [{"id": "main", "state": "idle", "lastRow": self.rows[self.transcript]["uuid"]},
                  {"id": "a1", "parent": None, "state": "held", "lastRow": self.rows[self.agent]["uuid"]}]
         return {"isAtRest": self.rest_is, "loops": loops, "waitsFor": [] if self.rest_is else [{"id": "a1", "state": "calls", "calls": []}],
-                "caught": [], "unread": [], "now": 1000, "sealedUntil": 1000 + self.seal_ms}
+                "caught": [], "unread": [], "scheduled": self.scheduled, "now": 1000, "sealedUntil": 1000 + self.seal_ms}
 
     def supervisor(self):
         self.write(self.job, {"sessionId": self.session, "state": "stopped"})
@@ -139,6 +141,14 @@ class Stop(Rig):
         self.assertEqual(R.stop(self.session, self.op), got, "asked again: the same answer, and nothing done")
         self.assertEqual(len(self.asked), before)
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
+
+    def test_what_is_scheduled_goes_along_but_a_loops_wakeup_the_engine_speaks_of(self):
+        self.scheduled = [{"id": "a", "prompt": "remind", "at": 5}, {"id": "w", "prompt": "look", "at": 7}]
+        self.write(os.path.join(os.path.dirname(self.job), ".pending-wakeup"), {"toolUseId": "t", "scheduledFor": 7})
+        rest = R.stop(self.session, self.op)["rest"]
+        self.assertEqual(rest["scheduled"], self.scheduled[:1])
+        gate, _ = G.compose(self.session, self.op, {"rest": rest, "from": "ay", "to": "bee"}, "/g")
+        self.assertEqual(gate["scheduled"], self.scheduled[:1])
 
     def test_not_at_rest(self):
         self.rest_is = False

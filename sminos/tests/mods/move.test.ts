@@ -136,6 +136,14 @@ describe('coming to rest', () => {
     expect(h.requests.length).toBe(before + 1)
   })
 
+  test('the seal answers with what the session has scheduled, but the project\'s own', async () => {
+    const h = moveHarness()
+    h.crons.push({ id: 'a', prompt: 'remind', nextFireAt: 5 }, { id: 'b', prompt: 'all', recurring: true, durable: true, nextFireAt: 6 })
+    await h.start()
+    await h.op('move-rest', REST)
+    expect((await h.op('move-state', { sealMs: 1_000 })).result?.scheduled).toEqual([{ id: 'a', prompt: 'remind', isRecurring: false, at: 5 }])
+  })
+
   test('under a seal not even what is unread lets a request go, until the seal is over', async () => {
     const h = moveHarness()
     await h.start()
@@ -497,6 +505,22 @@ describe('behind the gate', () => {
     expect(texts).toEqual(['main: moved\n\nthe guide', 'from the phone', 'behind the gate'])
     expect(h.calls.filter((c) => c.op === 'run').map((c) => (c.args as { argv: string[] }).argv[0])).toEqual(['/plug/hooks/smns-record.sh', '/plug/hooks/smns-guide.sh', '/plug/hooks/smns-tasks.sh'])
     expect(h.files.has(gateFile('start.json'))).toBe(false)
+  })
+
+  test('a scheduled prompt whose time came while no process ran is given once; not one the engine ran, or still has before it', async () => {
+    const at = (id: string, ms: number, isRecurring = false) => ({ id, prompt: `do ${id}`, isRecurring, at: ms })
+    const scheduled = [at('once', 900_000), at('daily', 900_000, true), at('ran', 900_000, true), at('ranThere', 900_000), at('ahead', 900_000), at('later', 9_000_000), { ...at('loop', 900_000, true), prompt: '<<autonomous-loop>>' }]
+    const h = moveHarness({ files: gated(plan({ agents: [], commands: [], scheduled, caught: [{ text: 'do ranThere', origin: 'scheduled-trigger' }] })) })
+    h.crons.push({ id: 'daily', prompt: 'do daily', recurring: true, nextFireAt: 87_000_000 }, { id: 'ahead', prompt: 'do ahead', nextFireAt: 2_000_000 })
+    await h.start()
+    await h.submit('do ran', 'scheduled-trigger')
+    await open(h)
+    const texts = (x: typeof h) => x.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)
+    expect(texts(h)).toEqual(['main: moved', 'do ranThere', 'do ran', 'do once', 'do daily'])
+    const two = moveHarness({ files: Object.fromEntries([...h.files, [gateFile('revival.json'), JSON.stringify({ ...revivalOf(h), done: false })]]), pid: 4001 })
+    await two.start()
+    await two.pass(2_000)
+    expect(texts(two)).toEqual(['main: moved'])
   })
 
   test('what came behind the gate outlives the process that took it in', async () => {

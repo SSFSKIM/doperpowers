@@ -1204,7 +1204,8 @@ bridge delivery, sheet start or shell hook. Opened, the module starts the agents
 work or waiting, from the top down and each by its own parent so that its
 report goes where it would have gone, starts a stand-in where a background
 command still runs on the machine left, puts an agent that only waited back
-to waiting without a model request, and tells each what changed. An agent that shows no
+to waiting without a model request, and tells each what changed. A prompt the session had scheduled whose time came while
+no process of it ran is given once, with what was caught: the engine drops it without a word. An agent that shows no
 response is tried again, once by another way, and is otherwise named missing to
 main. Main's own word to go on is given again for some ten minutes where it is not taken in; the
 revival is done once it is in, or given up (`main: "failed"`), and then the session's next process gives it.
