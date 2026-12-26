@@ -149,6 +149,8 @@ class Two(Rig):
 
     def carry(self, op=OP, src="ma", dst="mb"):
         a, b = (os.path.join(self.env[m][1], "moves", op, "home") for m in (src, dst))
+        if os.path.isdir(b):
+            return
         shutil.copytree(a, b)
         t = os.path.join(".claude", "projects", "p-work", self.sid + ".jsonl")
         os.makedirs(os.path.dirname(os.path.join(self.env[dst][0], t)), exist_ok=True)
@@ -280,6 +282,96 @@ class Moves(Two):
         self.assertTrue(self.member(self.sid).local)
         self.at("mb")
         self.assertEqual(self.member(self.sid).machine, "ma")
+
+
+class Interleaved(Two):
+    """D6 whole: two writers, one on each machine, a session that moves back and forth while they write, its moves
+    undone at times, the logs lagging and the engine reading late: each message is read once, each writer's in order."""
+
+    SEEDS = range(int(os.environ.get("HOME_SEEDS", "12")))
+
+    def test_each_message_is_read_once_and_in_its_writers_order(self):
+        for seed in self.SEEDS:
+            with self.subTest(seed=seed):
+                self.fresh()
+                self.run_one(random.Random(seed))
+
+    def run_one(self, rnd):
+        self.begin()
+        self.sync()
+        self.lives, self.sent, self.steps, self.n = "ma", {"ma": [], "mb": []}, [], 0
+        self.writers = {m: "%s/%s" % (m, uuid.uuid4()) for m in self.env}
+        self.moves = rnd.randint(1, 3)
+        trace = []
+        for _ in range(rnd.randint(40, 90)):
+            act = rnd.choice(["send", "send", "up", "down", "tick", "tick", "read", "step", "step"])
+            trace.append(act)
+            getattr(self, "do_" + act)(rnd)
+        while self.steps or self.moves:
+            self.do_step(rnd)
+        for _ in range(4):
+            self.sync()
+            with self.on(self.lives):
+                self.tick()
+                self.read(self.sid)
+        with self.on(self.lives):
+            heard = self.heard()
+        for m, sent in self.sent.items():
+            self.assertEqual([t for t in heard if t.startswith("m-%s-" % m)], sent, (m, trace))
+
+    def do_send(self, rnd):
+        m = rnd.choice(["ma", "mb"])
+        self.sent[m].append("m-%s-%d" % (m, len(self.sent[m])))
+        with self.on(m):
+            self.say_to(self.sid, self.sent[m][-1], writer=self.writers[m])
+
+    def do_up(self, rnd):
+        self.up(rnd.choice(["ma", "mb"]), rnd.choice([1, 2, None]))
+
+    def do_down(self, rnd):
+        self.down(rnd.choice(["ma", "mb"]), rnd.choice([1, 2, None]))
+
+    def do_tick(self, rnd):
+        with self.on(rnd.choice(["ma", "mb"])):
+            self.tick()
+
+    def do_read(self, rnd):
+        with self.on(self.lives):
+            if self.sid in self.inboxes:
+                self.read(self.sid, rnd.choice([1, 2, None]))
+
+    def do_step(self, rnd):
+        """The next step of the move under way, on the machine it runs at; or the first of another."""
+        if not self.steps:
+            if not self.moves:
+                return
+            self.moves -= 1
+            self.n += 1
+            a, op = self.lives, "op-%d" % self.n
+            b = "mb" if a == "ma" else "ma"
+            sid = self.sid
+            self.steps = [(a, lambda: H.hold(sid, op, {"machine": b, "ref": "r"})), (a, self.stops),
+                          (a, lambda: H.export(sid, op))]
+            if rnd.random() < 0.35:
+                self.steps += [(a, lambda: H.retake(sid, op)), (a, self.restarted), (a, lambda: H.release(sid, op))]
+            else:
+                self.steps += [(a, lambda: self.carry(op, a, b)), (b, lambda: H.install(sid, op)),
+                               (b, self.restarted), (a, lambda: H.transfer(sid, op)),
+                               (b, lambda: H.arrived(sid, op, mail=False)), (b, lambda: self.settles(b)),
+                               (b, lambda: H.arrived(sid, op))]
+        m, step = self.steps.pop(0)
+        with self.on(m):
+            step()
+            if rnd.random() < 0.2 and step not in (self.stops, self.restarted) and len(self.steps) != 1:
+                with contextlib.suppress(H.Refused, FileExistsError):
+                    step()   # called again after a cut: it answers as it did
+
+    def stops(self):
+        self.end(self.proc)
+        os.unlink(self.inboxes.pop(self.sid))   # what waited in it unread is gone with the process
+
+    def settles(self, home):
+        self.lives = home
 
 
 if __name__ == "__main__":

@@ -2774,6 +2774,8 @@ def sweep_sheets():
         try:
             state = sheet._read_state(sheet.record_dir(storage))
             sid = sheet.keeper_of(state)
+            if sminos.frozen(sid):
+                continue   # with its session's move (sminos_home)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if sminos.session_running(sid):

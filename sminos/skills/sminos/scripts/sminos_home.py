@@ -370,6 +370,162 @@ def _listed(d):
         return []
 
 
+# ------------------------------------------------------------------ the check
+
+
+def _capable():
+    """[why] this machine's side cannot take a session's `moved`: its endpoint or, behind it, the hub is older."""
+    out = []
+    rl10 = S.sibling_module("sminos_rl10")
+    if not rl10.cut_over():
+        return ["it is not enrolled with a hub"]
+    if not S.audience_module().advertised("moved"):
+        out.append("its MAWS does not know how to move a session: it needs an update")
+    try:
+        org = S.json_at(S.org_path())
+    except (OSError, ValueError):
+        org = {}
+    if org.get("hub_connected") is False:
+        out.append("it is not connected to the hub")
+    elif org.get("hub_takes_moved") is not True:
+        out.append("the hub does not take a session's move, or has not said so to it")
+    return out
+
+
+def check(session, to=None):
+    """What of the session's sminos state keeps it from moving, read and nothing changed: {"refuse": [sentence],
+    "warn": [sentence], "facts": what check_there needs}. `to`: {"machine", "ref"} of the destination."""
+    refuse, warn, threads, records = [], [], S.threads_module(), S.records_module()
+    S.forget_caches()
+    try:
+        m = marked(session)
+    except Refused as e:
+        return {"refuse": [str(e)], "warn": [], "facts": {}}
+    if m and m["state"] != "here":
+        refuse.append(marker.silent(session) or "another move of it is under way")
+    elif m.get("mail") is False:
+        refuse.append("its last move is not finished")
+    refuse += ["this machine cannot move a session: %s" % why for why in _capable()]
+    thread = threads.thread_of(session, ended=False, fresh=True)
+    rec = records.read(session)
+    project = S.member_project_now(session)
+    if rec is None:
+        refuse.append("this machine's record of it cannot be read" if records.unreadable(session)
+                      else "sminos has no record of it on this machine")
+    elif records.lane_of(rec) == "B" or S.release_module().holding(session) is not None:
+        refuse.append("MAWS runs it (lane B): only a session that runs by itself can move")
+    elif thread is None or thread["current"] != session or threads.record_ended(thread):
+        refuse.append("it is no thread of this machine now")
+    elif thread.get("pending"):
+        refuse.append("a change of its thread's record is not finished: try again in a minute")
+    peer = S.running_now(session)
+    if peer is not None and peer.get("kind") != "bg":
+        refuse.append("it is open in a terminal: send it to the background first (/background)")
+    if rec is not None:
+        access, shares, _ = S.audience_module().policy_of(rec)
+        if access != S.audience_module().DEFAULT_ACCESS or shares:
+            refuse.append("who may reach it was changed from the default, and that does not move yet")
+        if rec.get("owners") not in (None, [records.MACHINE]):
+            refuse.append("it has owners of its own beside this machine's, and those do not move yet")
+    if project is None:
+        refuse.append("it is a member of no project")
+    elif not project.hub:
+        refuse.append("its project %s has no hub, so its messages are on this machine alone" % project.name)
+    elif not refuse and not m.get("awaits"):
+        last = [e for k in ("joined", "state") for e in [_last_own(project, session, k)] if e is not None]
+        if not all(map(S.daemon_module()._admitted(project), last)):
+            refuse.append("the hub has not taken its latest state yet: try again in a minute")
+    refuse += _unfinished(session)
+    if thread is not None and project is not None:
+        owners = None
+        with contextlib.suppress(Exception):
+            owners = S.audience_module().machine_owners()
+        ident = S.sibling_module("sminos_rl10").cutover() or {}
+        facts = {"session": session, "thread": thread["thread"], "org": ident.get("org"), "home": m.get("home", 0),
+                 "machine": {"name": S.host_name(), "ref": ident.get("ref")}, "to": to or {},
+                 "project": {"id": project.id, "name": project.name}, "owners": owners,
+                 "channels": [{"id": c, "name": getattr(S.known_project(c), "name", c)}
+                              for c in threads.held_set(thread)], "running": peer is not None}
+    else:
+        facts = {}
+    return {"refuse": refuse, "warn": warn, "facts": facts}
+
+
+def _last_own(project, session, kind):
+    return next((e for e in reversed(S._own_events(project, session)) if e["kind"] == kind), None)
+
+
+def _unfinished(session):
+    """[why] of what this machine still owes an answer for the session, which cannot be given from another one."""
+    out = []
+    rpc = S.sibling_module("sminos_rpc")
+    try:
+        ledger = rpc.read_ledger(os.path.join(S.root(), "daemon", rpc.LEDGER_FILE))
+    except (OSError, ValueError):
+        ledger = {}
+    if any(e.get("session") == session and "outcome" not in e and "tombstone" not in e for e in ledger.values()):
+        out.append("a command a device sent it is not answered yet")
+    agents = S.sibling_module("sminos_agent_threads")
+    for name in _listed(os.path.join(S.root(), agents.STORE)):
+        rid, _, ext = name.partition(".")
+        r = agents.read(rid) if ext == "json" and agents.REQUEST_RE.fullmatch(rid) else None
+        if r and r.get("session") == session and (r.get("outcome") is None or r.get("answer") not in (None, "call")
+                                                  and r.get("told") is None):
+            out.append("a thread it asked for is still being started")
+            break
+    words = S.words_module()
+    try:
+        if any(sid == session for _, sid in words.seen().firsts):
+            out.append("a reply of its person's has not reached it yet")
+    except words.Unreadable:
+        out.append("the replies waiting for it cannot be read")
+    t = S.sibling_module("sminos_visibility").transitions().get(session)
+    if t and not t.get("done"):
+        out.append("a change of who may reach it is not finished")
+    return out
+
+
+def check_there(facts):
+    """At the destination: what keeps the session of `facts` (check's) from living here. The same answer."""
+    refuse, warn = [], []
+    S.forget_caches()
+    session, me = str(facts.get("session") or ""), S.host_name()
+    ident = S.sibling_module("sminos_rl10").cutover() or {}
+    try:
+        m = marked(session)
+    except Refused as e:
+        return {"refuse": [str(e)], "warn": []}
+    if m and m["state"] != "away":
+        refuse.append("%s has a move of it under way, or takes it for its own" % me)
+    refuse += ["%s cannot take a session: %s" % (me, why) for why in _capable()]
+    if ident.get("org") != facts.get("org"):
+        refuse.append("%s is in another organisation" % me)
+    ref = (facts.get("to") or {}).get("ref")
+    if ref and ident.get("ref") != ref:
+        refuse.append("%s is not the machine that was asked for (its enrollment changed)" % me)
+    if S.sibling_module("sminos_policy").read_only():
+        refuse.append("%s takes nothing from other machines (its policy is read-only)" % me)
+    project = facts.get("project") or {}
+    p = S.known_project(str(project.get("id") or ""))
+    if p is None or not p.hub:
+        refuse.append("the project %s is not known on %s" % (project.get("name"), me))
+    for c in facts.get("channels") or ():
+        if S.known_project(str(c.get("id") or "")) is None:
+            refuse.append("the channel %s is not known on %s" % (c.get("name"), me))
+    if facts.get("channels") and not S.audience_module().advertised("channels"):
+        refuse.append("%s's MAWS does not serve channels, and the session is in one" % me)
+    owners = None
+    with contextlib.suppress(Exception):
+        owners = S.audience_module().machine_owners()
+    if owners is not None and facts.get("owners") is not None and sorted(owners) != sorted(facts["owners"]):
+        refuse.append("%s belongs to other people than %s" % (me, (facts.get("machine") or {}).get("name")))
+    elif owners is None or facts.get("owners") is None:
+        warn.append("whether %s belongs to the same people could not be told" % me)
+    if S.running_now(session) is not None:
+        refuse.append("a process of the session runs on %s" % me)
+    return {"refuse": refuse, "warn": warn}
+
+
 # ------------------------------------------------------------------ at the source, before the commit
 
 

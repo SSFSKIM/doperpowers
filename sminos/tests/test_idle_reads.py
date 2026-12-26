@@ -1359,13 +1359,15 @@ class ThreadStore(Machine):
     def aliases(self):
         return sorted(t["alias"] for t in self.threads.human_threads())
 
-    def test_a_store_that_held_still_is_one_stat(self):
+    def test_a_store_that_held_still_is_a_stat_and_nothing_read(self):
         self.assertEqual(self.aliases(), ["t0", "t1", "t2", "t3", "t4"])
         calls = Calls()
         with calls.counting():
             for _ in range(3):
                 self.assertEqual(len(self.threads.human_threads()), 5)
-        self.assertEqual([c[:2] for c in calls.made], [("stat", self.store)] * 3, "its directory's stat alone")
+        moved = os.path.join(os.path.dirname(self.store), "moved")   # who lives elsewhere now (sminos_marker)
+        self.assertEqual([c[:2] for c in calls.made], [("stat", self.store), ("stat", moved)] * 3,
+                         "its directory's stat, and that of the sessions that moved")
 
     def test_a_record_written_added_or_removed_is_seen_at_the_next_read(self):
         self.aliases()
