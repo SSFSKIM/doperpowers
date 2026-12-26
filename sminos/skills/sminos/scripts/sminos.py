@@ -5703,6 +5703,19 @@ def home_module():
     return sibling_module("sminos_home")
 
 
+def awaits_moved_mail(project, session, log=None):
+    """(whether the session's mail from this log waits since it moved here: sminos_home.behind; the log as it was
+    read, `log`, or None where that may lack what the answer rests on). Asked before the log is read that is delivered
+    from. One stat for a session that never moved: a sender is between its append and the delivery lock here."""
+    try:
+        if not marker_module().read(session):
+            return False, log
+    except OSError:
+        pass
+    home = home_module()
+    return home.behind(project, session), None if home.caught_lately(project, session) else log
+
+
 _HOME_WRITING = threading.local()   # .session: the one whose own move is at work in this thread (sminos_home.at_work)
 
 
@@ -9650,8 +9663,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     if gate is not None:
         result["gated"] = []
     with contextlib.ExitStack() as locks:
-        late = home_module().behind(project, session)   # before the log is read that is chosen from
-        log = None if home_module().caught_lately(project, session) else log
+        late, log = awaits_moved_mail(project, session, log)
         try:
             picked = _delivery_choice(project, member, o, log, locks)
         except (PositionsUnread, DeliveryUnreadable) as err:
@@ -10446,8 +10458,7 @@ def _verdict_choice(project, member, event, owing, log, locks):
     on the same locked selection as an ordinary delivery. With them, whether
     nothing after it is one a wake is made for (holder_push's `last`)."""
     whom = owing.session if owing else member.session
-    late = home_module().behind(project, whom)   # before the log is read that is chosen from
-    log = None if home_module().caught_lately(project, whom) else log
+    late, log = awaits_moved_mail(project, whom, log)
     got = _delivery_choice(project, member, owing, log, locks)
     if got is None or moving_to(whom) or marker_module().held(whom) or late:
         return None
@@ -22124,7 +22135,7 @@ class SendDelivery:
         except LockBusy:
             self.lock.close()
             raise
-        late = home_module().behind(project, session)   # before the log is read that is chosen from
+        late, _ = awaits_moved_mail(project, session)
         self.events = log_read(project)
         try:
             record = delivered_load_strict(project, session)
