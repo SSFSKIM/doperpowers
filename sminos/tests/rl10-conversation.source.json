@@ -1,7 +1,7 @@
 {
   "what": "rl10-conversation.json is O10's RL10 conversation fixture, copied byte for byte; rl10_conformance.py checks the copy against `blob` before it replays it.",
   "repository": "MAWS",
-  "commit": "e0b04e50d97f316d49f8a85cebddbfa0f687403a",
+  "commit": "81bf788f73b5953350708ea0a07be97d0be20556",
   "path": "test/endpoint/rl10/conversation.json",
-  "blob": "2b070ec68bd2abc3f6cfbdde227b8e0603f04972"
+  "blob": "b637d70d7e99292a2480ef5f1405f075cf02d9f0"
 }

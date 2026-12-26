@@ -250,7 +250,7 @@ class Interleaved(Two):
             getattr(self, "do_" + act)(rnd)
         while self.steps or self.moves:
             self.do_step(rnd)
-        for _ in range(4):
+        for _ in range(6):
             self.sync()
             with self.on(self.lives):
                 self.tick()
@@ -259,6 +259,13 @@ class Interleaved(Two):
             heard = self.heard()
         for m, sent in self.sent.items():
             self.assertEqual([t for t in heard if t.startswith("m-%s-" % m)], sent, (m, trace))
+        with self.on(self.lives):   # and the hub came to know every move, in its order, refusing nothing
+            home = marker.read(self.sid).get("home", 0)
+        for m in self.env:
+            with self.on(m):
+                self.assertEqual((self.member(self.sid).machine, H.untaken()), (self.lives, []), trace)
+        self.assertEqual(self.bound.get(self.sid, ("ma", 0)), (self.lives, home), trace)
+        self.assertEqual([e for held in self.hub.values() for e in held if e["kind"] == "void"], [], trace)
 
     def do_send(self, rnd):
         m = rnd.choice(["ma", "mb"])

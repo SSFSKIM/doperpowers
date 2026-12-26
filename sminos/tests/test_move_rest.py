@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -93,13 +94,18 @@ class Stop(unittest.TestCase):
 
     def supervisor(self):
         self.write(self.job, {"sessionId": self.session, "state": "stopped"})
+        return 0
+
+    def roster(self, *shorts):
+        path = os.path.join(self.dir, "daemon", "roster.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.write(path, {"workers": {s: {} for s in shorts}})
 
     def run_(self, argv, **kw):
         if argv[0] == "claude":
             self.assertEqual(argv, ["claude", "stop", self.session[:8]])
             self.assertEqual(R._stat(self.engine.pid)[:1], "T", "the supervisor is told of a frozen process only")
-            self.during_stop()
-            return None
+            return subprocess.CompletedProcess(argv, self.during_stop())
         return REAL_RUN(argv, **kw)
 
     def alive(self):
@@ -153,15 +159,25 @@ class Stop(unittest.TestCase):
         self.assertFalse(os.path.exists(R._note_path(self.op)))
 
     def test_a_supervisor_that_does_not_stop_the_job_leaves_the_session_running(self):
-        self.during_stop = lambda: None
-        with mock.patch.object(R, "_until", lambda is_so, s, step=0: UNTIL(is_so, min(s, 1), 0.05)):
-            with self.assertRaisesRegex(R.Refused, "supervisor did not stop"):
-                R.stop(self.session, self.op)
+        self.during_stop = lambda: 1
+        with self.assertRaisesRegex(R.Refused, "supervisor did not stop"):
+            R.stop(self.session, self.op)
         self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
 
-    def frozen(self):
-        """A mover that died after the freeze."""
-        with mock.patch.object(R, "_job_stopped", side_effect=KeyboardInterrupt):
+    def test_a_session_whose_job_reads_done_is_told_all_the_same_and_let_go_of(self):
+        self.write(self.job, {"sessionId": self.session, "state": "done"})
+        told = []
+        self.during_stop = lambda: told.append(1) or 0
+        self.roster(self.session[:8], "other")
+        threading.Timer(1.5, self.roster, ("other",)).start()
+        began = time.monotonic()
+        self.assertTrue(R.stop(self.session, self.op)["stopped"])
+        self.assertEqual(told, [1])
+        self.assertGreater(time.monotonic() - began, 1.4, "a start before the supervisor has let go is a start of a copy")
+
+    def frozen(self, at="_moved_since"):
+        """A mover that died after the freeze, or while it told the supervisor."""
+        with mock.patch.object(R, at, side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 R.stop(self.session, self.op)
         self.assertTrue(UNTIL(lambda: R._stat(self.engine.pid)[:1] == "T", 5))
@@ -173,8 +189,7 @@ class Stop(unittest.TestCase):
         self.assertTrue(R.stop(self.session, self.op)["stopped"], "and it can be stopped again")
 
     def test_a_mover_that_died_after_the_supervisor_was_told(self):
-        self.frozen()
-        self.supervisor()
+        self.frozen("_claude_stop")
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
         self.assertIsNotNone(self.engine.wait(5))
         self.assertIn("60", self.alive())
@@ -195,6 +210,12 @@ class Stop(unittest.TestCase):
         R.stop(self.session, self.op)
         with self.assertRaisesRegex(R.Refused, "another session's"):
             R.stop(str(uuid.uuid4()), self.op)
+
+    def test_a_supervisor_that_could_not_be_told_twice(self):
+        self.frozen("_claude_stop")
+        self.during_stop = lambda: 1
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
 
 
 REAL_RUN, UNTIL = subprocess.run, R._until

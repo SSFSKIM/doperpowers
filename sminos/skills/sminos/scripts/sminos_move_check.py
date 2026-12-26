@@ -1,9 +1,9 @@
 """sminos_move_check — what `sminos move <thread> --to <machine> --check` looks
 at and says (D10 of docs/doperpowers/specs/2026-12-26-session-move-design.md).
 
-    run(session, to, link, parts, say=None, limit=60)  the whole look, from the source; a report
+    run(session, to, link, parts, say=None, limit=120) the whole look, from the source; a report
     words(report)                                      the report as the verb prints it
-    again(session, op, link, parts)                    what must still hold at the cut: refusals alone, in seconds
+    again(session, op, link, parts)                    what must still hold at the cut: refusals alone
     there(req)                                         the destination's answer (the far verb `facts`)
 
 Nothing here changes either end. The report is JSON: `refusals` and
@@ -31,6 +31,7 @@ host is not taken for one reached from here.
 """
 
 import concurrent.futures
+import contextlib
 import datetime
 import fnmatch
 import glob
@@ -51,10 +52,11 @@ if SCRIPT_DIR not in sys.path:
 
 import sminos  # noqa: E402
 
-LIMIT = 60.0             # the whole check
+LIMIT = 120.0            # the whole check, a trial start at a busy machine included
+TRIAL_TAKEN = 20.0       # for that machine's daemon to take the trial up
 SCAN_S = 15.0            # reading the session's own calls
 SCAN_BYTES = 4 << 30     # and at most this much of them
-AGAIN_S = 3.0
+AGAIN_S = 30.0           # at the cut: as long as a busy machine may take to answer, since no answer calls the move off
 SKEW_WARN, SKEW_REFUSE = 5.0, 60.0
 GB = 10 ** 9
 DISK_LEFT = 5 * GB       # what stays free there after the cargo, or a tenth of a disk smaller than 50 GB
@@ -862,17 +864,75 @@ def takes(facts):
 
 
 def trial(req):
-    """A throwaway session started and held (`gate.prove`), in the first of
-    `cwds` that is a folder here: the session's own comes with the move, so
-    before it, its repository's main checkout."""
+    """A throwaway session started and held here (`gate.prove`), for a caller at the other end of ssh: asked of this
+    machine's `daemon run` and waited for, since a Claude daemon first started from ssh's shell would run without the
+    login keychain (D2). It takes itself away whether or not somebody still waits."""
     try:
-        fn = part_of(parts_here(), "gate", "prove")
+        part_of(parts_here(), "gate", "prove")
     except Missing as e:
         return {"missing": str(e)}
+    J = sminos.sibling_module("sminos_move_journal")
+    folder, name = trials(), os.urandom(8).hex()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    J.put(os.path.join(folder, name + ".json"), {"req": req, "at": time.time()}, durable=False)
+    J.nudge()
+    ends = time.monotonic() + LIMIT
+    taken = time.monotonic() + TRIAL_TAKEN
+    try:
+        while time.monotonic() < ends:
+            got = J.get(os.path.join(folder, name + ".said"))
+            if got is not None:
+                return got
+            if time.monotonic() > taken and os.path.exists(os.path.join(folder, name + ".json")):
+                return {"holds": False, "why": "the sminos daemon there did not take the trial up"}
+            time.sleep(0.1)
+        return {"holds": False, "why": "it did not end within %d s" % LIMIT}
+    finally:
+        for end in (".json", ".said"):
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(folder, name + end))
+
+
+def trials():
+    return os.path.join(sminos.root(), "moves", "trials")
+
+
+def trials_due(say=None):
+    """`daemon run`'s part of it: each trial asked for gets a process of its own, once. What was left there goes."""
+    for name in sorted(os.listdir(trials())) if os.path.isdir(trials()) else ():
+        path = os.path.join(trials(), name)
+        with contextlib.suppress(OSError):
+            if time.time() - os.stat(path).st_mtime > 600:
+                os.unlink(path)
+            elif name.endswith(".json"):
+                os.rename(path, path[:-5] + ".taken")
+                try:
+                    subprocess.Popen([sys.executable, os.path.realpath(__file__), "trial", path[:-5]], start_new_session=True,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError as e:
+                    if say:
+                        say("move: a trial session could not be started: %s" % e)
+
+
+def tried(req):
+    """The trial itself, in the first of `cwds` that is a folder here: the session's own comes with the move, so before
+    it, its repository's main checkout."""
     cwd = next((d for d in req.get("cwds") or () if isinstance(d, str) and os.path.isdir(d)), None)
     if cwd is None:
         return {"holds": None, "why": "none of the session's folders is there yet"}
-    return fn(cwd, req.get("options") or {})
+    try:
+        return part_of(parts_here(), "gate", "prove")(cwd, req.get("options") or {})
+    except Exception as e:  # noqa: BLE001 — the other end reads a sentence, whatever broke
+        return {"holds": False, "why": sentence(e)}
+
+
+def main(argv):
+    """`trial <request>`: as trials_due starts it."""
+    J = sminos.sibling_module("sminos_move_journal")
+    asked = argv[1] + ".taken"
+    said = tried((J.get(asked) or {}).get("req") or {})
+    os.unlink(asked)
+    J.put(argv[1] + ".said", said, durable=False)
 
 
 def there(req):
@@ -1285,7 +1345,7 @@ def cargo_of(plan):
     total = plan.get("bytes") if isinstance(plan.get("bytes"), int) else sum(i["bytes"] for i in items)
     left = [str(x.get("text") or x.get("path") or x) if isinstance(x, dict) else str(x) for x in plan.get("left") or ()]
     return {"bytes": total, "files": sum(i["files"] for i in items),
-            "items": sorted(items, key=lambda i: -i["bytes"]), "left": left,
+            "items": sorted(items, key=lambda i: -i["bytes"]), "left": left, "large": plan.get("large") or [],
             "seconds": plan.get("seconds") if isinstance(plan.get("seconds"), (int, float)) else None}
 
 
@@ -1341,6 +1401,9 @@ def words(report):
         rest = cargo["bytes"] - sum(i["bytes"] for i in shown)
         if rest > 0 and len(shown) < len(cargo["items"]):
             out.append("  %9s  %d smaller things" % (size(rest), len(cargo["items"]) - len(shown)))
+        if cargo["large"]:
+            out.append("`--without <folder>` leaves one of the large ones: %s." % some(
+                ("%s (%s)" % (path, size(n)) for path, n, _ in cargo["large"]), 5))
         if cargo["seconds"]:
             out.append("Most of it is copied while the session works on, in about %s." % span(cargo["seconds"]))
     stays = list(cargo["left"]) + commands_left(facts.get("rest"), facts["from"])
@@ -1410,3 +1473,7 @@ def numbers(version):
 
 def os_name(platform):
     return {"darwin": "macOS", "linux": "Linux"}.get(platform, str(platform))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

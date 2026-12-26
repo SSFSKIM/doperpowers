@@ -1,0 +1,464 @@
+{
+  "format": [
+    "RL10's conversation between sminos and the mawsd endpoint (MAWS docs/doperpowers/plans/2026-10-27-p5-o10-endpoint.md, M6 and Interfaces §D), replayed by both sides: the endpoint's suite (test/endpoint/rl10/conversation.local.test.ts) plays sminos's lines against the real server, and sminos's conformance replay (O12 phase 2, rl10_conformance.py) plays the endpoint's lines against sminos.",
+    "Cases run in order on one machine, each building on the last. A step is one of:",
+    "  {up: frame}            a line sminos sends (the endpoint's suite sends it; sminos's replay checks sminos sent it);",
+    "  {down: frame}          a line the endpoint sends (the endpoint's suite checks it arrived; sminos's replay sends it);",
+    "  {open: conn} / {closed: conn}   a connection to the socket opened, or closed by the endpoint with nothing written on it;",
+    "  {quiet: [t...], ms}    no line of these kinds comes down within ms (the endpoint refused, held, or sent nothing);",
+    "  {scene: name, ...}     what happens on the endpoint's side (the hub, a device, the org state, a restart); sminos's replay skips it.",
+    "conn names the connection a step is on ('main' when absent). Frames are matched whole: {{name}} is a binding, in an object's key as in a value (the header's 'bindings' give sample values, each side substitutes its own run's), and each path in a step's 'vary' (dot-separated, array indexes as numbers) holds a value neither side can predict (a signature, a time, a version), compared only for presence. A down step matches the first line of its kind not matched before it, in order; lines of other kinds may come between. Every audience line the endpoint sends is listed where it comes: the endpoint's suite fails on one no down step matched. digest:X is audienceDigest of members X; members:AB is A and B sorted, as the endpoint sends them.",
+    "note: what the step proves, or what sminos's side does with it."
+  ],
+  "bindings": {
+    "org": "org-local",
+    "hub": "http://127.0.0.1:8787",
+    "name": "rl10-host",
+    "ref": "q4Hc2Wv9Kp0Lm8Tr1Xy7Za",
+    "enrolled": "2026-10-27T18:00:00.000Z",
+    "build": "rl10-suite",
+    "token": "<the token of the endpoint's rl10.json: 64 hex characters, new each time it serves>",
+    "wrongToken": "<64 hex characters that are not the token>",
+    "legacyKey": "<hub.json's DX1 org key, 32 bytes base64url: never written here>",
+    "member:A": "6b0d7c9e1f2a3b4c5d6e7f8091a2b3c4",
+    "member:B": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    "email:A": "owner@example.com",
+    "device:b1": "b1",
+    "device:b2": "b2",
+    "device:b3": "b3",
+    "kid:b1": "AAECAwQFBgcICQoLDA0ODw",
+    "kid:b2": "EBESExQVFhcYGRobHB0eHw",
+    "kid:b3": "QEFCQ0RFRkdISUpLTE1OTw",
+    "kid:b1-step": "ICEiIyQlJicoKSorLC0uLw",
+    "kid:machine": "MDEyMzQ1Njc4OTo7PD0-Pw",
+    "project:P": "7d2b9c40-1f3e-4a6b-8c5d-9e0f1a2b3c4d",
+    "project:Q": "a1b2c3d4-e5f6-4071-8293-a4b5c6d7e8f9",
+    "project:machine": "<machineProjectId of the org and the machine's name>",
+    "session:S1": "11111111-1111-4111-8111-111111111111",
+    "session:S2": "22222222-2222-4222-8222-222222222222",
+    "session:S3": "33333333-3333-4333-8333-333333333333",
+    "session:S4": "44444444-4444-4444-8444-444444444444",
+    "session:S5": "55555555-5555-4555-8555-555555555555",
+    "app:S3": "app-33333333",
+    "launch:L1": "launch-1-a7c3",
+    "launch:L1b": "launch-1-e902",
+    "launch:L2": "launch-2-51fd",
+    "checkout": "/work/maws",
+    "repo": "maws",
+    "checkout:Q": "/work/local",
+    "configDir": "/home/operator/.claude",
+    "opId:steer": "c3RlZXItb3AtaWQtMDAwMDAx",
+    "nonce:steer": "AAAAAAAAAAAAAAAAAAAAAQ",
+    "created:steer": "2026-10-27T18:05:00.000Z",
+    "fingerprint:steer": "ZmluZ2VycHJpbnQtb2Ytc3RlZXItYWN0aW9uLTAwMDA",
+    "opId:decide": "ZGVjaWRlLW9wLWlkLTAwMDAwMQ",
+    "nonce:decide": "AAAAAAAAAAAAAAAAAAAAAg",
+    "created:decide": "2026-10-27T18:05:01.000Z",
+    "fingerprint:decide": "ZmluZ2VycHJpbnQtb2YtZGVjaWRlLWFjdGlvbi0wMDA",
+    "opId:spawn": "c3Bhd24tb3AtaWQtMDAwMDAwMQ",
+    "nonce:spawn": "AAAAAAAAAAAAAAAAAAAAAw",
+    "created:spawn": "2026-10-27T18:05:02.000Z",
+    "fingerprint:spawn": "ZmluZ2VycHJpbnQtb2Ytc3Bhd24tYWN0aW9uLTAwMDA",
+    "proof:spawn": "<the spawn's signed action (Interfaces §C), carried as its rpc's proof: each side's run binds its own>",
+    "opId:send": "c2VuZC1vcC1pZC0wMDAwMDAx",
+    "nonce:send": "AAAAAAAAAAAAAAAAAAAABA",
+    "created:send": "2026-10-27T18:05:03.000Z",
+    "fingerprint:send": "ZmluZ2VycHJpbnQtb2Ytc2VuZC1hY3Rpb24tMDAwMDA",
+    "device:a1": "a1",
+    "words:b1": "<the arriving words of b1, as the endpoint sent them down: the event with its sig>",
+    "words:b2": "<the arriving words of b2, likewise>",
+    "words:b3": "<the arriving words of b3, likewise>",
+    "channel:C": "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1c",
+    "email:B": "b@example.com",
+    "session:S6": "66666666-6666-4666-8666-666666666666",
+    "ref:b-mini": "<the ref of b-mini, B's machine, which the add-machine scene enrolls: each side's run binds its own>",
+    "kid:b-mini": "<the key id of b-mini's machine key, likewise>",
+    "request:R1": "<b-mini's channel-request naming S2, in the channel's log as the endpoint sent it down: the event with its sig and attest>",
+    "request:R2": "<b-mini's channel-request naming S1, likewise>",
+    "session:S7": "77777777-7777-4777-8777-777777777777",
+    "session:S8": "88888888-8888-4888-8888-888888888888",
+    "project:BM": "b3c4d5e6-f708-4192-a3b4-c5d6e7f8a9b0",
+    "say:M1": "<b-mini's say to S2 in the channel's log, as the endpoint sent it down: the event with its sig and attest>",
+    "say:M2": "<b-mini's say to S10, likewise>",
+    "session:S9": "99999999-9999-4999-8999-999999999999",
+    "words:C": "<b2's words to S9 in the channel's log, as the endpoint sent them down: the event with its sig>",
+    "human:b-mini": "<b-mini's operator's words to S9 in the channel's log, likewise>",
+    "session:S10": "10101010-1010-4010-8010-101010101010",
+    "digest:A": "67894c135c6d5592",
+    "digest:B": "bb7c4a6680b50d3d",
+    "members:AB": ["0f1e2d3c4b5a69788796a5b4c3d2e1f0", "6b0d7c9e1f2a3b4c5d6e7f8091a2b3c4"],
+    "digest:AB": "3522e0655e30dd53"
+  },
+  "cases": [
+    {
+      "name": "the token: a hello without it is closed with nothing written; one with it is welcomed, then the revocation set, the directory and the legacy key's ask",
+      "steps": [
+        { "open": "stranger" },
+        { "up": { "t": "hello", "protocol": { "major": 1, "minor": 0 }, "capabilities": ["audience", "record", "locations", "channels", "peer-rpc", "moved"], "token": "{{wrongToken}}", "sminos": { "version": "1.25.0" }, "policy": { "read_only": false, "ceiling": "settings" } }, "conn": "stranger", "vary": ["sminos.version"] },
+        { "closed": "stranger" },
+        { "open": "main" },
+        { "up": { "t": "hello", "protocol": { "major": 1, "minor": 0 }, "capabilities": ["audience", "record", "locations", "channels", "peer-rpc", "moved"], "token": "{{token}}", "sminos": { "version": "1.25.0" }, "policy": { "read_only": false, "ceiling": "settings" } }, "vary": ["sminos.version"], "note": "the policy is taken only while the endpoint holds none" },
+        {
+          "down": { "t": "welcome", "protocol": { "major": 1, "minor": 0 }, "capabilities": ["access", "reach", "record", "locations", "channels", "peer-rpc", "moved"], "build": "{{build}}", "identity": { "org": "{{org}}", "hub": "{{hub}}", "name": "{{name}}", "former": [], "ref": "{{ref}}", "enrolled": "{{enrolled}}" }, "policy": { "read_only": false, "ceiling": "settings" }, "stateVersion": 3 },
+          "vary": ["stateVersion"],
+          "note": "former is names only; capabilities name no kind filter"
+        },
+        { "down": { "t": "revoked", "version": 3, "devices": [], "members": [], "keys": [] }, "vary": ["version"], "note": "the head's whole set, first after every welcome" },
+        {
+          "down": { "t": "org", "hub_connected": true, "hub_takes_moved": true, "projects": [{ "id": "{{project:machine}}", "name": "{{name}}", "kind": "machine", "machine": "{{name}}", "retired": false }], "machines": [{ "name": "{{name}}", "online": false, "seen": null }], "complete": true },
+          "vary": ["complete", "hub_connected", "machines"],
+          "note": "DX2's org shape built from the head: online is unknown on RL1; complete (the registry's §D) for a hello that lists locations, no locations while the endpoint knows none"
+        },
+        { "down": { "t": "legacy-key?" }, "note": "asked while no legacy.json is held" }
+      ]
+    },
+    {
+      "name": "the legacy key handed over once, kept 0600 and never logged",
+      "steps": [
+        { "up": { "t": "legacy-key", "org": "{{org}}", "key": "{{legacyKey}}" }, "vary": ["key"] },
+        { "scene": "legacy-kept" }
+      ]
+    },
+    {
+      "name": "the policy: sminos's local change sets the endpoint's, which comes down whole",
+      "steps": [
+        { "up": { "t": "policy-set", "read_only": true } },
+        { "down": { "t": "policy", "read_only": true, "ceiling": "settings" } },
+        { "up": { "t": "policy-set", "read_only": false } },
+        { "down": { "t": "policy", "read_only": false, "ceiling": "settings" } }
+      ]
+    },
+    {
+      "name": "the session lane: a project's presence, and every session on the machine as a member, with no other id than session",
+      "steps": [
+        { "scene": "engine-sessions", "note": "the engine host reports {{session:S3}} as {{app:S3}}" },
+        {
+          "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": null, "kind": "machine", "sub": null, "n": null, "body": { "online": true, "policy": { "read_only": false, "ceiling": "settings" }, "checkouts": [{ "path": "{{checkout}}", "branch": "main" }], "desk": { "sminos": "1.25.0", "rpcs": ["steer", "decide", "spawn"], "reads": [] } } } },
+          "vary": ["message.body.desk"],
+          "note": "the machine's presence is a session-lane message of kind machine, one per project"
+        },
+        { "up": { "t": "member", "session": "{{session:S1}}", "alias": "main", "project": "{{project:P}}", "lane": "A", "state": "idle", "title": "the main session", "cwd": "{{checkout}}", "launch": "{{launch:L1}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "listed", "shares": [], "policyRev": 0 }, "vary": ["controller.since"] },
+        { "down": { "t": "audience", "session": "{{session:S1}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 }, "note": "sminos's hello listed audience: each local session's audience comes down when its member frame first states it, and again only when it moves; a listed session's members are null (the whole org), its owners @machine resolved" },
+        { "up": { "t": "member", "session": "{{session:S2}}", "alias": "bob", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "launch": "{{launch:L2}}", "owners": ["{{member:B}}"], "ownersProof": [], "origin": { "kind": "maws", "requester": "{{member:B}}" }, "principal": "{{member:B}}", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "listed", "shares": [], "policyRev": 0 }, "vary": ["controller.since"] },
+        { "down": { "t": "audience", "session": "{{session:S2}}", "owners": ["{{member:B}}"], "members": null, "digest": null, "policyRev": 0 } },
+        { "up": { "t": "member", "session": "{{session:S3}}", "alias": "lane-b", "project": "{{project:P}}", "lane": "B", "state": "idle", "cwd": "{{checkout}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "maws" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "listed", "shares": [], "policyRev": 0 }, "note": "lane B: joined to its appSessionId through engine.sessions" },
+        { "down": { "t": "audience", "session": "{{session:S3}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 }, "note": "a lane B session's, under the session it is a member as" },
+        { "up": { "t": "member", "session": "{{session:S4}}", "alias": "unbridged", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "listed", "shares": [], "policyRev": 0 }, "note": "no bridge: no launch, and no controller" },
+        { "down": { "t": "audience", "session": "{{session:S4}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 } },
+        { "up": { "t": "member", "session": "{{session:S5}}", "alias": "local", "project": "{{project:Q}}", "lane": "A", "state": "idle", "cwd": "{{checkout:Q}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "listed", "shares": [], "policyRev": 0 }, "note": "in a project the endpoint doesn't relay" },
+        { "down": { "t": "audience", "session": "{{session:S5}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 }, "note": "a session of any project on the machine" },
+        { "up": { "t": "pending", "project": "{{project:P}}", "raised": [] } },
+        { "up": { "t": "restated" }, "note": "the restatement after the welcome is whole: nothing held before it to withdraw" }
+      ]
+    },
+    {
+      "name": "the log plane: an own event as _append writes it (ts, no created) signed once in its upload form, dual-coded, a session writer's attested, resent byte-identical, another body refused",
+      "steps": [
+        { "up": { "t": "hello", "project": "{{project:P}}", "name": "maws", "have": { "{{name}}/{{session:S1}}": 3, "{{name}}/{{session:S2}}": 2, "{{name}}/{{session:S3}}": 1, "{{name}}/{{session:S4}}": 1, "{{name}}/human": 1 } }, "note": "the machine's vector of P: each member's joined, S2's second (its adoption as a thread), S1's titled and say, the operator's words" },
+        { "down": { "t": "have", "project": "{{project:P}}", "have": {}, "archive": false }, "vary": ["archive"] },
+        { "scene": "listed", "session": "{{session:S1}}", "note": "the session is listed at the hub once its project is relayed" },
+        { "scene": "listed", "session": "{{app:S3}}", "note": "a lane B session is listed under its appSessionId" },
+        {
+          "up": { "t": "events", "project": "{{project:P}}", "events": [
+            { "ts": "2026-10-27T18:01:00.100Z", "writer": "{{name}}/{{session:S1}}", "seq": 1, "kind": "joined", "session": "{{session:S1}}", "alias": "main", "name_source": "user", "machine": "{{name}}", "cwd": "{{checkout}}", "worktree": "", "role": "", "seat": "", "by": "", "session_kind": "interactive", "repo": "{{repo}}", "branch": "main", "thread": "5a1e0c11-0f4b-4d27-9b6e-1c3a5e7f9a01" },
+            { "ts": "2026-10-27T18:01:00.200Z", "writer": "{{name}}/{{session:S1}}", "seq": 2, "kind": "titled", "session": "{{session:S1}}", "title": "the main session", "thread": "5a1e0c11-0f4b-4d27-9b6e-1c3a5e7f9a01" },
+            { "ts": "2026-10-27T18:02:12.001Z", "writer": "{{name}}/{{session:S1}}", "seq": 3, "kind": "say", "from": "main", "to": "*", "text": "tests pass" },
+            { "ts": "2026-10-27T18:01:00.300Z", "writer": "{{name}}/{{session:S2}}", "seq": 1, "kind": "joined", "session": "{{session:S2}}", "alias": "bob", "name_source": "user", "machine": "{{name}}", "cwd": "{{checkout}}", "worktree": "", "role": "", "seat": "", "by": "", "session_kind": "interactive", "repo": "{{repo}}", "branch": "main", "owners": ["{{member:B}}"], "origin": { "kind": "maws", "requester": "{{member:B}}" } },
+            { "ts": "2026-10-27T18:01:00.600Z", "writer": "{{name}}/{{session:S2}}", "seq": 2, "kind": "joined", "session": "{{session:S2}}", "alias": "bob", "name_source": "user", "machine": "{{name}}", "cwd": "{{checkout}}", "worktree": "", "role": "", "seat": "", "by": "", "session_kind": "interactive", "repo": "{{repo}}", "branch": "main", "owners": ["{{member:B}}"], "origin": { "kind": "maws", "requester": "{{member:B}}" }, "thread": "5a1e0c22-0f4b-4d27-9b6e-1c3a5e7f9a02" },
+            { "ts": "2026-10-27T18:01:00.400Z", "writer": "{{name}}/{{session:S3}}", "seq": 1, "kind": "joined", "session": "{{session:S3}}", "alias": "lane-b", "name_source": "user", "machine": "{{name}}", "cwd": "{{checkout}}", "worktree": "", "role": "", "seat": "", "by": "", "session_kind": "interactive", "repo": "{{repo}}", "branch": "main", "origin": { "kind": "maws" } },
+            { "ts": "2026-10-27T18:01:00.500Z", "writer": "{{name}}/{{session:S4}}", "seq": 1, "kind": "joined", "session": "{{session:S4}}", "alias": "unbridged", "name_source": "user", "machine": "{{name}}", "cwd": "{{checkout}}", "worktree": "", "role": "", "seat": "", "by": "", "session_kind": "interactive", "repo": "{{repo}}", "branch": "main", "thread": "5a1e0c44-0f4b-4d27-9b6e-1c3a5e7f9a04" },
+            { "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests" }
+          ] },
+          "vary": ["events.0.ts", "events.1.ts", "events.3.ts", "events.4.ts", "events.5.ts", "events.6.ts", "events.0.thread", "events.1.thread", "events.4.thread", "events.6.thread"],
+          "note": "events as stored: ts and no created, no mac; the first upload past an empty have, every own writer of P in writer order from its seq 1: the members' joined (a joined publishes owners and origin only from a final record, never @machine), S1's titled and say, the operator's words. A lane A session is a sminos thread, and its lifecycle events carry its thread's id in `thread` (S1's joined and titled, S4's joined; S3, lane B, carries none). S2 joins as lane B, unstamped; its bridge then relays lane A, and sminos adopts it as a thread with a second joined, stamped, at its writer's seq 2"
+        },
+        { "scene": "hub-holds", "writer": "{{name}}/human", "seq": 1, "created": "2026-10-27T18:02:11.482Z", "note": "the hub verifies its v2 sig; its DX1 mac verifies under the legacy key" },
+        { "scene": "hub-holds", "writer": "{{name}}/{{session:S1}}", "seq": 3, "created": "2026-10-27T18:02:12.001Z", "attest": ["{{member:A}}"], "note": "attest {owners: @machine resolved}, inside the v2 signature" },
+        { "scene": "hub-resend", "writer": "{{name}}/human", "from": 1 },
+        { "down": { "t": "resend", "project": "{{project:P}}", "writer": "{{name}}/human", "from": 1 } },
+        { "up": { "t": "events", "project": "{{project:P}}", "events": [{ "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests" }] } },
+        { "scene": "resent-identical", "writer": "{{name}}/human", "seq": 1, "note": "the same bytes as the first upload, from the signature ledger" },
+        { "up": { "t": "events", "project": "{{project:P}}", "events": [{ "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests now" }] } },
+        { "down": { "t": "refused", "project": "{{project:P}}", "refusal": { "reason": "conflict", "writer": "{{name}}/human", "seq": 1, "message": "another body" } }, "vary": ["refusal.message"], "note": "never signed again" },
+        { "up": { "t": "events", "project": "{{project:P}}", "events": [{ "ts": "2026-10-27T18:02:13Z", "writer": "{{name}}/human", "seq": 2, "kind": "human", "from": "human", "to": "*", "text": "an older log's whole second" }] } },
+        { "scene": "hub-holds", "writer": "{{name}}/human", "seq": 2, "created": "2026-10-27T18:02:13.000Z" },
+        { "up": { "t": "events", "project": "{{project:P}}", "events": [{ "ts": "2026-10-27T18:02:14.000Z", "created": "2026-10-27T18:09:00.000Z", "writer": "{{name}}/human", "seq": 3, "kind": "human", "from": "human", "to": "*", "text": "a created of its own" }] } },
+        { "down": { "t": "refused", "project": "{{project:P}}", "refusal": { "reason": "malformed", "writer": "{{name}}/human", "seq": 3, "message": "a created other than its ts" } }, "vary": ["refusal.message"] },
+        { "scene": "hub-holds", "writer": "{{name}}/{{session:S2}}", "seq": 2, "created": "2026-10-27T18:01:00.600Z", "attest": ["{{member:B}}"], "thread": "5a1e0c22-0f4b-4d27-9b6e-1c3a5e7f9a02", "note": "the adoption's joined went up signed and attested like any session writer's event, its thread inside the signature" }
+      ]
+    },
+    {
+      "name": "this machine's own writers come down only as echoes of what the endpoint signed there; anything else there spends the position",
+      "steps": [
+        { "scene": "hub-echo", "writer": "{{name}}/human", "seq": 1 },
+        {
+          "down": { "t": "events", "project": "{{project:P}}", "events": [{
+            "event": { "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests", "created": "2026-10-27T18:02:11.482Z", "sig": { "kid": "{{kid:machine}}", "value": "AQ" }, "mac": { "nonce": "AQ", "value": "AQ" } },
+            "signer": { "kind": "machine", "ref": "{{ref}}", "name": "{{name}}", "keyId": "{{kid:machine}}" }
+          }] },
+          "vary": ["events.0.event.sig.value", "events.0.event.mac"],
+          "note": "the echo carries the derived created; sminos strips created, sig, attest and mac when it compares (same_uncoded): present"
+        },
+        { "scene": "hub-repost", "writer": "{{name}}/human", "from": 1, "to": 7, "note": "a signed own body reposted at a new seq" },
+        { "down": { "t": "spent", "project": "{{project:P}}", "writer": "{{name}}/human", "seq": 7, "reason": "conflict" }, "note": "no content; sminos spends its own writer's position (spend_own)" },
+        { "quiet": ["events"], "ms": 400 },
+        { "scene": "hub-rejected", "writer": "{{name}}/human", "seq": 7, "reason": "conflict" },
+        { "scene": "hub-forged-own", "writer": "{{name}}/human", "seq": 8, "note": "an own-writer event the ledger holds nothing for" },
+        { "down": { "t": "spent", "project": "{{project:P}}", "writer": "{{name}}/human", "seq": 8, "reason": "conflict" } },
+        { "quiet": ["events"], "ms": 400 },
+        { "scene": "hub-rejected", "writer": "{{name}}/human", "seq": 8, "reason": "conflict" }
+      ]
+    },
+    {
+      "name": "words? for this machine's own writer: words into an @machine session, peer into one another member owns, refuse for another body at its position; the record alone where the ledger holds nothing",
+      "steps": [
+        { "up": { "t": "words?", "id": "w-own-1", "project": "{{project:P}}", "session": "{{session:S1}}", "event": { "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests" } }, "vary": ["id"], "note": "asked after its events frame went up; the event as stored, no created" },
+        { "down": { "t": "words", "id": "w-own-1", "verdict": "words" } },
+        { "up": { "t": "words?", "id": "w-own-2", "project": "{{project:P}}", "session": "{{session:S2}}", "event": { "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests" } }, "vary": ["id"] },
+        { "down": { "t": "words", "id": "w-own-2", "verdict": "peer" } },
+        { "up": { "t": "words?", "id": "w-own-3", "project": "{{project:P}}", "session": "{{session:S1}}", "event": { "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests now" } }, "vary": ["id"] },
+        { "down": { "t": "words", "id": "w-own-3", "verdict": "refuse" } },
+        { "up": { "t": "words?", "id": "w-own-4", "project": "{{project:P}}", "session": "{{session:S1}}", "event": { "ts": "2026-10-27T18:03:00.000Z", "writer": "{{name}}/human", "seq": 9, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "asked while RL1 is down" } }, "vary": ["id"], "note": "nothing signed at seq 9: the record alone decides; asked only for a session the event's to lists (never for \"*\", which owes no one words)" },
+        { "down": { "t": "words", "id": "w-own-4", "verdict": "words" } },
+        { "up": { "t": "words?", "id": "w-own-5", "project": "{{project:Q}}", "session": "{{session:S5}}", "event": { "ts": "2026-10-27T18:03:01.000Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S5}}", "alias": "local" }], "text": "a project the endpoint doesn't relay" } }, "vary": ["id"] },
+        { "down": { "t": "words", "id": "w-own-5", "verdict": "words" } },
+        { "up": { "t": "words?", "id": "w-own-6", "session": "{{session:S1}}", "event": { "ts": "2026-10-27T18:02:11.482Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S1}}", "alias": "main" }], "text": "run the tests" } }, "vary": ["id"], "note": "no project: the log the event is in is unknown (say copies one message into two projects' logs)" },
+        { "down": { "t": "words", "id": "w-own-6", "verdict": "refuse" } }
+      ]
+    },
+    {
+      "name": "arriving events: verified and annotated with their signer's key id, a forged one rejected up and its position spent, a legacy one annotated legacy, a repost at the next seq spent as replayed",
+      "steps": [
+        { "scene": "device-words", "device": "b1", "seq": 1, "session": "{{session:S2}}", "binding": "words:b1" },
+        {
+          "down": { "t": "events", "project": "{{project:P}}", "events": [{ "event": "{{words:b1}}", "signer": { "kind": "device", "member": "{{member:B}}", "device": "{{device:b1}}", "keyId": "{{kid:b1}}" } }] },
+          "note": "stored with verified {signer, owners}; the signer's keyId lets a later revocation name it"
+        },
+        { "scene": "device-words", "device": "b1", "seq": 2, "session": "{{session:S2}}", "forged": true },
+        { "down": { "t": "spent", "project": "{{project:P}}", "writer": "hub/{{member:B}}", "seq": 2, "reason": "bad-signature" }, "note": "a final verdict: the position is spent, so the writer's later events aren't held behind it" },
+        { "quiet": ["events"], "ms": 400 },
+        { "scene": "hub-rejected", "writer": "hub/{{member:B}}", "seq": 2, "reason": "bad-code" },
+        { "scene": "legacy-words", "seq": 1 },
+        { "down": { "t": "events", "project": "{{project:P}}", "events": [{ "event": { "ts": "2026-10-27T18:04:00.000Z", "writer": "old-mini/human", "seq": 1, "kind": "human", "from": "human", "to": "*", "text": "from a machine not yet moved", "mac": { "nonce": "AQ", "value": "AQ" } }, "signer": { "kind": "legacy" } }] }, "vary": ["events.0.event.mac"], "note": "delivered only as a peer message marked unverified" },
+        { "scene": "hub-repost", "writer": "hub/{{member:B}}", "from": 1, "to": 3, "note": "the same signed words at the next free seq" },
+        { "down": { "t": "spent", "project": "{{project:P}}", "writer": "hub/{{member:B}}", "seq": 3, "reason": "replayed" } },
+        { "quiet": ["events"], "ms": 400 },
+        { "scene": "hub-rejected", "writer": "hub/{{member:B}}", "seq": 3, "reason": "seen-nonce" },
+        { "up": { "t": "words?", "id": "w-b1-a", "project": "{{project:P}}", "session": "{{session:S2}}", "event": "{{words:b1}}" }, "vary": ["id"], "note": "B owns the session: words" },
+        { "down": { "t": "words", "id": "w-b1-a", "verdict": "words" } },
+        { "up": { "t": "words?", "id": "w-b1-b", "project": "{{project:P}}", "session": "{{session:S1}}", "event": "{{words:b1}}" }, "vary": ["id"], "note": "B holds only list on an @machine session: peer" },
+        { "down": { "t": "words", "id": "w-b1-b", "verdict": "peer" } },
+        { "up": { "t": "words?", "id": "w-none", "project": "{{project:P}}", "session": "66666666-6666-4666-8666-666666666666", "event": "{{words:b1}}" }, "vary": ["id"], "note": "a session with no member here" },
+        { "down": { "t": "words", "id": "w-none", "verdict": "peer" } }
+      ]
+    },
+    {
+      "name": "a to-human host message raises one notify wrote, however often it comes again (its resend after the reconnect is case 11's); a raised draft is taken without a mac",
+      "steps": [
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": "{{session:S1}}", "kind": "host", "sub": null, "n": null, "body": { "id": { "writer": "{{name}}/{{session:S1}}", "seq": 1 }, "event": { "ts": "2026-10-27T18:06:00.000Z", "writer": "{{name}}/{{session:S1}}", "seq": 1, "kind": "message", "from": "main", "text": "the build is green" } } } } },
+        { "scene": "notified", "session": "{{session:S1}}", "kind": "wrote", "count": 1 },
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": "{{session:S1}}", "kind": "raised", "sub": null, "n": null, "body": { "session": "{{session:S1}}", "request": "req-1", "tool": "Bash", "input": { "command": "ls" } } } }, "note": "DX4's draft (sminos_requests.raised_draft): no kind, no at, and no mac on RL10" },
+        { "scene": "heard", "kind": "raised" },
+        { "scene": "notify", "session": "{{session:S1}}", "kind": "waiting", "pending": 1, "note": "a single raised moves its session's count: the hub hears waiting 1, kept in notified.json" }
+      ]
+    },
+    {
+      "name": "lane A actions go down as DX2's rpc, the RPC nested under rpc with its nonce, machine, args.session, a decision's args.digest, its context and fingerprint; a spawn's project is the one whose presence lists its checkout",
+      "steps": [
+        { "scene": "act", "action": "sminos.steer", "session": "{{session:S1}}", "launch": "{{launch:L1}}", "args": { "session": "{{session:S1}}", "text": "keep going" }, "as": "steer" },
+        {
+          "down": { "t": "rpc", "rpc": { "rpc": "steer", "project": "{{project:P}}", "machine": "{{name}}", "member": "{{member:A}}", "device": "{{device:a1}}", "created": "{{created:steer}}", "nonce": "{{nonce:steer}}", "opId": "{{opId:steer}}", "opCreated": "{{created:steer}}", "args": { "session": "{{session:S1}}", "text": "keep going" }, "context": { "lane": "A", "session": "{{session:S1}}", "launch": "{{launch:L1}}" }, "fingerprint": "{{fingerprint:steer}}" } }
+        },
+        { "up": { "t": "rpc-result", "project": "{{project:P}}", "opId": "{{opId:steer}}", "nonce": "{{nonce:steer}}", "outcome": { "state": "done", "result": {} } }, "vary": ["outcome"] },
+        { "down": { "t": "rpc-ack", "opId": "{{opId:steer}}", "nonce": "{{nonce:steer}}" } },
+        { "scene": "act", "action": "sminos.decide", "session": "{{session:S1}}", "launch": "{{launch:L1}}", "args": { "session": "{{session:S1}}", "request": "req-1", "decision": "allow", "digest": { "session": "{{session:S1}}", "request": "req-1", "tool": "Bash", "input_sha256": "4cf29611a66934862f29acfcc817e30b905c1ab73d5e65831413eb6b454d49db" } }, "as": "decide" },
+        {
+          "down": { "t": "rpc", "rpc": { "rpc": "decide", "project": "{{project:P}}", "machine": "{{name}}", "member": "{{member:A}}", "device": "{{device:a1}}", "created": "{{created:decide}}", "nonce": "{{nonce:decide}}", "opId": "{{opId:decide}}", "opCreated": "{{created:decide}}", "args": { "session": "{{session:S1}}", "request": "req-1", "decision": "allow", "digest": { "session": "{{session:S1}}", "request": "req-1", "tool": "Bash", "input_sha256": "4cf29611a66934862f29acfcc817e30b905c1ab73d5e65831413eb6b454d49db" } }, "context": { "lane": "A", "session": "{{session:S1}}", "launch": "{{launch:L1}}" }, "fingerprint": "{{fingerprint:decide}}" } }
+        },
+        { "up": { "t": "member", "session": "{{session:S1}}", "alias": "main", "project": "{{project:P}}", "lane": "A", "state": "idle", "title": "the main session", "cwd": "{{checkout}}", "launch": "{{launch:L1b}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "listed", "shares": [], "policyRev": 0 }, "vary": ["controller.since"], "note": "the session relaunched after the decision was admitted" },
+        { "up": { "t": "rpc-result", "project": "{{project:P}}", "opId": "{{opId:decide}}", "nonce": "{{nonce:decide}}", "outcome": { "state": "failed", "error": { "code": "launch", "message": "sealed for another launch of the session" } } }, "vary": ["outcome.error.message"], "note": "the bridge's child refuses a launch other than its own (O12 M7); sminos reports it" },
+        { "down": { "t": "rpc-ack", "opId": "{{opId:decide}}", "nonce": "{{nonce:decide}}" } },
+        { "scene": "act", "action": "sminos.spawn", "args": { "checkout": "{{checkout}}", "brief": "fix the flake" }, "as": "spawn" },
+        { "down": { "t": "rpc", "rpc": { "rpc": "spawn", "project": "{{project:P}}", "machine": "{{name}}", "member": "{{member:A}}", "device": "{{device:a1}}", "created": "{{created:spawn}}", "nonce": "{{nonce:spawn}}", "opId": "{{opId:spawn}}", "opCreated": "{{created:spawn}}", "args": { "checkout": "{{checkout}}", "brief": "fix the flake" }, "fingerprint": "{{fingerprint:spawn}}", "proof": "{{proof:spawn}}" } }, "note": "no context; its signed action rides as proof, kept as the new session's ownersProof" },
+        { "scene": "act", "action": "sminos.send", "session": "{{session:S1}}", "launch": "{{launch:L1b}}", "args": { "session": "{{session:S1}}", "text": "and count them" }, "as": "send" },
+        {
+          "down": { "t": "rpc", "rpc": { "rpc": "send", "project": "{{project:P}}", "machine": "{{name}}", "member": "{{member:A}}", "device": "{{device:a1}}", "created": "{{created:send}}", "nonce": "{{nonce:send}}", "opId": "{{opId:send}}", "opCreated": "{{created:send}}", "args": { "session": "{{session:S1}}", "text": "and count them" }, "context": { "lane": "A", "session": "{{session:S1}}", "launch": "{{launch:L1b}}" }, "fingerprint": "{{fingerprint:send}}" } },
+          "note": "a person's message to the session (MAWS's O9 M1 and its Interfaces §E): sminos runs it through the bridge's deliver op in either turn state, under a writer that is no log writer, fenced to the launch"
+        },
+        { "up": { "t": "rpc-result", "project": "{{project:P}}", "opId": "{{opId:send}}", "nonce": "{{nonce:send}}", "outcome": { "state": "done", "result": { "entered": true, "uuid": "9a3e5c1d-2b4f-4a6e-8c0d-1e2f3a4b5c6d" } } }, "vary": ["outcome"], "note": "the bridge's delivered outcome for its key, waited up to 10 s: {entered: true, uuid}; failed refused-delivery with the bridge's reason; or {submitted: true} past the bound" },
+        { "down": { "t": "rpc-ack", "opId": "{{opId:send}}", "nonce": "{{nonce:send}}" } },
+        { "scene": "act", "action": "sminos.send", "session": "{{session:S1}}", "launch": "{{launch:L1b}}", "args": { "session": "{{session:S1}}", "text": "and count them" }, "member": "{{member:B}}", "device": "{{device:b1}}", "shares": [{ "member": "{{member:B}}", "grade": "converse" }], "note": "decided by the endpoint as B, who may converse here, and never sent: plain text takes converse. The share is the endpoint's side alone (sminos sends none until O8)" },
+        { "scene": "act", "action": "sminos.send", "session": "{{session:S1}}", "launch": "{{launch:L1b}}", "args": { "session": "{{session:S1}}", "text": "/clear" }, "member": "{{member:B}}", "device": "{{device:b1}}", "shares": [{ "member": "{{member:B}}", "grade": "converse" }], "refused": "grade", "note": "a text starting with / takes its slash command's grade (manage for /clear), above B's: refused at the endpoint, so nothing goes down. sminos refuses a / text on its own as well (bad-shape)" },
+        { "scene": "act", "action": "sminos.steer", "session": "{{session:S4}}", "launch": "no-bridge", "args": { "session": "{{session:S4}}", "text": "hello?" }, "refused": "unavailable", "note": "no launch: no bridge to fence it" },
+        { "scene": "act", "action": "sminos.steer", "session": "{{session:S1}}", "launch": "{{launch:L1b}}", "args": { "session": "{{session:S2}}", "text": "the other one" }, "refused": "malformed", "note": "its own session is not args.session" },
+        { "quiet": ["rpc"], "ms": 400 }
+      ]
+    },
+    {
+      "name": "query and tombstone go down to sminos's ledger and back with the binding; a DX2-era entry answers none",
+      "steps": [
+        { "scene": "query", "opId": "{{opId:steer}}", "opCreated": "{{created:steer}}" },
+        { "down": { "t": "query", "opId": "{{opId:steer}}", "opCreated": "{{created:steer}}" } },
+        { "up": { "t": "queried", "opId": "{{opId:steer}}", "state": "done", "outcome": { "state": "done", "result": {} }, "member": "{{member:A}}", "device": "{{device:a1}}", "fingerprint": "{{fingerprint:steer}}", "target": { "kind": "session", "session": "{{session:S1}}" } }, "vary": ["outcome"] },
+        { "scene": "answered", "state": "done", "member": "{{member:A}}" },
+        { "scene": "query", "opId": "ZHgyLWVyYS1vcC0wMDAwMDAwMQ" },
+        { "down": { "t": "query", "opId": "ZHgyLWVyYS1vcC0wMDAwMDAwMQ" } },
+        { "up": { "t": "queried", "opId": "ZHgyLWVyYS1vcC0wMDAwMDAwMQ", "state": "done", "outcome": { "state": "done", "result": {} } }, "vary": ["outcome"], "note": "an entry from before RL10 holds no binding" },
+        { "scene": "answered", "state": "done", "member": null },
+        { "scene": "tombstone", "opId": "bm90LXJlY2VpdmVkLW9wLTAwMDE", "opCreated": "{{created:steer}}" },
+        { "down": { "t": "tombstone", "opId": "bm90LXJlY2VpdmVkLW9wLTAwMDE", "opCreated": "{{created:steer}}" } },
+        { "up": { "t": "tombstoned", "opId": "bm90LXJlY2VpdmVkLW9wLTAwMDE", "ok": true } },
+        { "scene": "answered", "state": "unavailable", "ok": true },
+        { "scene": "query", "opId": "short", "note": "an opId sminos's shape guard refuses: never sent" },
+        { "quiet": ["query"], "ms": 300 },
+        { "scene": "answered", "state": "unavailable" }
+      ]
+    },
+    {
+      "name": "after an endpoint restart: the session lane restated (closed by restated) replaces what was held, a session not restated is withdrawn at once, the replay still spent; an unknown signer held until the head holds it; then a revocation of one of a member's two devices, and its later words spent",
+      "steps": [
+        { "scene": "device-words", "device": "b2", "seq": 4, "session": "{{session:S2}}", "binding": "words:b2" },
+        { "down": { "t": "events", "project": "{{project:P}}", "events": [{ "event": "{{words:b2}}", "signer": { "kind": "device", "member": "{{member:B}}", "device": "{{device:b2}}", "keyId": "{{kid:b2}}" } }] } },
+        { "scene": "restart" },
+        { "closed": "main" },
+        { "open": "main" },
+        { "up": { "t": "hello", "protocol": { "major": 1, "minor": 0 }, "capabilities": ["audience", "record", "locations", "channels", "peer-rpc", "moved"], "token": "{{token}}", "sminos": { "version": "1.25.0" }, "policy": { "read_only": false, "ceiling": "settings" } }, "vary": ["sminos.version"] },
+        { "down": { "t": "welcome", "protocol": { "major": 1, "minor": 0 }, "capabilities": ["access", "reach", "record", "locations", "channels", "peer-rpc", "moved"], "build": "{{build}}", "identity": { "org": "{{org}}", "hub": "{{hub}}", "name": "{{name}}", "former": [], "ref": "{{ref}}", "enrolled": "{{enrolled}}" }, "policy": { "read_only": false, "ceiling": "settings" }, "stateVersion": 3 }, "vary": ["stateVersion"] },
+        { "down": { "t": "revoked", "version": 3, "devices": [], "members": [], "keys": [] }, "vary": ["version"] },
+        { "quiet": ["legacy-key?"], "ms": 300, "note": "the key is held: not asked again" },
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": null, "kind": "machine", "sub": null, "n": null, "body": { "online": true, "policy": { "read_only": false, "ceiling": "settings" }, "checkouts": [{ "path": "{{checkout}}", "branch": "main" }], "desk": { "sminos": "1.25.0", "rpcs": [], "reads": [] } } } }, "vary": ["message.body.desk"] },
+        { "up": { "t": "member", "session": "{{session:S1}}", "alias": "main", "project": "{{project:P}}", "lane": "A", "state": "idle", "title": "the main session", "cwd": "{{checkout}}", "launch": "{{launch:L1b}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "listed", "shares": [], "policyRev": 0 }, "vary": ["controller.since"] },
+        { "down": { "t": "audience", "session": "{{session:S1}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 }, "note": "a new connection is told each restated session's audience again" },
+        { "up": { "t": "member", "session": "{{session:S2}}", "alias": "bob", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "launch": "{{launch:L2}}", "owners": ["{{member:B}}"], "ownersProof": [], "origin": { "kind": "maws", "requester": "{{member:B}}" }, "principal": "{{member:B}}", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "listed", "shares": [], "policyRev": 0 }, "vary": ["controller.since"] },
+        { "down": { "t": "audience", "session": "{{session:S2}}", "owners": ["{{member:B}}"], "members": null, "digest": null, "policyRev": 0 } },
+        { "up": { "t": "member", "session": "{{session:S4}}", "alias": "unbridged", "project": "{{project:P}}", "lane": "A", "state": "stopped", "cwd": "{{checkout}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "listed", "shares": [], "policyRev": 0 }, "note": "S4's process ended while the endpoint was down. It is lane A and its human opened it, so a thread: sminos keeps it a member and restates it with the state word `stopped` (sminos says `gone` only for a spawned thread that stopped with no transcript). An ordinary member frame, not `gone: true`" },
+        { "down": { "t": "audience", "session": "{{session:S4}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 } },
+        { "up": { "t": "pending", "project": "{{project:P}}", "raised": [] } },
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": "{{session:S1}}", "kind": "host", "sub": null, "n": null, "body": { "id": { "writer": "{{name}}/{{session:S1}}", "seq": 1 }, "event": { "ts": "2026-10-27T18:06:00.000Z", "writer": "{{name}}/{{session:S1}}", "seq": 1, "kind": "message", "from": "main", "text": "the build is green" } } } }, "note": "the last 50 host events again after a reconnect, before its restated: the endpoint's durable host mark (hosts.json) outlived its restart, so no second wrote" },
+        { "scene": "notified", "session": "{{session:S1}}", "kind": "wrote", "count": 1, "note": "still the one wrote of case 8" },
+        { "up": { "t": "restated" }, "note": "sminos's restatement after the welcome is whole: what it left out left" },
+        { "scene": "listed", "session": "{{session:S4}}", "within": 2000, "held": { "lane": "A", "state": "stopped" }, "note": "`held`: the member the endpoint holds for the session after the restatement, so a refused frame (which the restatement's cleanup would withdraw) fails here. S4 is still a member the endpoint holds, with the state `stopped`, and its listing is not withdrawn: only a member whose state is `gone` is RL6's withdrawal. The listing seen here is the one held from before the restart; the endpoint signs it again with `stopped` only once it relays P, at the hello below. S3, lane B, left while the endpoint was down and the restatement leaves it out: withdrawn at once" },
+        { "scene": "withdrawn", "session": "{{app:S3}}", "within": 2000 },
+        { "up": { "t": "hello", "project": "{{project:P}}", "name": "maws", "have": { "{{name}}/{{session:S1}}": 3, "{{name}}/{{session:S2}}": 2, "{{name}}/{{session:S3}}": 2, "{{name}}/{{session:S4}}": 1, "{{name}}/human": 9, "hub/{{member:B}}": 4, "old-mini/human": 1 } }, "note": "the machine's vector: S2's two joined, S3's left after its joined (S4, a thread, is stopped and writes none), the operator's words to 9" },
+        { "down": { "t": "have", "project": "{{project:P}}", "have": {}, "archive": false }, "vary": ["have", "archive"] },
+        { "scene": "hub-repost", "writer": "hub/{{member:B}}", "from": 1, "to": 5, "note": "the inbound index survived the restart" },
+        { "down": { "t": "spent", "project": "{{project:P}}", "writer": "hub/{{member:B}}", "seq": 5, "reason": "replayed" } },
+        { "quiet": ["events"], "ms": 400 },
+        { "scene": "hub-rejected", "writer": "hub/{{member:B}}", "seq": 5, "reason": "seen-nonce" },
+        { "scene": "device-words", "device": "b3", "seq": 6, "session": "{{session:S2}}", "binding": "words:b3", "note": "a device the endpoint's head doesn't hold yet: its head is behind the hub's" },
+        { "quiet": ["events", "spent"], "ms": 400, "note": "held: neither delivered, nor spent, nor rejected" },
+        { "scene": "not-rejected", "writer": "hub/{{member:B}}", "seq": 6 },
+        { "scene": "add-device", "device": "b3", "note": "the head advances to one that holds b3" },
+        { "down": { "t": "revoked", "version": 4, "devices": [], "members": [], "keys": [] }, "vary": ["version"], "note": "the whole set at each new head, before what the head lets through" },
+        { "down": { "t": "events", "project": "{{project:P}}", "events": [{ "event": "{{words:b3}}", "signer": { "kind": "device", "member": "{{member:B}}", "device": "{{device:b3}}", "keyId": "{{kid:b3}}" } }] }, "note": "judged again on the new head, and delivered" },
+        { "scene": "revoke", "device": "b1" },
+        { "down": { "t": "revoked", "version": 5, "devices": ["{{device:b1}}"], "members": [], "keys": ["{{kid:b1}}", "{{kid:b1-step}}"] }, "vary": ["version", "keys"], "note": "the whole set again, on the head that drops the device; sminos marks what b1 signed refused-revoked" },
+        { "scene": "device-words", "device": "b1", "seq": 7, "session": "{{session:S2}}", "note": "words signed by the revoked device, arriving after the revocation" },
+        { "down": { "t": "spent", "project": "{{project:P}}", "writer": "hub/{{member:B}}", "seq": 7, "reason": "revoked" } },
+        { "scene": "hub-rejected", "writer": "hub/{{member:B}}", "seq": 7, "reason": "bad-code" },
+        { "up": { "t": "words?", "id": "w-b1-r", "project": "{{project:P}}", "session": "{{session:S2}}", "event": "{{words:b1}}" }, "vary": ["id"] },
+        { "down": { "t": "words", "id": "w-b1-r", "verdict": "refuse" } },
+        { "up": { "t": "words?", "id": "w-b2-r", "project": "{{project:P}}", "session": "{{session:S2}}", "event": "{{words:b2}}" }, "vary": ["id"], "note": "the member's other device still speaks" },
+        { "down": { "t": "words", "id": "w-b2-r", "verdict": "words" } },
+        { "scene": "notify", "session": "{{session:S1}}", "kind": "settled", "pending": 0, "note": "req-1 settled while the endpoint was down: the complete set after the welcome leaves S1 out, and the restarted endpoint settles the 1 it told before (notified.json)" }
+      ]
+    },
+    {
+      "name": "a question raised after its project opened, and its answer: each single raised and settled moves its session's count at the hub, once per request",
+      "steps": [
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": "{{session:S1}}", "kind": "raised", "sub": null, "n": null, "body": { "session": "{{session:S1}}", "request": "req-3", "tool": "Bash", "input": { "command": "ls" } } } }, "note": "sminos sends a project's complete set only when the project opens; every later question goes up alone" },
+        { "scene": "notify", "session": "{{session:S1}}", "kind": "waiting", "pending": 1 },
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": "{{session:S1}}", "kind": "raised", "sub": null, "n": null, "body": { "session": "{{session:S1}}", "request": "req-4", "tool": "Bash", "input": { "command": "ls" } } } } },
+        { "scene": "notify", "session": "{{session:S1}}", "kind": "waiting", "pending": 2 },
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": "{{session:S1}}", "kind": "settled", "sub": null, "n": null, "body": { "request": "req-3", "winner": "terminal", "outcome": "allow", "by": "terminal" } } }, "note": "DX4's settled draft (sminos_requests.settled_draft): the request, its winner, outcome and by" },
+        { "scene": "notify", "session": "{{session:S1}}", "kind": "settled", "pending": 1 },
+        { "up": { "t": "session", "message": { "project": "{{project:P}}", "machine": "{{name}}", "session": "{{session:S1}}", "kind": "settled", "sub": null, "n": null, "body": { "request": "req-4", "winner": "terminal", "outcome": "allow", "by": "terminal" } } } },
+        { "scene": "notify", "session": "{{session:S1}}", "kind": "settled", "pending": 0, "note": "nothing pending: notified.json holds the session no longer" }
+      ]
+    },
+    {
+      "name": "a declared channel: a lane A member's channels count while the hello listed channels, and stop counting once the member states none",
+      "steps": [
+        { "up": { "t": "hello", "project": "{{channel:C}}", "name": "desk-integration", "have": {} }, "note": "the channel's log, opened without follow: this machine holds a member of it" },
+        { "down": { "t": "have", "project": "{{channel:C}}", "have": {}, "archive": false }, "vary": ["have", "archive"] },
+        { "up": { "t": "member", "session": "{{session:S1}}", "alias": "main", "project": "{{project:P}}", "lane": "A", "state": "idle", "title": "the main session", "cwd": "{{checkout}}", "launch": "{{launch:L1b}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "listed", "shares": [], "policyRev": 0, "channels": ["{{channel:C}}"] }, "vary": ["controller.since"], "note": "S1's project stays P: its declared channels are stated beside it" },
+        { "scene": "holds", "log": "{{channel:C}}", "held": true, "within": 2000, "note": "the endpoint counts a member of the channel's log, which puts it in the machine's record as known" },
+        { "up": { "t": "member", "session": "{{session:S1}}", "alias": "main", "project": "{{project:P}}", "lane": "A", "state": "idle", "title": "the main session", "cwd": "{{checkout}}", "launch": "{{launch:L1b}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "listed", "shares": [], "policyRev": 0 }, "vary": ["controller.since"], "note": "a member in no declared channel carries no channels key: this is case 11's frame" },
+        { "scene": "holds", "log": "{{channel:C}}", "held": false, "within": 2000 }
+      ]
+    },
+    {
+      "name": "a reach? about a channel request: asked under the channel's id, the target's member frame under its own project; its sender judged again from the event signed over the channel, a session's owner reached and another member's private session not",
+      "steps": [
+        { "scene": "add-machine", "name": "b-mini", "owners": ["{{member:B}}"], "note": "B's machine joins the org: the head advances" },
+        { "down": { "t": "revoked", "version": 6, "devices": ["{{device:b1}}"], "members": [], "keys": ["{{kid:b1}}", "{{kid:b1-step}}"] }, "vary": ["version", "keys"] },
+        { "scene": "machine-event", "machine": "b-mini", "session": "{{session:S6}}", "seq": 1, "project": "{{channel:C}}", "owners": ["{{member:B}}"], "body": { "kind": "channel-request", "op": "add", "session": "{{session:S2}}", "thread": "5a1e0c22-0f4b-4d27-9b6e-1c3a5e7f9a02", "id": "7f3a9c2e5b1d4e8fa6c0d2b4e6f8a1c3" }, "binding": "request:R1", "note": "a session of b-mini, in its own project, writes a request into the channel's log: signed over the channel's id, attested to B; it names its target by the session it reads and its thread, never a to" },
+        { "down": { "t": "events", "project": "{{channel:C}}", "events": [{ "event": "{{request:R1}}", "signer": { "kind": "machine", "ref": "{{ref:b-mini}}", "name": "b-mini", "keyId": "{{kid:b-mini}}" }, "owners": [{ "id": "{{member:B}}", "email": "{{email:B}}" }] }] }, "note": "sminos stores it in the channel's log, marked verified" },
+        { "up": { "t": "member", "session": "{{session:S2}}", "alias": "bob", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "launch": "{{launch:L2}}", "owners": ["{{member:B}}"], "ownersProof": [], "origin": { "kind": "maws", "requester": "{{member:B}}" }, "principal": "{{member:B}}", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "private", "shares": [], "policyRev": 1 }, "vary": ["controller.since"], "note": "S2, B's, made private: only a verified sender reaches it" },
+        { "down": { "t": "audience", "session": "{{session:S2}}", "owners": ["{{member:B}}"], "members": ["{{member:B}}"], "digest": "{{digest:B}}", "policyRev": 1, "withdrawn": ["{{member:A}}"] }, "note": "S2 made private moves its audience: its owner B alone at policyRev 1, withdrawing A; it comes down here, before the reach? about R1, and not again while S2's record stands as it is" },
+        { "up": { "t": "reach?", "id": "r-ch-1", "project": "{{channel:C}}", "session": "{{session:S2}}", "event": "{{request:R1}}" }, "vary": ["id"], "note": "sminos asks once per request, about the one session it names: S2, a member of P (no member frame is ever sent under a channel id): project is the channel's, the log the event is in and its signing scope; the event as stored, without sminos's verified" },
+        { "down": { "t": "reach", "id": "r-ch-1", "verdict": "deliver" }, "note": "the sender, b-mini's session attested to B, shares its owner B with S2: a person's own sessions are never restricted among themselves" },
+        { "scene": "machine-event", "machine": "b-mini", "session": "{{session:S6}}", "seq": 2, "project": "{{channel:C}}", "owners": ["{{member:B}}"], "body": { "kind": "channel-request", "op": "add", "session": "{{session:S1}}", "thread": "5a1e0c11-0f4b-4d27-9b6e-1c3a5e7f9a01", "id": "2b8d4f6a1c3e4a5b9d7f0e2c4a6b8d1f" }, "binding": "request:R2", "note": "a second request, naming S1" },
+        { "down": { "t": "events", "project": "{{channel:C}}", "events": [{ "event": "{{request:R2}}", "signer": { "kind": "machine", "ref": "{{ref:b-mini}}", "name": "b-mini", "keyId": "{{kid:b-mini}}" }, "owners": [{ "id": "{{member:B}}", "email": "{{email:B}}" }] }] } },
+        { "up": { "t": "member", "session": "{{session:S1}}", "alias": "main", "project": "{{project:P}}", "lane": "A", "state": "idle", "title": "the main session", "cwd": "{{checkout}}", "launch": "{{launch:L1b}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "controller": { "lane": "A", "since": "2026-10-27T18:01:00Z" }, "access": "private", "shares": [], "policyRev": 1 }, "vary": ["controller.since"], "note": "S1, the machine's, made private and shared with no one" },
+        { "down": { "t": "audience", "session": "{{session:S1}}", "owners": ["{{member:A}}"], "members": ["{{member:A}}"], "digest": "{{digest:A}}", "policyRev": 1, "withdrawn": ["{{member:B}}"] }, "note": "S1 made private: the machine's owner A alone, withdrawing B" },
+        { "up": { "t": "reach?", "id": "r-ch-2", "project": "{{channel:C}}", "session": "{{session:S1}}", "event": "{{request:R2}}" }, "vary": ["id"] },
+        { "down": { "t": "reach", "id": "r-ch-2", "verdict": "refuse", "reason": "not-reachable" }, "note": "B, verified, neither owns S1 nor holds list on it" }
+      ]
+    },
+    {
+      "name": "a message into a channel from a thread not in it, this machine's: uploaded under the channel's id with its own project in from_project and its thread, each addressee named with its thread, signed over the channel and attested from its member frame, as under its project",
+      "steps": [
+        { "up": { "t": "member", "session": "{{session:S8}}", "alias": "integrator", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "listed", "shares": [], "policyRev": 0, "channels": ["{{channel:C}}"] }, "note": "a member of the channel on this machine, in P: the message's addressee" },
+        { "down": { "t": "audience", "session": "{{session:S8}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 } },
+        { "up": { "t": "member", "session": "{{session:S7}}", "alias": "scout", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "listed", "shares": [], "policyRev": 0 }, "note": "the writer, in P and in no channel: no channels key, and no membership statement in the channel's log" },
+        { "down": { "t": "audience", "session": "{{session:S7}}", "owners": ["{{member:A}}"], "members": null, "digest": null, "policyRev": 0 } },
+        { "up": { "t": "events", "project": "{{channel:C}}", "events": [{ "ts": "2026-10-27T18:10:00.000Z", "writer": "{{name}}/{{session:S7}}", "seq": 1, "kind": "say", "from": "scout", "to": [{ "session": "{{session:S8}}", "alias": "integrator", "thread": "5a1e0c88-0f4b-4d27-9b6e-1c3a5e7f9a08" }], "text": "@integrator the fixture case is ready for review", "thread": "5a1e0c77-0f4b-4d27-9b6e-1c3a5e7f9a07", "from_project": "{{project:P}}" }] }, "note": "S7's message, as sminos's door writes it into the channel's log: under the channel's id, with no hello first (the channel's log is open since case 14, and S2's placement in the channel keeps it open); its own project in from_project and its own thread, its addressee named with the thread the message is owed to and the @tag kept in text; the addressee local and listed, so the policy cache's rebuild holds nothing back. Neither thread is an addressing ref: the audience is S8's" },
+        { "scene": "hub-holds", "project": "{{channel:C}}", "writer": "{{name}}/{{session:S7}}", "seq": 1, "created": "2026-10-27T18:10:00.000Z", "attest": ["{{member:A}}"], "thread": "5a1e0c77-0f4b-4d27-9b6e-1c3a5e7f9a07", "note": "signed over the channel's id, the sender's thread with it, and attested from S7's member frame (@machine resolved), as an upload under P is" }
+      ]
+    },
+    {
+      "name": "a reach? about a message into a channel from another machine's thread not in it: its sender judged from the event signed over the channel, a session's owner reached and another member's private session in the channel not",
+      "steps": [
+        { "scene": "machine-event", "machine": "b-mini", "session": "{{session:S6}}", "seq": 3, "project": "{{channel:C}}", "owners": ["{{member:B}}"], "body": { "kind": "say", "from": "b-agent", "to": [{ "session": "{{session:S2}}", "alias": "bob", "thread": "5a1e0c22-0f4b-4d27-9b6e-1c3a5e7f9a02" }], "text": "@bob can you take the integration review?", "thread": "5a1e0c66-0f4b-4d27-9b6e-1c3a5e7f9a06", "from_project": "{{project:BM}}" }, "binding": "say:M1", "note": "b-mini's S6, in B's project and with no membership statement in the channel's log, writes a message into it owed to S2's thread: signed over the channel's id, attested to B" },
+        { "down": { "t": "events", "project": "{{channel:C}}", "events": [{ "event": "{{say:M1}}", "signer": { "kind": "machine", "ref": "{{ref:b-mini}}", "name": "b-mini", "keyId": "{{kid:b-mini}}" }, "owners": [{ "id": "{{member:B}}", "email": "{{email:B}}" }] }] }, "note": "verified as any arriving event: a writer's membership is not the endpoint's to judge" },
+        { "up": { "t": "reach?", "id": "r-say-1", "project": "{{channel:C}}", "session": "{{session:S2}}", "event": "{{say:M1}}" }, "vary": ["id"], "note": "S2, private and B's, its thread placed in the channel: project is the channel's; a say is asked no words? (words? decides human events only)" },
+        { "down": { "t": "reach", "id": "r-say-1", "verdict": "deliver" }, "note": "the sender, attested to B, shares its owner with S2" },
+        { "up": { "t": "member", "session": "{{session:S10}}", "alias": "solo", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "private", "shares": [], "policyRev": 1, "channels": ["{{channel:C}}"] }, "note": "S10, the machine's, a member of the channel on this machine: private and shared with no one; its frame is on the lane before anything is asked about it" },
+        { "down": { "t": "audience", "session": "{{session:S10}}", "owners": ["{{member:A}}"], "members": ["{{member:A}}"], "digest": "{{digest:A}}", "policyRev": 1 }, "note": "private and shared with no one: A alone; no withdrawn, as the endpoint held no earlier audience of S10's to withdraw from" },
+        { "scene": "machine-event", "machine": "b-mini", "session": "{{session:S6}}", "seq": 4, "project": "{{channel:C}}", "owners": ["{{member:B}}"], "body": { "kind": "say", "from": "b-agent", "to": [{ "session": "{{session:S10}}", "alias": "solo", "thread": "5a1e0c10-0f4b-4d27-9b6e-1c3a5e7f9a10" }], "text": "@solo can you take the integration review?", "thread": "5a1e0c66-0f4b-4d27-9b6e-1c3a5e7f9a06", "from_project": "{{project:BM}}" }, "binding": "say:M2", "note": "a second message, owed to S10's thread" },
+        { "down": { "t": "events", "project": "{{channel:C}}", "events": [{ "event": "{{say:M2}}", "signer": { "kind": "machine", "ref": "{{ref:b-mini}}", "name": "b-mini", "keyId": "{{kid:b-mini}}" }, "owners": [{ "id": "{{member:B}}", "email": "{{email:B}}" }] }] } },
+        { "up": { "t": "reach?", "id": "r-say-2", "project": "{{channel:C}}", "session": "{{session:S10}}", "event": "{{say:M2}}" }, "vary": ["id"] },
+        { "down": { "t": "reach", "id": "r-say-2", "verdict": "refuse", "reason": "not-reachable" }, "note": "S10 is private and shared with no one: B, verified, neither owns it nor holds list on it, though its thread is in the channel" }
+      ]
+    },
+    {
+      "name": "words? about a human event in a channel's log: a device's words to a session that gives its member converse are words, another machine's operator's are peer, and this machine's operator's to a session of the machine's owners are words",
+      "steps": [
+        { "up": { "t": "member", "session": "{{session:S9}}", "alias": "review", "project": "{{project:P}}", "lane": "A", "state": "idle", "cwd": "{{checkout}}", "owners": ["@machine"], "ownersProof": [], "origin": { "kind": "terminal" }, "principal": "@machine", "inference": { "kind": "slot", "configDir": "{{configDir}}" }, "access": "private", "shares": [{ "member": "{{member:B}}", "grade": "converse" }], "policyRev": 1, "channels": ["{{channel:C}}"] }, "note": "S9's member frame goes under its own project, P, with the channel among its channels: private, shared with B at converse; on the lane before anything is asked about it" },
+        { "down": { "t": "audience", "session": "{{session:S9}}", "owners": ["{{member:A}}"], "members": "{{members:AB}}", "digest": "{{digest:AB}}", "policyRev": 1 }, "note": "private, shared with B at converse: A and B, in id order (members:AB); no withdrawn, no earlier audience held" },
+        { "scene": "device-words", "device": "b2", "seq": 1, "project": "{{channel:C}}", "session": "{{session:S9}}", "alias": "review", "thread": "5a1e0c99-0f4b-4d27-9b6e-1c3a5e7f9a09", "binding": "words:C", "note": "B's phone writes into the channel's log to S9's thread, a session of this machine in P: signed over the channel's id" },
+        { "down": { "t": "events", "project": "{{channel:C}}", "events": [{ "event": "{{words:C}}", "signer": { "kind": "device", "member": "{{member:B}}", "device": "{{device:b2}}", "keyId": "{{kid:b2}}" } }] }, "note": "verified and recorded in the inbound index under the channel's id, where words? looks it up" },
+        { "up": { "t": "words?", "id": "w-ch-1", "project": "{{channel:C}}", "session": "{{session:S9}}", "event": "{{words:C}}" }, "vary": ["id"] },
+        { "down": { "t": "words", "id": "w-ch-1", "verdict": "words" }, "note": "the device's member B holds converse on S9: a person's words, though S9's project is not the channel" },
+        { "scene": "machine-event", "machine": "b-mini", "session": "human", "seq": 1, "project": "{{channel:C}}", "body": { "kind": "human", "from": "human", "to": [{ "session": "{{session:S9}}", "alias": "review", "thread": "5a1e0c99-0f4b-4d27-9b6e-1c3a5e7f9a09" }], "text": "@review from b-mini's operator" }, "binding": "human:b-mini", "note": "b-mini's operator writes into the channel's log to S9's thread: machine-signed over the channel's id, unattested" },
+        { "down": { "t": "events", "project": "{{channel:C}}", "events": [{ "event": "{{human:b-mini}}", "signer": { "kind": "machine", "ref": "{{ref:b-mini}}", "name": "b-mini", "keyId": "{{kid:b-mini}}" } }] } },
+        { "up": { "t": "words?", "id": "w-ch-2", "project": "{{channel:C}}", "session": "{{session:S9}}", "event": "{{human:b-mini}}" }, "vary": ["id"] },
+        { "down": { "t": "words", "id": "w-ch-2", "verdict": "peer" }, "note": "words into another machine's session need a device's signature: a machine-signed event is peer, whoever converses on S9" },
+        { "up": { "t": "events", "project": "{{channel:C}}", "events": [{ "ts": "2026-10-27T18:11:00.000Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S8}}", "alias": "integrator", "thread": "5a1e0c88-0f4b-4d27-9b6e-1c3a5e7f9a08" }], "text": "@integrator pick up the channel's review" }] }, "note": "this machine's operator writes into the channel's log to S8's thread (case 16's member of the channel)" },
+        { "scene": "hub-holds", "project": "{{channel:C}}", "writer": "{{name}}/human", "seq": 1, "created": "2026-10-27T18:11:00.000Z", "note": "signed over the channel's id; an operator's event carries no attest" },
+        { "up": { "t": "words?", "id": "w-ch-3", "project": "{{channel:C}}", "session": "{{session:S8}}", "event": { "ts": "2026-10-27T18:11:00.000Z", "writer": "{{name}}/human", "seq": 1, "kind": "human", "from": "human", "to": [{ "session": "{{session:S8}}", "alias": "integrator", "thread": "5a1e0c88-0f4b-4d27-9b6e-1c3a5e7f9a08" }], "text": "@integrator pick up the channel's review" } }, "vary": ["id"], "note": "asked after its events frame went up; the event as stored, no created" },
+        { "down": { "t": "words", "id": "w-ch-3", "verdict": "words" }, "note": "the operator path: S8's owners (@machine) meet the machine's, and the ledger under the channel's id holds this body" }
+      ]
+    },
+    {
+      "name": "a machine's notice in a channel's log: this machine's human writer's event with a notice is peer where the same event without it is words",
+      "steps": [
+        { "up": { "t": "events", "project": "{{channel:C}}", "events": [{ "ts": "2026-10-27T18:12:00.000Z", "writer": "{{name}}/human", "seq": 2, "kind": "human", "from": "human", "to": [{ "session": "{{session:S8}}", "alias": "integrator", "thread": "5a1e0c88-0f4b-4d27-9b6e-1c3a5e7f9a08" }], "text": "@integrator the integration build failed", "notice": "ci-watch" }] }, "note": "a program's notice to S8's thread under this machine's human writer, in the channel's log (X8)" },
+        { "scene": "hub-holds", "project": "{{channel:C}}", "writer": "{{name}}/human", "seq": 2, "created": "2026-10-27T18:12:00.000Z" },
+        { "up": { "t": "words?", "id": "w-ch-4", "project": "{{channel:C}}", "session": "{{session:S8}}", "event": { "ts": "2026-10-27T18:12:00.000Z", "writer": "{{name}}/human", "seq": 2, "kind": "human", "from": "human", "to": [{ "session": "{{session:S8}}", "alias": "integrator", "thread": "5a1e0c88-0f4b-4d27-9b6e-1c3a5e7f9a08" }], "text": "@integrator the integration build failed", "notice": "ci-watch" } }, "vary": ["id"] },
+        { "down": { "t": "words", "id": "w-ch-4", "verdict": "peer" }, "note": "case 18's operator path answers words for this event; its notice makes it peer: a machine's notice is never a person's words" }
+      ]
+    }
+  ]
+}
