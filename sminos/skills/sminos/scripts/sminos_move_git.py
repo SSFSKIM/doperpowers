@@ -408,7 +408,7 @@ def refresh(top, index=None, gitdir=None):
     git(top, "update-index", "-q", "--refresh", ok=(0, 1), env=env)
 
 
-def changed_in(top, paths):
+def ignored(top, paths):
     """Of `paths` in a worktree, those git ignores."""
     if not paths:
         return set()

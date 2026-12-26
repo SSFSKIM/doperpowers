@@ -16,9 +16,9 @@ Where things are: `$SMINOS_HOME/moves/<op>/cargo/`
 
 **What may be replaced.** A file that is there is replaced only where it is known: `$SMINOS_HOME/moves/known/` holds,
 for each root a move put down here or left behind here, what each path was then. Unchanged since, it is the mover's to
-update; anything else is a refusal. Two things that are no overwriting are let be: a file of the session's own folders
-that only this end changed stays as it is here (a command left behind wrote its log on), and so does one that git
-ignores in a worktree.
+update; anything else is a refusal. Two kinds of file are looser, since a command left behind may still have written them: those
+of the session's own folders (LOOSE) and those git ignores in a worktree. Changed here alone, such a file stays as it is
+here; changed at both ends, the one that comes takes its place and this end's is kept under `moves/<op>/kept/`.
 
 **All or nothing.** `place` judges everything again, writes its steps, then renames. Each step can be told done or not
 done from the disk, so the same list taken up after a crash completes, and read backwards takes it back.
@@ -45,6 +45,7 @@ from sminos_move_wire import (BLOCK, V, FarError, Lock, Refused, LinkLost, ancho
                               cargo_dir, clone, digest, entry_of, file_id, grid_id, grid_of, lexists, mapped, nearest, read_frame,
                               read_json, remove, same, state_root, tells, walk, write_frame, write_json)
 
+LOOSE = ("job", "tmp", "folder")   # of the last, its tool results alone: a transcript both ends wrote on is two sessions
 OPEN = ("receiving", "sealed", "back")   # nothing of it is in place
 FREE_KEEP = 2 << 30   # what a disk keeps free whatever a move needs
 
@@ -109,7 +110,7 @@ class Here:
         self.there = lexists(unit["path"]) if unit["shape"] != "files" else True
         self.found = walk(unit, unit["path"]) if self.there else {}
         self.ids = {}
-        self._ignored = None
+        self.loose = set()
 
     def entry(self, rel):
         """The entry of what stands at `rel`, its content read only where the known record cannot tell."""
@@ -143,8 +144,8 @@ class Here:
         return None if same(self.entry(rel), k) else "changed"
 
     def drift(self):
-        """{rel: what} of all that changed here since the last move, what is nobody's work left out: files git ignores
-        in a worktree, and what a git command that changes nothing rewrites."""
+        """{rel: what} of all that changed here since the last move, but for what a git command that changes nothing
+        rewrites. `loose` has those of them that are no person's work."""
         out = {}
         for rel in set(self.found) | set(self.known):
             what = self.drifted(rel)
@@ -159,38 +160,28 @@ class Here:
                 if gitside.locate(top) and gitside.index_digest(top) != git["index"]:
                     out["index"] = "changed"
         elif self.unit["kind"] == "worktree":
-            for rel in self.ignored(out):
-                del out[rel]
+            if out and lexists(at(self.unit["path"], ".git")):
+                self.loose = gitside.ignored(self.unit["path"], sorted(out)) & set(out)
+        elif self.unit["kind"] in LOOSE:
+            self.loose = {rel for rel in out if self.unit["kind"] != "folder" or rel.startswith("tool-results/")}
         return out
-
-    def ignored(self, rels):
-        if self.unit["kind"] != "worktree" or not rels or not lexists(at(self.unit["path"], ".git")):
-            return set()
-        return gitside.changed_in(self.unit["path"], sorted(rels)) & set(rels)
 
 
 def judge(unit, incoming, here):
-    """(steps, conflicts, kept) of putting `incoming`, {rel: [entry, where]}, over what stands here. A step is
+    """(steps, conflicts, kept, aside) of putting `incoming`, {rel: [entry, where]}, over what stands here. A step is
     ["put", rel], ["drop", rel], ["mkdir", rel], ["rmdir", rel] or ["time", rel, old, new]."""
-    put, drop, mkdir, rmdir, times, conflicts, kept = [], [], [], [], [], [], []
+    put, drop, mkdir, rmdir, times, conflicts, kept, aside = [], [], [], [], [], [], [], []
     strict, theirs = unit["rule"] == "strict", unit["rule"] == "theirs"
     if strict and here.there and unit["shape"] == "tree" and here.found and here.rec is None:
-        return [], [["", "is there already, and no move put or left it there"]], []
+        return [], [["", "is there already, and no move put or left it there"]], [], []
     drift = here.drift() if here.rec else {rel: "new" for rel in here.found}
-
-    def clash(rel, why, ours_unchanged):
-        # `ours_unchanged`: what comes is what the last move left, so only this end changed it.
-        if theirs or not strict and ours_unchanged:
-            kept.append(rel)
-        else:
-            conflicts.append([rel, why])
 
     for rel, (entry, where) in incoming.items():
         found = here.found.get(rel)
         if found is None:
             if where == "p":
                 conflicts.append([rel, "went away while the session was being copied"])
-            elif strict and rel in drift and here.there:
+            elif strict and rel in drift and rel not in here.loose and here.there:
                 conflicts.append([rel, "was deleted here since the last move"])
             elif entry[0] == "d":
                 mkdir.append(rel)
@@ -217,13 +208,20 @@ def judge(unit, incoming, here):
                 put.append(rel)
             continue
         base = here.known.get(rel)
-        clash(rel, "is there with other content" if base is None else "changed here since the last move", base is not None and same(base, entry))
+        ours_alone = base is not None and same(base, entry)   # what comes is what the last move left
+        if theirs or ours_alone and (not strict or rel in here.loose):
+            kept.append(rel)
+        elif rel in here.loose and entry[0] != "d" and found[0] != "d":
+            put.append(rel)
+            aside.append(rel)
+        else:
+            conflicts.append([rel, "is there with other content" if base is None else "changed here since the last move"])
     if unit["shape"] == "tree":
         for rel, found in here.found.items():
             if rel in incoming:
                 continue
             if rel in drift:
-                if strict:
+                if strict and rel not in here.loose:
                     conflicts.append([rel, "was made here since the last move" if drift[rel] == "new" else "changed here since the last move"])
             elif rel in here.known:
                 (rmdir if found[0] == "d" else drop).append(rel)
@@ -244,7 +242,7 @@ def judge(unit, incoming, here):
     depth = lambda rel: rel.count("/")
     steps = ([["drop", r] for r in sorted(drop)] + [["rmdir", r] for r in sorted(rmdir, key=depth, reverse=True)]
              + [["mkdir", r] for r in sorted(mkdir, key=depth)] + [["put", r] for r in sorted(put)] + times)
-    return steps, conflicts, kept
+    return steps, conflicts, kept, aside
 
 
 # ----------------------------------------------------------------- the stage
@@ -751,7 +749,7 @@ class Landing:
         write_json(os.path.join(self.dir, "expect.json"), expect)
         self.save("sealed")
         self.here = {}
-        steps, conflicts, _ = self.judged(expect)
+        steps, conflicts, _, _ = self.judged(expect)
         return {"conflicts": conflicts, "steps": sum(len(s) for _, s in steps)}
 
     def placed_here(self, head):
@@ -807,8 +805,8 @@ class Landing:
     # judging and placing
 
     def judged(self, expect):
-        """([(unit key, steps)], conflicts, {key: kept}) of placing everything now."""
-        out, conflicts, kept = [], [], {}
+        """([(unit key, steps)], conflicts, {key: kept}, {key: aside}) of placing everything now."""
+        out, conflicts, kept, aside = [], [], {}, {}
         for unit in self.order():
             incoming = self.load(unit["key"])
             if unit["shape"] != "files" and not lexists(unit["path"]):
@@ -819,16 +817,18 @@ class Landing:
                     out.append((unit["key"], [["whole", ""]]))
                 continue
             here = self.here[unit["key"]] = Here(unit)
-            steps, bad, held = judge(unit, incoming, here)
+            steps, bad, held, both = judge(unit, incoming, here)
             for rel, why in bad:
                 conflicts.append([unit["key"], at(unit["path"], rel), why])
             if held:
                 kept[unit["key"]] = held
+            if both:
+                aside[unit["key"]] = both
             out.append((unit["key"], steps))
         for w in expect["worktrees"]:
             for name, why in branch_conflicts(w):
                 conflicts.append(["wt:" + w["key"], name, why])
-        return out, conflicts, kept
+        return out, conflicts, kept, aside
 
     def order(self):
         """Clone side first, what makes the session startable last, and a folder before what lies inside it."""
@@ -849,7 +849,7 @@ class Landing:
         return out
 
     def plan_steps(self, expect):
-        judged, conflicts, kept = self.judged(expect)
+        judged, conflicts, kept, aside = self.judged(expect)
         if conflicts:
             key, path, why = conflicts[0]
             more = " (and %d more like it)" % (len(conflicts) - 1) if len(conflicts) > 1 else ""
@@ -899,7 +899,12 @@ class Landing:
             if unit["kind"] == "gitdir" and steps == [["whole", ""]]:
                 ops.append(["swap", os.path.join(self.dir, "prep", str(unit["n"]), "index"), unit["path"] + "/index",
                             self.aside(unit, "index")])
-        return ops, kept
+        spare = [[self.aside(units[k], r), at(units[k]["path"], r), self.kept_at(at(units[k]["path"], r))]
+                 for k, rels in aside.items() for r in rels]
+        return ops, kept, spare
+
+    def kept_at(self, path):
+        return os.path.join(os.path.dirname(self.dir), "kept") + path
 
     def end(self):
         for b in getattr(self, "_blobs", {}).values():
@@ -1074,14 +1079,22 @@ def place(op):
             raise Refused("the cargo of this move is not complete here (%s)" % state)
         if state == "sealed":
             expect = read_json(os.path.join(l.dir, "expect.json"))
-            ops, kept = l.plan_steps(expect)
+            ops, kept, spare = l.plan_steps(expect)
             keep_fresh(l)
-            write_json(path, {"ops": ops, "kept": kept})
+            write_json(path, {"ops": ops, "kept": kept, "spare": spare})
             l.save("placing")
         steps = read_json(path)
         try:
             for step in steps["ops"]:
                 do(step)
+            for before, _, spare in steps["spare"]:
+                if not lexists(spare):
+                    os.makedirs(os.path.dirname(spare), mode=0o700, exist_ok=True)
+                    if os.path.islink(before):
+                        os.symlink(os.readlink(before), spare)
+                    else:
+                        clone(before, spare + ".part")
+                        os.replace(spare + ".part", spare)
         except (OSError, Refused) as e:
             unplace(l, steps["ops"])
             raise Refused("the session could not be put in place here, and nothing was changed: %s" % e)
@@ -1094,7 +1107,8 @@ def place(op):
 def done(l):
     steps = read_json(os.path.join(l.dir, "place.json"))
     return {"placed": True, "steps": len(steps["ops"]),
-            "kept": [at(l.meta["units"][k]["path"], r) for k, rels in steps["kept"].items() for r in rels]}
+            "kept": [at(l.meta["units"][k]["path"], r) for k, rels in steps["kept"].items() for r in rels],
+            "aside": [[path, spare] for _, path, spare in steps["spare"]]}
 
 
 def keep_fresh(l):
@@ -1136,6 +1150,7 @@ def unplace(l, ops):
     l.save("placing")
     for step in reversed(ops):
         undo(step)
+    remove(os.path.join(os.path.dirname(l.dir), "kept"))
     remove(os.path.join(l.dir, "place.json"))
     remove(os.path.join(l.dir, "fresh"))
     l.save("back")
@@ -1148,7 +1163,7 @@ def take_back(op):
         return {"back": False}
     with held(op):
         l = Landing(op)
-        if l.meta["state"] == "settled":
+        if l.meta["state"] in ("recorded", "settled"):
             raise Refused("the session lives here since that move")
         steps = read_json(os.path.join(l.dir, "place.json"))
         did = l.meta["state"] in ("placing", "placed") and steps is not None
@@ -1167,8 +1182,9 @@ def verify(op):
     l = Landing(op)
     if l.meta["state"] != "placed":
         raise Refused("the session is not in place here (%s)" % l.meta["state"])
-    expect, kept = read_json(os.path.join(l.dir, "expect.json")), read_json(os.path.join(l.dir, "place.json"))["kept"]
-    wrong, notes = [], []
+    expect, steps = read_json(os.path.join(l.dir, "expect.json")), read_json(os.path.join(l.dir, "place.json"))
+    kept, wrong = steps["kept"], []
+    notes = [[path, "was changed at both ends: this machine's is kept at %s" % spare] for _, path, spare in steps["spare"]]
     for key, unit in l.meta["units"].items():
         idx, found, held_here = l.load(key), walk(unit, unit["path"]), set(kept.get(key, ()))
         if digest({r: e for r, (e, _) in idx.items()}) != expect["digests"][key][1]:
@@ -1228,7 +1244,9 @@ def settle(op, remote=None):
     with held(op):
         l = Landing(op)
         if l.meta["state"] == "settled":
-            return {"settled": True}
+            return {"settled": True, "remotes": l.meta["remotes"]}
+        if l.meta["state"] == "recorded":   # cut while it cleared away
+            return cleared(l)
         if l.meta["state"] != "placed":
             raise Refused("the session is not in place here (%s)" % l.meta["state"])
         expect, kept = read_json(os.path.join(l.dir, "expect.json")), read_json(os.path.join(l.dir, "place.json"))["kept"]
@@ -1239,19 +1257,28 @@ def settle(op, remote=None):
                        git.get(unit.get("top")))
         for repo in sorted({w["repo"] for w in expect["worktrees"]}):
             gitside.drop_keeps(repo, op)
-        remotes = add_remotes([(w["repo"], w["repo_there"]) for w in expect["worktrees"]], remote)
-        l.end()
-        for unit in l.meta["units"].values():
-            remove(unit["stage"])
-            remove(unit["stage"] + "-before")
-            parent = os.path.dirname(unit["stage"])
-            if os.path.basename(parent).startswith(".sminos-move-"):
-                with contextlib.suppress(OSError):
-                    os.rmdir(parent)
-        for name in ("stage", "prep", "fresh", "index"):
-            remove(os.path.join(l.dir, name))
-        l.save("settled")
-        return {"settled": True, "remotes": remotes}
+        l.meta["remotes"] = add_remotes([(w["repo"], w["repo_there"]) for w in expect["worktrees"]], remote)
+        l.save("recorded")
+        return cleared(l)
+
+
+def cleared(l):
+    l.end()
+    for unit in l.meta["units"].values():
+        clear_stage(unit)
+    for name in ("stage", "prep", "fresh", "index"):
+        remove(os.path.join(l.dir, name))
+    l.save("settled")
+    return {"settled": True, "remotes": l.meta["remotes"]}
+
+
+def clear_stage(unit):
+    remove(unit["stage"])
+    remove(unit["stage"] + "-before")
+    parent = os.path.dirname(unit["stage"])
+    if os.path.basename(parent).startswith(".sminos-move-"):   # on another filesystem than the state root
+        with contextlib.suppress(OSError):
+            os.rmdir(parent)
 
 
 def git_record(w):
@@ -1280,8 +1307,7 @@ def clean(op):
         if meta["state"] in ("placing", "placed"):
             raise Refused("the move is not over: its cargo is %s" % meta["state"])
         for unit in meta["units"].values():
-            remove(unit["stage"])
-            remove(unit["stage"] + "-before")
+            clear_stage(unit)
     remove(d)
     return {"cleaned": True}
 
@@ -1307,6 +1333,8 @@ def look(head):
         if said["there"] and (here.rec is not None or unit["rule"] != "strict"):
             said["drift"] = {rel: [what, id_of(here.known.get(rel)), None] for rel, what in here.drift().items()} \
                 if here.rec is not None else {rel: ["new", None, None] for rel in here.found if here.found[rel][0] != "d"}
+            for rel in here.loose:
+                del said["drift"][rel]
             for rel, row in said["drift"].items():
                 found = here.found.get(rel)
                 row[2] = found and (["f", found[1].st_size] if found[0] == "f" else [found[0], found[1]])
@@ -1375,6 +1403,8 @@ def serve(inp, out):
                 elif what == "look":
                     answer = look(head)
                 elif what == "start":
+                    if head.get("calm"):   # this process is this connection's alone: the sessions here go first
+                        os.nice(5)
                     lock = lock or Lock(os.path.join(cargo_dir(head["op"]), "lock"), end_holder=True)
                     landing = Landing(head["op"], head["session"], create=True)
                     answer = {}

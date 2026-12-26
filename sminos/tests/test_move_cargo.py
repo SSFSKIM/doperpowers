@@ -599,6 +599,40 @@ class Worktrees(Case):
         self.assertEqual(b"started\nended\n", read(log))
         self.assertEqual(b"an artefact\n", read(os.path.join(w, "build/late")))
 
+    def test_changed_at_both_ends(self):
+        w = self.busy()
+        self.rig.session(w)
+        log = write(os.path.join(self.A.config, "jobs", SESSION[:8], "tmp", "run.log"), "started\n")
+        os.symlink("one", log + ".link")
+        alone, both = os.path.join(w, "build/out"), os.path.join(w, "x.ign")
+        self.move()
+        for path in (log, both):
+            write(self.rig.there(path), "B's\n")
+            write(path, "A's\n")
+        for m, target in ((log, "two"), (self.rig.there(log), "three")):
+            os.unlink(m + ".link")
+            os.symlink(target, m + ".link")
+        write(alone, "A's alone\n")
+        self.assertEqual([], self.plan(back=True)["refused"])
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        before = snapshot(w), snapshot(os.path.join(self.A.config, "jobs"))
+        with self.A.here():
+            said = cargo.place(OP2)
+            self.assertEqual([alone], said["kept"])
+            kept = os.path.join(self.A.state, "moves", OP2, "kept")
+            self.assertEqual(sorted([p, kept + p] for p in (log, log + ".link", both)), sorted(said["aside"]))
+            proof = cargo.verify(OP2)
+            self.assertTrue(proof["equal"])
+            self.assertIn([both, "was changed at both ends: this machine's is kept at " + kept + both], proof["notes"])
+            for path in (log, both):
+                self.assertEqual((b"B's\n", b"A's\n"), (read(path), read(kept + path)))
+            self.assertEqual("two", os.readlink(kept + log + ".link"))
+            self.assertEqual(b"A's alone\n", read(alone))
+            cargo.take_back(OP2)
+            self.assertFalse(os.path.exists(kept))
+        self.assertEqual(before, (snapshot(w), snapshot(os.path.join(self.A.config, "jobs"))))
+
     def test_changed_since(self):
         w = self.busy()
         self.rig.session(w)
@@ -681,8 +715,17 @@ class Worktrees(Case):
             said = self.plan(options={"with": [w]})
             self.assertEqual([w], [x["path"] for x in said["worktrees"]])
         self.rig.session(w)
+        write(os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/huge/deep/x"), b"0" * 3000)
+        write(os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/small/x"), b"0" * 200)
+        huge = os.path.join(self.A.config, "jobs", SESSION[:8], "tmp/huge")
+        with mock.patch.object(cargo, "LARGE", 1000):
+            self.assertEqual([[huge + "/deep", 3000, 1]], [i for i in self.plan()["items"] if i["key"] == "job"][0]["large"])
         said = self.plan(options={"without": [w]})
         self.assertEqual(([], [w]), (said["worktrees"], [x["path"] for x in said["left"]]))
+        self.copy(options={"without": [w, huge]})
+        self.depart()
+        self.arrive()
+        self.assertEqual((False, True), (os.path.exists(self.rig.there(huge)), os.path.exists(self.rig.there(os.path.dirname(huge) + "/small/x"))))
 
 
 class Failures(Case):
@@ -828,6 +871,21 @@ class Failures(Case):
             write(full, "a file where the folder must be")
             with self.assertRaises(cargo.FarError):
                 self.copy()
+
+    def test_settling_cut(self):
+        self.copy()
+        self.depart()
+        self.arrive()
+        with self.B.here():
+            with mock.patch.object(landing, "clear_stage", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                cargo.settle(OP)
+            with self.assertRaises(cargo.Refused):
+                cargo.take_back(OP)
+            cargo.settle(OP)
+        with self.A.here():
+            cargo.settle(OP)
+        self.assertEqual([], self.plan(back=True)["refused"])
+        self.assertLess(self.copy(OP2, back=True)["sent"], 120000)
 
     def test_clean(self):
         self.copy()
