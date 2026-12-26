@@ -26,7 +26,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
-TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05,
+TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
          "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2,
          "worker_life": 1.0, "later": 0.1, "hub_wait": 3600, "far": 10}
@@ -65,6 +65,8 @@ MORE = {
     "B's engine starts another session": ({"copy": True}, None, "undone"),
     "B's plugin is missing": ({"no_plugin": True}, None, "undone"),
     "something stays unread": ({"unread": True}, None, "undone"),
+    "its last row reaches the disk only once it goes on": ({"unwritten": 1}, None, "done"),
+    "its last row never reaches the disk": ({"unwritten": 9}, None, "undone"),
     "the word is late and the log brings it": ({}, ("committed", 1.6), "done"),
     "B fails once after the commit": ({"start_later": 1}, ("committed", 1.2), "done"),
     "B's session ends as it opens and the worker with it": ({"dies": 1}, None, "done", "b.call.gate.open:kill"),
@@ -126,6 +128,7 @@ class Case:
                 f.write('"state": "%s"' % self.link[0])
         later = self.scenario.pop("start_later", 0)
         cancel = self.scenario.pop("cancel", None)
+        self.scenario["until_cancelled"] = cancel == "resting"
         world.new(self.scenario)
         for m in "ab":
             self.at(m)

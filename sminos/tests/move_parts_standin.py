@@ -254,6 +254,11 @@ class rest:
             hold = w["a"]["hold"]
             if goes_wrong(w, "unread"):
                 return {"cannot": "a message was not read"}
+            if hold and w["scenario"].get("unwritten"):   # held, and its last row not on the disk until it goes on
+                hold["late"] = True
+                return {"at_rest": False, "waits_for": [{"id": "main", "state": "writing"}]}
+            if w["scenario"].get("until_cancelled") and J.word(op, "cancel") is None:   # however slow the verb's process is
+                return {"at_rest": False}
             return {"at_rest": bool(hold) and hold["until"] > time.time() and w["looks"] > 1, "commands": [{"task": "one"}]}
 
     @staticmethod
@@ -261,6 +266,8 @@ class rest:
         with world() as w:
             if not w["a"]["proc"]:
                 raise Refused("no process to let go")
+            if (w["a"]["hold"] or {}).get("late"):
+                w["scenario"]["unwritten"] -= 1
             w["a"]["hold"] = None
 
     @staticmethod

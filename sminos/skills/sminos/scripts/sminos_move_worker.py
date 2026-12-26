@@ -78,6 +78,7 @@ TIMES = {
     "quiet_s": 60.0,         # a call older than this is a long one
     "patience": 300.0,       # how long a moment without one is waited for
     "rest_grace": 120.0,     # past the limit on a running call, what coming to rest may still take
+    "write_wait": 20.0,      # every loop held, and a last row not on disk: then let go, and held again
     "settle": 3.0,           # a thawed process that is still there after this stays
     "offer_wait": 1800.0,    # B's time to place, start and prove
     "link_wait": 180.0,      # how long the link may be gone while B is asked
@@ -101,6 +102,7 @@ TIMES = {
 TIMES.update(json.loads(os.environ.get("SMINOS_MOVE_TIMES") or "{}"))
 PASS_BYTES = 64 << 20
 PASSES = 6
+HOLDS = 3                    # times the session is brought to rest before its unwritten rows call the move off
 STUCK_AT = 5                 # the failed rounds of a way back after which its asker is told
 LOCK_FD = 3                  # the journal's lock as `duty` hands it over
 
@@ -428,12 +430,25 @@ class Source(Worker):
         self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
         self.lease = lease
         lease.start()
-        until = time.time() + limit + TIMES["rest_grace"]
+        until, tries, still = time.time() + limit + TIMES["rest_grace"], 1, None
         while True:
             self.cancelled()
             got = self.at_rest(wait=True)
             if got:
                 break
+            # The engine keeps a last row to itself at times, until something later is written: nothing but a step of the
+            # session's brings it out, and a session held for it would stand still for as long as it is.
+            still = (still or time.monotonic()) if self.unwritten else None
+            if still and time.monotonic() - still > TIMES["write_wait"]:
+                if tries == HOLDS:
+                    raise Refused("the last rows of its conversation did not reach the disk")
+                lease.end()
+                self.call("rest.release", s, op)
+                time.sleep(TIMES["again"])
+                lease = Lease(lease.renew)
+                self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
+                self.lease, tries, still = lease, tries + 1, None
+                lease.start()
             if time.time() > until:
                 raise Refused("the session did not come to rest in %d minutes" % ((limit + TIMES["rest_grace"]) // 60))
             time.sleep(TIMES["poll"])
@@ -447,6 +462,8 @@ class Source(Worker):
     def at_rest(self, wait=False):
         self.lease.check()
         got = self.P.rest.state(self.s, self.op) or {}
+        waits = got.get("waits_for") or ()
+        self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
         if got.get("cannot"):
             raise Refused(got["cannot"])
         if not got.get("at_rest"):
