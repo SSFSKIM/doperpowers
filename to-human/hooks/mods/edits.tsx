@@ -153,16 +153,16 @@ export function summaryParts(changes: readonly FileChange[]): Part[] {
 }
 
 /**
- * The calls of the run of file changes `id` stands in, in order: the rows
- * beside it in the transcript that are file changes too. The first draws the
- * run's line; the rest draw nothing.
+ * The calls of the run `id` stands in, in order: the rows beside it in the
+ * transcript that are of `members` too (file changes; spawned.tsx's spawns).
+ * The first draws the run's line; the rest draw nothing.
  */
-export function runOf(order: readonly string[], changes: ReadonlyMap<string, FileChange>, id: string): string[] {
+export function runOf(order: readonly string[], members: ReadonlyMap<string, unknown>, id: string): string[] {
   let at = order.indexOf(id)
   if (at < 0) return [id]
-  while (at > 0 && changes.has(order[at - 1]!)) at -= 1
+  while (at > 0 && members.has(order[at - 1]!)) at -= 1
   const run: string[] = []
-  for (; at < order.length && changes.has(order[at]!); at += 1) run.push(order[at]!)
+  for (; at < order.length && members.has(order[at]!); at += 1) run.push(order[at]!)
   return run.length === 0 ? [id] : run
 }
 

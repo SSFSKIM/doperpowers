@@ -56,7 +56,7 @@ describe('stepsOf: what each kept row does', () => {
 
   test('a read tool is a read row, a spawn remembered; any other call joins the run', () => {
     const spawns = new Set<string>()
-    for (const tool of [MESSAGE_TOOL, 'AskUserQuestion', 'mcp__sminos__AskUserQuestion', 'Agent', 'Workflow']) {
+    for (const tool of [MESSAGE_TOOL, 'AskUserQuestion', 'mcp__sminos__AskUserQuestion', 'Agent', 'Workflow', 'SpawnThread']) {
       expect(stepsOf(response('a1', use(`toolu_${tool}`, tool)), spawns)).toEqual([{ kind: 'read', id: `toolu_${tool}` }])
     }
     expect([...spawns]).toEqual(['toolu_Agent', 'toolu_Workflow'])
@@ -210,13 +210,6 @@ describe('lineOf: one call as one line', () => {
     expect(lineOf('MessageAgent', { to: '@log', message: 'hi' })).toBe('Note in the project log')
     expect(lineOf('MessageAgent', { to: '@fleet/log', message: 'hi' })).toBe("Note in fleet's log")
     expect(lineOf('MessageAgent', {})).toBe('MessageAgent')
-    expect(lineOf('SpawnThread', { name: 'worker', host: 'mini', prompt: 'run' })).toBe('Spawn worker on mini')
-    expect(lineOf('SpawnThread', { name: 'worker', host: 'mini', model: 'opus', effort: 'high', prompt: 'run' })).toBe('Spawn worker on mini (opus · high)')
-    expect(lineOf('SpawnThread', { name: 'worker', effort: 'high', prompt: 'run' })).toBe('Spawn worker (high)')
-    expect(lineOf('SpawnThread', { name: 'worker', prompt: 'run' })).toBe('Spawn worker')
-    expect(lineOf('SpawnThread', { host: 'mini', prompt: 'run' })).toBe('Spawn thread on mini')
-    expect(lineOf('SpawnThread', { prompt: 'run' })).toBe('Spawn thread')
-    expect(lineOf('SpawnThread', {})).toBe('SpawnThread')
     expect(lineOf('AgentRegistry', {})).toBe('List agents')
     expect(lineOf('AgentRegistry', { scope: 'org' })).toBe('List agents (org)')
     expect(lineOf('AgentRegistry', { scope: ['MAWS', 'doperpowers'] })).toBe('List agents (MAWS, doperpowers)')
