@@ -210,7 +210,7 @@ class Machine:
         p = subprocess.run(self.argv(command), input=stdin, capture_output=True, timeout=timeout,
                            text=not binary)
         if check and p.returncode:
-            raise RuntimeError("%s: %s\n%s" % (self.name, command[:200], (p.stderr or p.stdout or b"")[-1500:]))
+            raise RuntimeError("%s (exit %d): %s\n%s" % (self.name, p.returncode, command[:200], (p.stderr or p.stdout or b"")[-1500:]))
         return p if not check else p.stdout
 
     def local(self, *args, stdin=None, timeout=300):

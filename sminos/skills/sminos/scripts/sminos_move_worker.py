@@ -143,6 +143,18 @@ def words_of(e):
     return "%s: %s" % (type(e).__name__, text) if text else type(e).__name__
 
 
+@contextlib.contextmanager
+def timed(name):
+    """A step that took a while, in the worker's log: where a session's standing still went."""
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - began
+        if took >= 0.3:
+            print("%s %s took %.1f s" % (time.strftime("%H:%M:%S"), name, took), flush=True)
+
+
 class Lease(threading.Thread):
     def __init__(self, renew):
         super().__init__(name="lease", daemon=True)
@@ -184,6 +196,30 @@ class Lease(threading.Thread):
             raise Refused(self.lost + (" (%s)" % self.why if getattr(self, "why", "") else ""))
 
 
+class Aside:
+    """Something done beside the work, since the session stands still for either: `end` waits for it and raises what it
+    raised. `lasts`: it is done again where it began longer ago than that."""
+
+    def __init__(self, fn):
+        self.fn, self.at, self.failed = fn, None, None
+        self.thread = threading.Thread(target=self._do, name="aside", daemon=True)
+        self.thread.start()
+
+    def _do(self):
+        self.at = time.monotonic()
+        try:
+            self.fn()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — raised where it is waited for
+            self.failed = e
+
+    def end(self, lasts=None):
+        self.thread.join()
+        if self.failed is None and lasts is not None and time.monotonic() - self.at > lasts:
+            self._do()
+        if self.failed is not None:
+            raise self.failed
+
+
 # ------------------------------------------------------------ what both ends do
 
 
@@ -200,7 +236,8 @@ class Worker:
     def call(self, name, *a, **k):
         """A part's function by its name, a fault point behind it."""
         part, _, fn = name.partition(".")
-        got = getattr(getattr(self.P, part), fn)(*a, **k) if fn else getattr(self.P, part)(*a, **k)
+        with timed(name):
+            got = getattr(getattr(self.P, part), fn)(*a, **k) if fn else getattr(self.P, part)(*a, **k)
         J.fault("%s.call.%s" % (self.j.tag, name))
         return got
 
@@ -267,6 +304,7 @@ class Worker:
         while True:
             proof = self.P.gate.proof(s, op) or {}
             if good(proof):
+                print("%s it holds" % time.strftime("%H:%M:%S"), flush=True)
                 return proof
             if time.monotonic() > until or not self.P.engine.running(s):
                 self.P.engine.end(s)
@@ -345,7 +383,8 @@ class Source(Worker):
         until = time.monotonic() + TIMES["link_wait"]
         while True:
             try:
-                got = fn(*a, **k)
+                with timed(name):
+                    got = fn(*a, **k)
                 break
             except Exception as e:  # noqa: BLE001 — a lost link by either name; anything else goes on up
                 if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost" or time.monotonic() > until:
@@ -377,8 +416,9 @@ class Source(Worker):
         j.to("copying")
         self.ahead()
         j.to("resting")
+        asked = Aside(self.again)   # beside the coming to rest: a busy B takes its time to answer, and the session stands still
         self.rest()
-        self.again()
+        asked.end(TIMES["proof_age"])
         self.cancelled()
         launch, options = self.call("engine.launch", s), self.call("rest.options", s)
         self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
@@ -393,8 +433,9 @@ class Source(Worker):
         if self.P.engine.running(s):
             raise Refused("something started the session again while it was being moved")
         self.call("home.export", s, op, transcripts=moved)
+        sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
         self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off)
-        self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1)
+        sent.end()
         j.to("offered")
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
                                                     "account": self.P.account(j.rec)})
@@ -706,9 +747,10 @@ class Source(Worker):
 
 
 def missing_of(revival):
-    """The agents that show no sign of going on, as a person reads them; "" for none."""
-    return ", ".join("%s (%s)" % (a.get("description") or a["id"], a.get("why") or "no sign of it")
-                     for a in (revival or {}).get("agents") or () if a.get("state") == "missing")
+    """The loops that show no sign of going on, as a person reads them; "" for none."""
+    main = ["its main agent (it did not take in the word to go on)"] if (revival or {}).get("main") == "failed" else []
+    return ", ".join(main + ["%s (%s)" % (a.get("description") or a["id"], a.get("why") or "no sign of it")
+                             for a in (revival or {}).get("agents") or () if a.get("state") == "missing"])
 
 
 # What a move's state is called where a sentence needs it.

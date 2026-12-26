@@ -1,6 +1,6 @@
 """One run whole: a subject brought to its state, written to, something done to it, then judged (README.md).
 
-    run.py <scenario> --on <a|b> --do <none|restart|move> [--to b] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
+    run.py <scenario> --on <a|b> --do <none|restart|move> [--to b[,a…]] [--between S] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
            [--after SECONDS] [--fault cut-ssh|cut-log|disk|kill-mover:<state>] [--model M] [--keep]
 
 `restart` stops the session's process and starts it again on the same machine, as the engine does it: what a judge says
@@ -53,8 +53,9 @@ def settled(d):
 
 
 def move(d, to, limit, fault, say):
+    """The session moved from where it lives (d["home"]) to `to`: (when it was asked for, the verb's exit)."""
     ms = C.machines()
-    src, dst = ms[d["on"]], ms[to]
+    src, dst = ms[d.get("home") or d["on"]], ms[to]
     at = time.time()
     if fault == "cut-log":
         rig.cut("log", [], True)
@@ -74,7 +75,10 @@ def move(d, to, limit, fault, say):
     if fault == "disk":
         dst.local("disk-free")
     say("move: exit %d after %.0f s: %s" % (code, time.time() - at, out.strip()[-600:]))
-    where = os.path.join(C.LIVE, "out", d["run"] + "-move")
+    where = os.path.join(C.LIVE, "out", d["run"] + "-move" + (str(d["moves"] + 1) if d.get("moves") else ""))
+    if code == 0:
+        d.update(moves=d.get("moves", 0) + 1, home=to)
+        subject.save(d)
     for m in (src, dst):
         ops = m.sh("cd %s && ls -d s/moves/*.json s/moves/*/worker.log 2>/dev/null; true" % m.root).split()
         m.fetch([os.path.join(m.root, o) for o in ops], os.path.join(where, m.name))
@@ -86,7 +90,8 @@ def main():
     p = argparse.ArgumentParser(usage=__doc__)
     p.add_argument("scenario")
     p.add_argument("--on", default="a")
-    p.add_argument("--to")
+    p.add_argument("--to", help="where to; `b,a` moves it on again")
+    p.add_argument("--between", type=float, default=20, help="seconds between one move and the next")
     p.add_argument("--do", default="none", choices=("none", "restart", "move"))
     p.add_argument("--writers", action="store_true")
     p.add_argument("--every", type=float, default=10)
@@ -121,10 +126,13 @@ def main():
             say("stop: %s" % subject.stop(d))
             say("resume: %s" % subject.resume(d))
         elif a.do == "move":
-            to = a.to or ("b" if a.on == "a" else "a")
-            at, code = move(d, to, a.limit, a.fault, say)
             d = subject.load(d["run"])
-            d["moves"] = d.get("moves", 0) + (code == 0)
+            for i, to in enumerate((a.to or ("b" if a.on == "a" else "a")).split(",")):
+                if i:
+                    time.sleep(a.between)
+                began, _ = move(d, to, a.limit, a.fault, say)
+                at = at or began
+            d["moved_at"] = at
             subject.save(d)
         if early:
             early.join()
@@ -139,8 +147,6 @@ def main():
     say("then: %s" % (C.until(finished(d), a.wait, 5) or "still at work after %d s" % a.wait))
     if a.writers:
         C.until(settled(d), 240, 5)     # the last messages on their way
-    d.update(at=at)
-    subject.save(d)
     out = judge.judge(d, at, cut=[c for c in a.cut.split(",") if c])
     judge.show(d, out)
     C.write(os.path.join(C.LIVE, "out", d["run"] + ".json"), out)
