@@ -526,6 +526,29 @@ class Jobs(standin.Case):
         refused = self.run_job(job + 2, "true", commit, needs={"gb": 9999})
         self.assertEqual((refused["state"], os.path.lexists(f"/tmp/dcp-{job + 2}-1")), ("refused", False))
 
+    @unittest.skipUnless(procs.LINUX, "sync -f is Linux's")
+    def test_a_build_tree_the_machine_went_down_on_is_not_built_on(self):
+        c, m = self.c, self.machine()
+        commit = c.state({"a": "1", ".gitignore": "build\n"})
+        self.run_job(1, "echo made > build", commit)
+        said = m.home / "ws/ws1/.ws.json"
+        c.until(lambda: json.loads(said.read_text())["unsynced"] is None, "the files to be on the disk")
+        self.run_job(2, "cat build", commit)
+        self.assertEqual(c.log(2), "made\n")
+        c.until(lambda: json.loads(said.read_text())["unsynced"] is None, "the files to be on the disk")
+        m.kill()
+        said.write_text(json.dumps({**json.loads(said.read_text()), "unsynced": "an earlier boot"}))
+        m.start()
+        self.assertEqual(self.run_job(3, "cat build", commit)["workspace"]["fresh"], True)
+        self.assertNotIn("made", c.log(3))
+        c.until(lambda: json.loads(said.read_text())["unsynced"] is None, "the files to be on the disk")
+        m.kill()
+        said.write_text(json.dumps({**json.loads(said.read_text()), "unsynced": "an earlier boot"}))
+        m.start()
+        refused = self.run_job(4, "true", commit, **{"in": 3})
+        self.assertEqual((refused["state"], refused["job_fault"]), ("refused", True))
+        self.assertIn("went down", refused["why"])
+
     def end_holder(self, m):
         with contextlib.suppress(OSError, ValueError):
             os.kill(int((m.home / "holder").read_text()), 9)

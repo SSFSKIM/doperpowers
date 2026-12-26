@@ -220,6 +220,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - A runner serves `out/` on its tailnet address, read only, one output per ticket: `<attempt>/<path>`, an expiry, and an HMAC whose
   key is the SHA-256 of the runner's token, which both sides have.
 - Ignored files stay in a workspace between jobs (build trees); tracked and untracked files become exactly the source state's.
+- A workspace whose last job's files were not yet synced when the machine went down is emptied before its next use: such files can be there at their
+  full size and hold zeros, which a build tool takes for finished work. A continuation there is refused.
 - Room is made when less than a tenth of the disk or 30 GB, whichever is less, is free: outputs past retention first, then workspaces least recently used, never a busy
   or reserved one. The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the

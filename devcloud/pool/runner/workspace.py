@@ -208,7 +208,7 @@ class Repos:
 
 class Workspace:
     def __init__(self, at, state):
-        self.at, self.state, self.holder = at, state, None
+        self.at, self.state, self.holder, self.saving = at, state, None, threading.Lock()
 
     @property
     def id(self):
@@ -219,8 +219,23 @@ class Workspace:
         return self.at / self.state["project"].rpartition("/")[2]
 
     def save(self, **changes):
-        self.state = {**self.state, **changes}
-        wire.write_durably(self.at / ".ws.json", self.state)
+        with self.saving:
+            self.state = {**self.state, **changes}
+            wire.write_durably(self.at / ".ws.json", self.state)
+
+    def torn(self, boot):
+        """Whether the machine went down before what the last job wrote was on the disk: files are then there at their full size
+        and hold zeros, which a build tool takes for its finished work."""
+        return self.state.get("unsynced") not in (None, boot)
+
+    def settle(self, job, attempt):
+        """What that job wrote is brought to the disk, unless another one has the workspace by then."""
+        if subprocess.run(["sync", "-f", str(self.at)], capture_output=True).returncode:
+            return
+        with self.saving:
+            if (self.state["job"], self.state["attempt"]) == (job, attempt) and self.at.exists():
+                self.state = {**self.state, "unsynced": None}
+                wire.write_durably(self.at / ".ws.json", self.state)
 
     def empty(self):
         for path in (self.tree, self.at / ".index", self.at / ".prepared"):

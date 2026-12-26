@@ -343,11 +343,17 @@ class Runner:
             repo = self.repos.ensure(asked["project"], asked["commit"], lambda have: self.source(a, have), a.stopped)
         w = self.workspace(a)
         outputs.clear_scratch(w.at)
+        if w.torn(machine.boot_id()):
+            if not repo:
+                raise Refused(f"the machine went down before the files of job {asked['in']} were on its disk", job_fault=True)
+            w.empty()
+            w.save(job=None, attempt=None)
         if (w.state["job"], w.state["attempt"]) == (a.job, a.attempt):
             a.origin = w.state["origin"]
         else:
             a.origin = {"id": w.id, "fresh": w.state["job"] is None, "from": w.state["job"]}
-        mine = {"job": a.job, "attempt": a.attempt, "worktree": asked["worktree"], "used": time.time(), "origin": a.origin}
+        mine = {"job": a.job, "attempt": a.attempt, "worktree": asked["worktree"], "used": time.time(), "origin": a.origin,
+                "unsynced": machine.boot_id()}
         if repo:
             self.changed(a, "checking out the source")
             w.save(**mine, commit=None, left=None)
@@ -576,6 +582,8 @@ class Runner:
         with self.lock:
             a.state = "ended"
             self.changed(a, "")
+        if a.workspace:
+            self.thread(a.workspace.settle, a.job, a.attempt)
 
     # --- outputs --------------------------------------------------------------------------
 
