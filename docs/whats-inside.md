@@ -116,6 +116,8 @@ The report view for sessions under the `to-human` output style; it installs `smi
 | pictures | A message that links a local image file (`[shot](/abs/shot.png)` or `![shot](...)`) shows the picture under it, up to 60 columns wide, in a terminal that draws images (kitty, Ghostty, iTerm2 3.5+; tmux with `allow-passthrough`) and on the desktop. A format other than PNG is converted once by macOS's `sips` into `to-human/images/` in the configuration directory |
 | `/to-human-dump` | Writes the report view's state (its rows' order, kinds and places, its unfolded runs, the versions) to a file under `to-human/dumps/` in the configuration directory, for a fold drawn wrong |
 | edit folding | A run of file edits draws as one line, `Edited build.py +3 -1, created notes.md +12 ›`, unfolding on a click |
+| spawn lines | In the report, subagents started one after another draw as one line naming their tasks, `∷ Spawned 2 subagents: Check the links, Draw the map ›`, and threads as another with each one's model, effort and machine, `∷ Spawned 1 thread: docs-audit · opus · high · mini ›`, unfolding on a click. Several subagents of one response keep Claude Code's own list |
+| compaction line | A compaction draws as one line, `Compacted: 439k → 38k` |
 | notifications | Each message raises a notification through your own notification hooks |
 | reminder | Puts the rule for sending back in front of the model in long contexts |
 
