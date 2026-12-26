@@ -54,8 +54,9 @@ export const meta = {
 // xhigh is the rung the X1 baseline was scored on (17/17 seeded, FP 0 as the
 // codex engine's production default, on GPT-5.6 Sol); it was medium then, low
 // from 2026-09-25, and medium again since 2026-09-29, when sol became GPT-6.1
-// Sol and low and the xhigh panel moved back to sol at high. The verifier never
-// runs below its finders:
+// Sol and low and the xhigh panel moved back to sol at high. Every lane of both
+// panels is on astra since 2026-12-26, by the human's instruction; low alone
+// stays on sol. The verifier never runs below its finders:
 // the panel's one recorded false positive came from a verifier at high under
 // finders at xhigh, and it is the only stage between a plausible candidate and a
 // published finding.
@@ -64,11 +65,11 @@ const LADDER = {
   medium: { shape: 'single', finder: { model: 'astra', effort: 'medium' } },
   high:   { shape: 'single', finder: { model: 'astra', effort: 'high' } },
   xhigh:  { shape: 'panel', maxLenses: 5,
-            deriver: { model: 'sol', effort: 'high' },
-            finder: { model: 'sol', effort: 'high' },
-            verifier: { model: 'sol', effort: 'high' } },
+            deriver: { model: 'astra', effort: 'high' },
+            finder: { model: 'astra', effort: 'high' },
+            verifier: { model: 'astra', effort: 'high' } },
   max:    { shape: 'panel', maxLenses: 5,
-            deriver: { model: 'sol', effort: 'xhigh' },
+            deriver: { model: 'astra', effort: 'xhigh' },
             finder: { model: 'astra', effort: 'high' },
             verifier: { model: 'astra', effort: 'high' } },
 }

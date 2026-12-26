@@ -34,17 +34,13 @@ Optional:
 | low | single | – | sol / high | – |
 | medium | single | – | astra / medium | – |
 | high | single | – | astra / high | – |
-| xhigh | panel | sol / high | sol / high | sol / high |
-| max | panel | sol / xhigh | astra / high | astra / high |
+| xhigh | panel | astra / high | astra / high | astra / high |
+| max | panel | astra / xhigh | astra / high | astra / high |
 
-The panel on Sol finders and a Sol verifier tends to raise design choices the
-change documents as intended, and to confirm them (observed on GPT-5.6 Sol,
-not yet re-measured on GPT-6.1; two such false positives on the seeded
-benchmark set, max raised none): weigh a panel finding against the change's
-stated intent — especially structural design findings on Sol rungs, which have
-not yet been re-benchmarked against the seeded set (distinguish a genuinely
-simpler design with clear pre-merge payoff from a binding choice or style
-preference).
+Weigh a panel finding against the change's stated intent, structural design
+findings above all: distinguish a genuinely simpler design with clear
+pre-merge payoff from a binding choice or a style preference. A panel can
+raise a design choice the change documents as intended, and confirm it.
 
 ## The panel
 
