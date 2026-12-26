@@ -123,10 +123,12 @@ def parser():
     p = verb("remove", "take a machine out of the pool and everything of the pool off it")
     p.add_argument("machine")
     p.add_argument("--wait", metavar="DURATION", help="for what runs there, or needs its outputs, to end")
-    p = verb("pool", "set up the coordinator and this Mac to use it, or copy its record here",
-             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool backup [--install]")
-    p.add_argument("action", choices=("coordinator", "backup"))
-    p.add_argument("target", metavar="ssh-target", nargs="?")
+    p = verb("pool", "set up the coordinator and this Mac to use it, copy its record here, or say how a project's jobs run",
+             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool backup [--install]"
+                   " | devcloud pool project <owner/repo> --toml FILE|none")
+    p.add_argument("action", choices=("coordinator", "backup", "project"))
+    p.add_argument("target", metavar="ssh-target|owner/repo", nargs="?")
+    p.add_argument("--toml", metavar="FILE|none", help="project: what stands in for devenv/pool.toml in checkouts without one")
     p.add_argument("--install", action="store_true", help="backup: from now on every minute, on a Mac that is always on")
     p.add_argument("--listen", metavar="ADDRESS:PORT", help="else its tailnet address, port 8733")
     return top
@@ -164,6 +166,19 @@ def dispatch(argv):
 
 
 def serve(link, args, command):
+    if args.verb == "pool" and args.action == "project":
+        import pathlib
+        import tomllib
+        if not args.target or args.target.count("/") != 1 or not args.toml:
+            raise ClientError(REFUSED, "say which and what: devcloud pool project <owner/repo> --toml <file>")
+        try:
+            text = None if args.toml == "none" else pathlib.Path(args.toml).read_text()
+            tomllib.loads(text or "")
+        except (OSError, ValueError) as error:
+            raise ClientError(REFUSED, f"{args.toml}: {error}") from None
+        link.call("POST", "/v1/projects", {"project": args.target, "pool_toml": text})
+        print(f"{args.target}: checkouts without devenv/pool.toml " + ("get nothing in its place" if text is None else "get this one"))
+        return None
     if args.verb == "pool":
         from .backup import backup, install
         backup(link)

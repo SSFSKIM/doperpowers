@@ -229,6 +229,32 @@ class Jobs(standin.Case):
         self.assertGreater(neighbour["peak_gb"], 0.14)
         self.assertLess(neighbour["peak_gb"], 0.4)
 
+    def test_memory_that_is_gone_on_the_machine_is_not_the_jobs_overrun(self):
+        """The job keeps to its figure, and a bound around it and others is reached."""
+        if not self.systemd:
+            self.skipTest("a bound that is around the job needs its unit")
+        c, m = self.c, self.machine()
+        c.grant(1, HOG % (300, 60) + " & sleep 60; echo not reached", c.state({"a": "1"}), needs={"gb": 2})
+        c.reached(1, "running")
+        unit = launch.unit((m.home / "store/id").read_text().strip(), "1-1")
+        standin.subprocess.run(["systemctl", "--user", "set-property", "--runtime", unit, "MemoryMax=150M", "MemorySwapMax=0"], check=True)
+        over = c.over(1)["end"]
+        self.assertEqual((over["why"], over["peak_gb"] < 1), ("machine-memory", True), over)
+
+    def test_what_the_pool_says_of_a_checkout_that_says_nothing(self):
+        c = self.c
+        self.machine()
+        toml = '[env]\nWHO = "the pool"\n'
+        c.grant(1, "echo $WHO", c.state({"a": "1"}))
+        c.over(1)
+        for job, files, want in ((2, {"a": "1"}, "the pool"), (3, {"devenv/pool.toml": '[env]\nWHO = "the checkout"\n'}, "the checkout")):
+            commit = c.state(files)
+            with c.changed:
+                c.grant(job, "echo $WHO", commit)
+                c.grants[(job, 1)]["pool_toml"] = toml
+            c.over(job)
+            self.assertEqual(c.log(job), want + "\n")
+
     def test_a_card(self):
         """nvidia-smi and the kernel's log are stand-ins here: a card whose programs are the pids in a file."""
         c, m, tools = self.c, self.machine(start=False), self.base / "tools"
@@ -378,6 +404,11 @@ class Jobs(standin.Case):
         (self.base / "go").touch()
         c.over(1)
         c.until(lambda: not self.held(file), "the file to be let go")
+
+    def test_the_machines_people_are_told(self):
+        said = self.base / "said"
+        self.machine(claim={"take": f"echo taken >> {said}; exit 3"})
+        self.c.until(lambda: said.exists() and said.read_text() == "taken\n", "the claim")
 
     def held(self, path):
         import fcntl

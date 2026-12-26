@@ -448,6 +448,9 @@ def outcome(job):
     if kind == "memory":
         gb = needs.get("gb")
         return f"ended for taking more than its {number(gb)} GB; run it again with --gb {round((gb or 8) * 1.5)}"
+    if kind == "machine-memory":
+        return f"ended because its machine had no memory left, though it stayed within its own {number(needs.get('gb'))} GB: others " \
+               "there took it. Run it again"
     if kind == "limit":
         return f"ended at its limit of {span(job.get('limit_s') or 0)}; run it again with a longer --limit"
     if kind == "gpu-fault":

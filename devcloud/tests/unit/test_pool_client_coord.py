@@ -152,6 +152,18 @@ class CoordinatorTest(ClientBase):
             self.assertEqual((plist["ProgramArguments"][1:], plist["StartInterval"]), (["pool", "backup"], 60))
             self.assertEqual(plist["EnvironmentVariables"]["DEVCLOUD_POOL_FILE"], str(self.settings))
 
+    def test_what_stands_in_for_a_file_a_checkout_lacks(self):
+        file = self.tmp / "pool.toml"
+        file.write_text("wrap = \"tools/env\"\n")
+        self.assertEqual(self.client("pool", "project", "someone/thing", "--toml", str(file))[0], 0)
+        self.client("run", "--detach", "--", "make")
+        wait = {"incarnation": "boot/store", "seen": -1, "wait": 0}
+        [grant] = wire.call(self.url, self.runner, "POST", "/v1/runner/wait", wait)["grants"]
+        self.assertEqual(grant["pool_toml"], file.read_text())
+        file.write_text("wrap = [")
+        self.assertEqual(self.client("pool", "project", "someone/thing", "--toml", str(file))[0], 240)
+        self.assertEqual(self.client("pool", "project", "someone/thing", "--toml", "none")[0], 0)
+
     def test_another_clone_sends_only_what_is_new(self):
         for n in range(6):
             (self.work / "main.c").write_text(f"{n}\n")

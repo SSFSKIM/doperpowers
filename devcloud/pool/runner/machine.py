@@ -31,13 +31,26 @@ def boot_id():
     return subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], check=True, capture_output=True, text=True).stdout.strip().lower()
 
 
-def _bound(name):
-    """What a container gives its programs of `name`, a file of the control group that is its root; None: no bound."""
+GROUPS = pathlib.Path("/sys/fs/cgroup")
+
+
+def _bound(name, at=GROUPS):
+    """What a control group, the root of a container unless named, gives its programs of `name`; None: no bound."""
     try:
-        first = pathlib.Path("/sys/fs/cgroup", name).read_text().split()
+        first = (at / name).read_text().split()
         return None if first[0] == "max" else [int(x) for x in first]
     except (OSError, ValueError, IndexError):
         return None
+
+
+def _memory_bounds():
+    """The control groups around this program that bound memory, a container's or one that keeps this user's sessions below
+    the machine's: the jobs' groups lie in them too."""
+    try:
+        own = GROUPS / pathlib.Path("/proc/self/cgroup").read_text().strip().rpartition("0::/")[2]
+    except OSError:
+        own = GROUPS
+    return {at: bound[0] for at in (own, *own.parents) if at.is_relative_to(GROUPS) and (bound := _bound("memory.max", at))}
 
 
 def _meminfo():
@@ -48,18 +61,17 @@ def _meminfo():
 def total_gb():
     if not LINUX:
         return _sysctl("hw.memsize") / GB
-    bound = _bound("memory.max")
-    return min(_meminfo()["MemTotal"], bound[0] / GB if bound else float("inf"))
+    return min([_meminfo()["MemTotal"], *(bound / GB for bound in _memory_bounds().values())])
 
 
 def free_gb():
     if not LINUX:
         return total_gb() * _sysctl("kern.memorystatus_level", ctypes.c_int) / 100
-    free, bound = _meminfo()["MemAvailable"], _bound("memory.max")
-    if bound:
-        stat = {k: int(v) for k, v in (line.split() for line in pathlib.Path("/sys/fs/cgroup/memory.stat").read_text().splitlines())}
-        used = _bound("memory.current")[0] - stat.get("inactive_file", 0) - stat.get("active_file", 0)
-        free = min(free, (bound[0] - used) / GB)
+    free = _meminfo()["MemAvailable"]
+    for at, bound in _memory_bounds().items():
+        stat = {k: int(v) for k, v in (line.split() for line in (at / "memory.stat").read_text().splitlines())}
+        used = _bound("memory.current", at)[0] - stat.get("inactive_file", 0) - stat.get("active_file", 0)
+        free = min(free, (bound - used) / GB)
     return max(free, 0.0)
 
 

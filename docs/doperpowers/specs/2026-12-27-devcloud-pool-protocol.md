@@ -39,6 +39,7 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 | `GET /v1/top`, `GET /v1/machines` | the pool as it stands; `machines` in short |
 | `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`; `out`: taken out for a time; `gone`: not there any more, no place for a job, refused while one is open there) |
 | `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force, who has it and until when |
+| `POST /v1/projects` `{"project", "pool_toml": <text or null>}` | what stands in for `devenv/pool.toml` in that project's checkouts that have none; a `Grant` carries it as `pool_toml` |
 | `GET /v1/backup` | the record as one SQLite file, its name in `X-Copy` |
 | `POST /v1/backup` `{"copy": <X-Copy>}` | that copy is safe on the asker's disk |
 
@@ -117,8 +118,9 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
                    "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
-`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
-"gpu_gb", "log_bytes"}`. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
+`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
+"gpu_gb", "log_bytes"}`. `memory` means over its own limit, `machine-memory` that the machine had none left while
+the job kept to it. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
 `seq` rises for the life of the runner's store, across boots and restarts. A report not newer than the last one taken is
 answered and otherwise ignored. A different store id without renewal is refused (`409 machine-changed`).
@@ -212,7 +214,7 @@ A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|lo
 
 ## On a worker's disk
 
-`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
 with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
@@ -228,6 +230,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
 - `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
+- `claim`: `{"take", "every_s", "release"}`, two commands: the first is run when the runner starts and then every so often (an hour unless said), the
+  second when the machine leaves the pool. They tell whoever works there by hand, in that machine's own way.
 - `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room. `now.load_cores` (optional) is what work outside the
   pool would use if it could, in processors, and may exceed the machine's.
 

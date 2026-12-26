@@ -130,6 +130,10 @@ def uninstall(config_path):
         if time.monotonic() > until:
             return 1, "the runner does not end"
         time.sleep(0.1)
+    if (claim := json.loads(config_path.read_bytes()).get("claim")) and claim.get("release"):
+        gave = subprocess.run(["bash", "-c", claim["release"]], cwd=config_path.parent, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if gave.returncode:
+            notes.append(f"its claim is not released: {(gave.stdout + gave.stderr).strip()[:300]}")
     (config_path.parent / "hold").write_text("")        # and the older queue's lock, where a process of its own has it
     while record.locked(config_path.parent / "holder"):
         if time.monotonic() > until:

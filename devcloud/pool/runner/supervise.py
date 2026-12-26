@@ -66,7 +66,9 @@ class Group:
         return sum(stat.get(k, 0) for k in ("anon", "shmem", "slab_unreclaimable", "kernel_stack", "pagetables")) / procs.GB
 
     def over(self, limit):
-        return self.table("memory.events").get("oom_kill", 0) > 0
+        """Killed for its own limit, or because the machine, or the bound around everything of this user, had none left."""
+        events = self.table("memory.events")
+        return "" if not events.get("oom_kill") else "memory" if events.get("oom") else "machine-memory"
 
     def terminate(self):
         for pid in self.pids():
@@ -127,7 +129,7 @@ class Watched:
         return self.size
 
     def over(self, limit):
-        return self.size > limit and sum(procs.each(procs.exact_gb, self.family.known).values()) > limit
+        return "memory" if self.size > limit and sum(procs.each(procs.exact_gb, self.family.known).values()) > limit else ""
 
     def terminate(self):
         self.family.signal(signal.SIGTERM)
@@ -221,8 +223,8 @@ class Supervisor:
                     print(f"measuring: {error}", file=sys.stderr, flush=True)
                 sample_at = now + max(self.box.sample_s, 25 * (time.monotonic() - now))
             if not self.told:
-                if self.box.over(self.plan["gb"]):
-                    self.told = "memory"
+                if over := self.box.over(self.plan["gb"]):
+                    self.told = over
                     self.box.kill()           # at once: it is others' memory
                     kill_at = now + 1
                 else:
@@ -298,9 +300,10 @@ class Supervisor:
         why = self.told or "exit"
         try:
             self.cpu = max(self.cpu, self.box.cpu_s())
-            if self.box.over(self.plan["gb"]):
+            over = self.box.over(self.plan["gb"])
+            if over == "memory":
                 self.peak = max(self.peak, self.plan["gb"])
-                why = "memory" if why == "exit" and status else why
+            why = over if over and why == "exit" and status else why
         except OSError:
             pass
         os.fsync(self.log.fileno())       # the end says how long the log is
