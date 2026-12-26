@@ -31,6 +31,8 @@ class Machine:
     kind: str | None = None
     awaiting_copy: bool = False
     reserved: set = field(default_factory=set)  # also continuations waiting for other jobs
+    ready: float | None = None  # on its way up: until when, about; its facts are those of its kind
+    away: tuple | None = None  # (what to say, whether it can come back by itself): off, or on its way there
 
 
 @dataclass

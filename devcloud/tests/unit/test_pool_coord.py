@@ -176,9 +176,17 @@ class TestRecord(Pool):
         self.assertEqual(self.wait(inc="new/store")["grants"], [h])
         self.report(attempt(h), incarnation="new/store")
         self.report(incarnation="another/store")
-        self.assertEqual(self.states(g["job"]), ["lost"])
+        [again] = self.wait(inc="another/store")["grants"]          # the machine went down under it: once more
+        self.assertEqual((again["job"], again["attempt"]), (g["job"], 3))
+        self.assertTrue(self.store.job(g["job"])["rerun_of_unknown_end"])
+
+    def test_a_job_to_run_once_is_lost_with_its_machine_and_a_late_end_is_attached(self):
+        h = self.grant(once=True)
+        self.report(attempt(h))
+        self.report(incarnation="another/store")
+        self.assertEqual(self.states(h["job"]), ["lost"])
         self.report(ended(h), incarnation="another/store")
-        job = self.store.job(g["job"])
+        job = self.store.job(h["job"])
         self.assertEqual((job["state"], job["end"]["exit"]), ("lost", 0))
 
     def test_refusal_retries_once_per_attempt_not_per_report(self):

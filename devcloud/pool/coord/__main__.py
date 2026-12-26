@@ -8,10 +8,12 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 
 from .. import wire
+from .clouds import Clouds
 from .server import Server
 from .store import Store
 
@@ -38,17 +40,24 @@ def admin(argv):
 def serve(path, address):
     with open(path / "service.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with closing(Store(path)) as store, Server(address, store) as server:
-            if "POOL_SERVICE" not in os.environ:
-                server.serve_forever()
-                return
-            # No process-name lookup or stale pid file. The installer replaces this instance's mark.
-            mark = os.environ["POOL_SERVICE"]
-            wire.write_durably(path / "ready", mark)
-            server.timeout = .5
-            while (path / "instance").read_text() == mark:
-                server.handle_request()
-                server.service_actions()
+        with closing(Store(path)) as store:
+            store.url = f"http://{f'[{address[0]}]' if ':' in address[0] else address[0]}:{address[1]}"
+            clouds = Clouds(store)
+            with Server(address, store, clouds) as server:
+                threading.Thread(target=clouds.run, daemon=True).start()
+                answer(path, server)
+
+
+def answer(path, server):
+    if "POOL_SERVICE" not in os.environ:
+        return server.serve_forever()
+    # No process-name lookup or stale pid file. The installer replaces this instance's mark.
+    mark = os.environ["POOL_SERVICE"]
+    wire.write_durably(path / "ready", mark)
+    server.timeout = .5
+    while (path / "instance").read_text() == mark:
+        server.handle_request()
+        server.service_actions()
 
 
 def unit_word(value):
