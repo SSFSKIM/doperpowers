@@ -211,7 +211,8 @@ def main():
                 jobs[n] = (pool.call("POST", "/v1/jobs", line + pack)["id"], code, lines, s["key"])
             if a.restore and copy is None and t > a.seconds * 0.3:
                 pool.wait_up()      # it may have been killed a moment ago
-                copy = wire.request(f"http://127.0.0.1:{pool.port}", pool.token, "GET", "/v1/backup", timeout=20)[2]
+                _, about, copy = wire.request(f"http://127.0.0.1:{pool.port}", pool.token, "GET", "/v1/backup", timeout=20)
+                pool.call("POST", "/v1/backup", {"copy": about["X-Copy"]})
                 copied = len(jobs)
                 say("record copied")
             if restore_at and t >= restore_at:

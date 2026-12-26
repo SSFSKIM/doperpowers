@@ -200,8 +200,13 @@ class Handover:
         try:
             path = pending(key)
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
-                json.dump({"submission": self.asked, "repository": self.snap.repo.record()}, f)
+            aside = path.with_name(f"{path.name}.{os.getpid()}")
+            try:
+                with open(aside, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+                    json.dump({"submission": self.asked, "repository": self.snap.repo.record()}, f)
+                os.replace(aside, path)
+            finally:
+                aside.unlink(missing_ok=True)
         except OSError as error:
             return f"It can't be kept for later ({error.strerror}). To learn it, run the same command with --key {key}"
         return f"To learn it, or to submit what the worktree was then: devcloud run --key {key}"

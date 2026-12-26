@@ -168,6 +168,7 @@ class Runner:
             a.origin = plan.get("origin")
             if kept:
                 a.end, a.outputs, a.not_kept, a.state = record.read(at / "end.json"), kept["outputs"], kept["not_kept"], "ended"
+                self.clear_runtime(a)
                 self.ship(a)
             elif a.state == "refused":
                 self.give_back(a)
@@ -503,6 +504,8 @@ class Runner:
 
     def no_room(self, a):
         needs, card = a.asked["needs"], a.grant.get("gpu")
+        if self.awake_path() and not self.awake_on:
+            return Refused(f"the machine cannot be kept on ({self.sleepy or 'nothing holds its file'}): it may be switching itself off")
         others = [x for x in self.attempts.values() if x.placed and x is not a]
         if others and (needs.get("alone") or any(x.asked["needs"].get("alone") for x in others)):
             return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
@@ -559,7 +562,6 @@ class Runner:
                     say(f"{a.key}: something of it runs on and cannot be ended")
                     self.changed(a, "waiting for processes of it that cannot be ended")
                 time.sleep(2)
-            self.clear_runtime(a)
             if not (a.at / "end.json").exists():
                 supervise.interrupted(a.at, time.time())
         a.end = record.read(a.at / "end.json")
@@ -570,6 +572,7 @@ class Runner:
             a.workspace.save(used=time.time())
         else:
             wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": dict.fromkeys(wanted, "its workspace is gone")})
+        self.clear_runtime(a)           # after the outputs: one can be a link to there
         with self.lock:
             a.state = "ended"
             self.changed(a, "")

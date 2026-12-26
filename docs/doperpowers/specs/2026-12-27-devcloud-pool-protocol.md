@@ -37,9 +37,10 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 | `POST /v1/jobs/<id>/cancel` | the `Job` |
 | `POST /v1/jobs/<id>/ticket` `{"path": …}` | `{"url": …, "ticket": …}` for one output on its worker |
 | `GET /v1/top`, `GET /v1/machines` | the pool as it stands; `machines` in short |
-| `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`, `out`) |
+| `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`; `out`: taken out for a time; `gone`: not there any more, no place for a job, refused while one is open there) |
 | `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force, who has it and until when |
-| `GET /v1/backup` | the record as one SQLite file |
+| `GET /v1/backup` | the record as one SQLite file, its name in `X-Copy` |
+| `POST /v1/backup` `{"copy": <X-Copy>}` | that copy is safe on the asker's disk |
 
 `Submission`:
 
@@ -77,7 +78,8 @@ Answers the client reads:
               "jobs": [Job… not final, in the order they are served], "first": [{"project", "until", "why", "by"}…], "recent": [Job… the last 10 ended]}
 
 `POST /v1/machines` `{"name", "ssh", "projects", "permissions", "owner"}` answers `{"token": <the runner's, shown once>}`; for a name that exists it
-changes the rest and gives a new token with `"renew": true`. Renewal forgets the old store. It is refused (`409 machine-in-use`)
+changes the rest and gives a new token with `"renew": true`, unless `"holds"` is the SHA-256 of the token it has: so a machine is told
+the new address of a restored record without a new token, which recovery forbids. Renewal forgets the old store. It is refused (`409 machine-in-use`)
 while a grant is open, a recovery report is due or the machine was heard in the last 45 s, except for a machine declared lost
 or one already `out` with nothing open or due.
 
@@ -170,7 +172,8 @@ The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address
 
 Both long-running programs install themselves, since they know their own system: the package at `<dir>/app/pool`, then in `<dir>/app` `python3 -m
 pool.runner install`, or `python3 -m pool.coord install --dir <state> --listen <address>:<port>`: the user service with lingering, or a plain process
-where there is none; repeating it updates and restarts; it says one sentence and exits other than 0 when it cannot.
+where there is none; repeating it updates and restarts; it says one sentence and exits other than 0 when it cannot. `pool.runner
+uninstall` takes back what it did outside its directory, once the coordinator has every end and log.
 
 `meta.disk_id` equals a file beside the record that no backup carries. When it doesn't, or on request, the coordinator starts a new
 generation in `recover`: it accepts submissions and answers questions, grants nothing, and leaves when every machine has sent a
@@ -181,7 +184,7 @@ what was submitted beside what was filled in (`asked`). Grants are signed with a
 job of its own. If a job of the same key was submitted meanwhile, the imported one stays and the newer id answers for it.
 
 A backup is this file alone. Once backups begin, a machine added, renewed or reopened from `out` gets no grant until a
-successful `GET /v1/backup` includes the change (reason `recover`). Keep and restore the latest complete copy.
+copy that includes the change is said to be safe (reason `recover`). Keep and restore the latest complete copy.
 After a restore a waiting job whose source state is not in the repositories ends as `lost`, saying that it has to be
 submitted again; the log of an ended attempt that the coordinator lacks is
 asked for again by leaving that attempt out of `acked`.
@@ -204,7 +207,7 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
 
 A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
-"until": <unix or null>, "text": "<one sentence>"}`. A job no eligible machine in the record could serve is refused at submission
+"until": <unix or null>, "text": "<one sentence>"}`. A job no eligible machine in the record could serve, or whose project none takes, is refused at submission
 (`409 none-fits`), even during recovery or before its inputs are ready. If it becomes impossible later it waits with that reason.
 
 ## On a worker's disk
@@ -221,7 +224,7 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   or reserved one. The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
-- `awake`: two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
+- `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
 - `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room. `now.load_cores` (optional) is what work outside the
   pool would use if it could, in processors, and may exceed the machine's.

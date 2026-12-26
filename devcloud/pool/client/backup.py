@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 
+from .. import wire
 from .common import REFUSED, UNREACHABLE, ClientError, settings_path
 
 LABEL = "com.doperpowers.devcloud-pool-backup"
@@ -26,7 +27,7 @@ def backup(link):
     """`record.sqlite`, the newest whole copy, and the last one of each of the days before."""
     at = place()
     at.mkdir(mode=0o700, parents=True, exist_ok=True)
-    data = link.fetch("/v1/backup")
+    headers, data = link.fetch("/v1/backup")
     new, kept = at / f".new.{os.getpid()}", at / "record.sqlite"
     try:
         with open(new, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
@@ -45,8 +46,10 @@ def backup(link):
             if made != datetime.date.today():
                 os.replace(kept, at / f"record-{made}.sqlite")
         os.replace(new, kept)
+        wire.sync_dir(at)
     finally:
         new.unlink(missing_ok=True)
+    link.call("POST", "/v1/backup", {"copy": headers["X-Copy"]})       # only now does the coordinator count on it
     for old in sorted(at.glob("record-*.sqlite"))[:-DAYS]:
         old.unlink()
     print(f"{kept}: {len(data)} bytes")

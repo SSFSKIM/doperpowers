@@ -133,7 +133,7 @@ class CoordinatorTest(ClientBase):
             names = sorted(path.name for path in at.iterdir())
             self.assertEqual((len(names), names[0]), (8, "record-2020-01-03.sqlite"))
             whole = (at / "record.sqlite").read_bytes()
-            with mock.patch.object(Link, "fetch", return_value=whole[:5000]):
+            with mock.patch.object(Link, "fetch", return_value=({}, whole[:5000])):
                 code, _, err = self.client("pool", "backup")
             self.assertEqual((code, (at / "record.sqlite").read_bytes()), (241, whole))
             self.assertIn("not a whole record", err)

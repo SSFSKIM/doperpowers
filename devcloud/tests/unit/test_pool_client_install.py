@@ -115,11 +115,13 @@ class InstallTest(ClientBase):
     def test_a_machine_given_back(self):
         self.client("add", "dev@blue.example", "--name", "blue", "--projects", "a/b")
         blue, config = self.pool.machines["blue"], self.base / "config.json"
-        blue["running"] = [7]
+        self.pool.jobs.update({5: {"id": 5, "state": "finished", "machine": "blue"}, 7: {"id": 7, "state": "running", "machine": "blue"},
+                               8: {"id": 8, "state": "queued", "machine": None, "after": [{"job": 5, "path": "a"}]},
+                               9: {"id": 9, "state": "queued", "machine": None, "after": [{"job": 7, "path": None}]}})
         code, _, err = self.client("remove", "blue")
-        self.assertEqual((code, blue["state"], config.exists()), (240, "out", True))
-        self.assertIn("still has job 7", err)
-        blue["running"] = []
+        self.assertEqual((code, blue["state"], config.exists()), (240, "draining", True))
+        self.assertIn("is needed for jobs 7, 8.", err)
+        self.pool.jobs.clear()
         mine = config.read_text()
         config.write_text(json.dumps({**json.loads(mine), "coordinator": "http://elsewhere:1"}))
         self.assertIn("belongs to blue of http://elsewhere:1", self.client("remove", "blue")[2])
@@ -129,10 +131,18 @@ class InstallTest(ClientBase):
         code, out, err = self.client("remove", "blue")
         self.assertEqual((code, out, self.base.exists()), (0, "blue is out of the pool\n", False), err)
         self.assertEqual(self.client("remove", "blue")[0], 0)
-        self.assertIn("blue", self.client("machines")[1])
-        blue["heard"] = time.time() - 3600
+        self.assertEqual(blue["state"], "gone")
         self.assertNotIn("blue", self.client("machines")[1] + self.client("top")[1])
         self.assertIn("blue", self.client("machines", "blue")[1])
+
+    def test_a_machine_follows_its_coordinator_to_another_address(self):
+        self.client("add", "dev@blue.example", "--name", "blue", "--projects", "a/b")
+        config = self.base / "config.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "coordinator": "http://before:1"}))
+        self.pool.machines["blue"]["heard"] = time.time()        # which bars a new token
+        code, out, err = self.client("add", "dev@blue.example", "--name", "blue")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(config.read_text()), {"coordinator": self.pool.url, "name": "blue", "token": "runner-token"})
 
     def test_a_name_is_not_taken_over_by_another_machine(self):
         asked = self.pool.machines["blue"] = {"name": "blue", "state": "open", "ssh": "dev@blue.example", "projects": "all",

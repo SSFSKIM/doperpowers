@@ -35,6 +35,7 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) Phase 0, U3: the person approved the access rules; workers are isolated.
 - [ ] Phase 0, U4: a pod without root.
 - [x] (2026-12-27) Phase 1 built (coordinator, planner, runner, client), one review at high with its fixes.
+- [x] (2026-12-27) The coordinator has its machine; its record is copied to an always-on Mac every minute.
 - [ ] Phase 1: first release.
 - [ ] Phase 2: growth, shrinking, reruns, cost, `report`.
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
@@ -322,7 +323,7 @@ The core is therefore ours, with the states of §3 and the predecessor's queue r
 **U3. Tailnet isolation of workers: holds.** The access rules name two tags, `tag:devcloud-worker` and `tag:devcloud-coord`. The person's own
 devices and today's hosts reach everything as before; a worker reaches only the coordinator (tcp 8733) and other workers' outputs (tcp 8791 to
 8799); the coordinator opens nothing. Checked from a new worker: no port of either Mac or of a devcloud host opened, and both Macs reached it. The
-rules carry tests of this that Tailscale runs at every change. Workers join with an OAuth client that can only add machines under the worker tag.
+rules carry tests of this that Tailscale runs at every change. Workers join with a key made by an OAuth client that can only add machines under the worker tag, the coordinator with one of its own.
 
 **U4. A worker without root and without inbound connections** (a rented GPU pod of some hours). It joins phase 1 only if its
 runner reaches the coordinator by itself, outputs reach it from a build machine, a job over its memory figure is ended before

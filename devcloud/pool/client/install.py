@@ -92,15 +92,20 @@ def add(link, args):
     mine = config.get("name") == args.name and config.get("coordinator") == link.url and config.get("token")
     if config.get("name") not in (None, args.name) and config.get("coordinator") == link.url:
         raise ClientError(REFUSED, f"{args.target} is in the pool already as {config['name']}: use --name {config['name']}")
-    if known and config.get("name") != args.name and not args.replace and found[args.name].get("state") != "out":
+    if known and config.get("name") != args.name and not args.replace and found[args.name].get("state") not in ("out", "gone"):
         raise ClientError(REFUSED, f"{args.name} is another machine: {args.target} has no runner of that name. Add it under a "
                                    f"name of its own. To put it in {args.name}'s place, take that one out first: devcloud "
                                    f"machines {args.name} --state out; if it is gone for good, add --replace instead")
+    if known and found[args.name].get("state") == "gone":
+        entry["state"] = "open"
     if known:
         entry["renew"] = bool(args.renew or args.replace or not mine)
+        if config.get("name") == args.name and not args.renew and not args.replace:
+            entry["holds"] = config.get("digest")
     token = (link.call("POST", "/v1/machines", entry) or {}).get("token")
+    has = token or config.get("token")
     config = {"coordinator": link.url, "name": args.name, **({"token": token} if token else {})}
-    if not token and not mine:
+    if not has:
         raise ClientError(REFUSED, f"the coordinator gave no token for {args.name}. Ask for a new one: add --renew")
     say("installing its service")
     said = order(args.target, {"do": "runner", "dir": RUNNER_DIR, "config": config}).get("said")
@@ -127,21 +132,42 @@ def add(link, args):
 
 
 def remove(link, args):
-    """Nothing of the pool stays on the machine: its results that nobody fetched go too. Its jobs' record stays."""
-    until = time.monotonic() + seconds(args.wait) if args.wait != "0s" else 0
-    machine = one(listed(link), args.machine)
-    if machine.get("state") != "out":
-        link.call("POST", f"/v1/machines/{args.machine}", {"state": "out"})
-    while open_jobs := [*(machine.get("running") or []), *(machine.get("granted") or [])]:
-        if time.monotonic() > until:
-            raise ClientError(REFUSED, f"{args.machine} takes nothing new now, and still has job{'s' * (len(open_jobs) > 1)} "
-                                       f"{', '.join(map(str, open_jobs))}. Run this again when that is over, or with --wait 1h")
-        time.sleep(3)
-        machine = one(listed(link), args.machine)
+    """Nothing of the pool stays on the machine, its jobs' kept outputs included; their record stays with the coordinator."""
+    until, name = time.monotonic() + (seconds(args.wait) if args.wait else 0), args.machine
+    machine = one(listed(link), name)
     if not machine.get("ssh"):
-        raise ClientError(REFUSED, f"{args.machine} is out, but the pool has no ssh address for it to clear it")
-    say(order(machine["ssh"], {"do": "remove", "dir": RUNNER_DIR, "name": args.machine, "coordinator": link.url}, timeout=600)["said"])
-    print(f"{args.machine} is out of the pool")
+        raise ClientError(REFUSED, f"the pool has no ssh address for {name} to clear it. If it is not there any more: devcloud "
+                                   f"machines {name} --state gone")
+    if machine.get("state") == "open":
+        link.call("POST", f"/v1/machines/{name}", {"state": "draining"})
+    while needed := _needed(link, name):
+        if time.monotonic() > until:
+            raise ClientError(REFUSED, f"{name} takes nothing new now, and is needed for job{'s' * (len(needed) > 1)} "
+                                       f"{', '.join(map(str, needed))}. Run this again when that is over, or with --wait 1h")
+        time.sleep(3)
+    link.call("POST", f"/v1/machines/{name}", {"state": "out"})
+    say(order(machine["ssh"], {"do": "remove", "dir": RUNNER_DIR, "name": name, "coordinator": link.url}, timeout=600)["said"])
+    link.call("POST", f"/v1/machines/{name}", {"state": "gone"})
+    print(f"{name} is out of the pool")
+
+
+def _needed(link, name):
+    """The jobs that are on the machine, or wait for what an earlier one left there."""
+    pool = link.call("GET", "/v1/top")
+    if name in (pool.get("recover") or {}).get("waiting_for", []):
+        raise ClientError(REFUSED, f"the coordinator recovers and still waits for {name}'s report")
+    found, ran = set(), {}
+    for job in pool.get("jobs") or []:
+        if job["state"] != "queued":
+            if job.get("machine") == name:
+                found.add(job["id"])
+            continue
+        for number in filter(None, [job.get("in"), *(a["job"] for a in job.get("after") or [] if a.get("path") is not None)]):
+            if number not in ran:
+                ran[number] = link.call("GET", f"/v1/jobs/{number}").get("machine")
+            if ran[number] == name:
+                found.add(job["id"])
+    return sorted(found)
 
 
 def coordinator(args):

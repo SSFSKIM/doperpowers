@@ -149,16 +149,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return (200, ticket, {}) if ticket else (202, {"code": "keeping"}, {})
             if match := re.fullmatch(r"/v1/machines(?:/([^/]+))?", path):
                 return 200, store.machine(body, match[1]), {}
+            if path == "/v1/backup":
+                return 200, store.copy_is_safe(body["copy"]) or {}, {}
             if path == "/v1/first":
                 return 200, store.first(body), {}
         fail(404, "not-known", "No such request.")
 
     def backup(self):
         try:
-            with self.server.store.backup_file() as path, path.open("rb") as source:
+            with self.server.store.backup_file() as (path, copy), path.open("rb") as source:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(path.stat().st_size))
+                self.send_header("X-Copy", copy)
                 self.end_headers()
                 shutil.copyfileobj(source, self.wfile)
         except (ConnectionError, TimeoutError):

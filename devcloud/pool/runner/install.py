@@ -17,6 +17,8 @@ WHERE = pathlib.Path.home() / ".config/systemd/user"
 DELEGATION = ("/etc/systemd/system/user@.service.d/devcloud-pool.conf",
               "# lets a user's services share the processors by weight\n[Service]\nDelegate=cpu cpuset io memory pids\n")
 
+DELIVER_S = 60
+
 
 def units(config_path, app=launch.APP, python=sys.executable):
     """{file name: text} of the user units that the config asks for."""
@@ -107,6 +109,11 @@ def uninstall(config_path):
     """Takes back what `install` did outside this directory, for a machine that has no job left. Lingering stays on: whether
     somebody else needs it by now cannot be told."""
     config_path, notes = pathlib.Path(config_path).resolve(), []
+    until = time.monotonic() + DELIVER_S
+    while left := undelivered(config_path.parent / "store/attempts"):
+        if time.monotonic() > until:
+            return 1, f"the runner stays: the coordinator does not have everything yet of {', '.join(left)}. Run it again in a while"
+        time.sleep(0.5)
     if launch.has_systemd():
         for name in (RUNNER, LOCK):
             if (WHERE / name).exists():
@@ -123,7 +130,18 @@ def uninstall(config_path):
         if time.monotonic() > until:
             return 1, "the runner does not end"
         time.sleep(0.1)
+    (config_path.parent / "hold").write_text("")        # and the older queue's lock, where a process of its own has it
+    while record.locked(config_path.parent / "holder"):
+        if time.monotonic() > until:
+            return 1, "the machine's older queue is still locked"
+        time.sleep(0.1)
     return 0, "; ".join(["the runner is gone", *notes])
+
+
+def undelivered(attempts):
+    """The attempts that run here, or whose end or log only this machine has."""
+    return sorted(at.name for at in attempts.glob("*") if (at / "grant.json").exists()
+                  and not (at / "refused.json").exists() and not (at / "acked").exists())
 
 
 def remove(names, config_path):

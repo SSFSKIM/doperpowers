@@ -163,6 +163,8 @@ def eligible(s, required, machines):
     for m in machines:
         if required and required != m.name or on and on not in (m.name, m.kind):
             continue
+        if m.state == "gone":
+            continue
         if "*" not in m.projects and s["project"] not in m.projects:
             denied = _reason(m.name, "project", f"it takes no jobs of {s['project']}")
             continue

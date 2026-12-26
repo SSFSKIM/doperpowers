@@ -10,7 +10,6 @@ from .link import refusal, unreachable
 from .run import OVER, Follow, account, follow, outcome, say, standing, why
 
 WIDTH = 60          # of a command in a list
-GONE_S = 600         # after which a machine that is out and silent is left out of the lists
 COPY_LATE_S = 600    # copied every minute, a record older than this elsewhere has stopped being copied
 
 
@@ -116,7 +115,7 @@ def top(link, args):
     if args.json:
         return dump(pool)
     now = pool.get("now") or time.time()
-    machines, active = [m for m in pool.get("machines") or [] if not gone(m, now)], pool.get("jobs") or []
+    machines, active = [m for m in pool.get("machines") or [] if m.get("state") != "gone"], pool.get("jobs") or []
     if pool.get("recover"):
         print("recovering: nothing is started until these have reported: "
               + ", ".join(pool["recover"].get("waiting_for") or []))
@@ -182,19 +181,13 @@ def machines(link, args):
         return None
     now = time.time()
     if not args.name:
-        found = [machine for machine in found if not gone(machine, now)]
+        found = [machine for machine in found if machine.get("state") != "gone"]
     rows = [("machine", "is", "load", "memory", "gpu", "disk", "jobs", "projects")]
     for machine in found:
         running, may = len(machine.get("running") or []) + len(machine.get("granted") or []), machine.get("projects")
         rows.append((*_machine(machine, now), str(running), "all" if may in ("all", ["*"]) else " ".join(may or ["none"])))
     print(table(rows), end="")
     return None
-
-
-def gone(machine, now):
-    """Taken out, and not there any more: of the record only."""
-    return machine.get("state") == "out" and not machine.get("running") and not machine.get("granted") \
-        and now - (machine.get("heard") or 0) > GONE_S
 
 
 def listed(link):

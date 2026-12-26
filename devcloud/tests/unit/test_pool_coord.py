@@ -486,12 +486,22 @@ class TestPlacementAndRecovery(Pool):
             with self.store.backup_file():
                 raise ConnectionError()
         self.assertEqual(self.states(j), ["queued"])
-        with self.store.backup_file():
+        with self.store.backup_file() as (_, copy):
             self.store.machine(dict(state="out"), "one")
             self.store.machine(dict(state="open"), "one")
+        self.store.copy_is_safe(copy)
         self.assertEqual(self.states(j), ["queued"])
         self.store.backup()
         self.assertEqual(self.states(j), ["granted"])
+
+    def test_a_machine_told_the_address_of_a_restored_record_keeps_its_token(self):
+        token = self.store.machine(dict(name="three", projects="all"))["token"]
+        self.report(machine="three")
+        self.open("copy", self.store.backup())
+        self.assertNotIn("token", self.store.machine(dict(name="three", renew=True, holds=wire.digest(token), projects="all")))
+        self.assertIn("three", self.store.top()["recover"]["waiting_for"])
+        with self.assertRaises(wire.WireError):
+            self.store.machine(dict(name="three", renew=True, holds=wire.digest("other")))
 
     def test_recovery_cannot_renew_a_runner_before_it_reports(self):
         self.open("copy", self.store.backup())
@@ -557,6 +567,20 @@ class TestPlacementAndRecovery(Pool):
             self.submit()
         self.assertEqual(error.exception.code, "none-fits")
         self.assertIn("takes no jobs of", str(error.exception))
+
+    def test_a_machine_that_is_gone_is_no_place_for_a_new_job(self):
+        g = self.grant()
+        with self.assertRaises(wire.WireError) as error:
+            self.store.machine({"state": "gone"}, "one")
+        self.assertEqual(error.exception.code, "machine-in-use")
+        self.report(ended(g))
+        self.store.machine({"state": "gone"}, "one")
+        with self.assertRaises(wire.WireError) as error:
+            self.submit()
+        self.assertEqual(error.exception.code, "none-fits")
+        self.store.machine(dict(name="one", state="open"))
+        self.report()
+        self.grant()
 
     def test_continuation_cannot_copy_over_the_checkout(self):
         g = self.grant()

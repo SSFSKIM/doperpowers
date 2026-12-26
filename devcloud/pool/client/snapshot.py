@@ -36,6 +36,7 @@ BIG = 20_000_000
 LOOKS = 6                           # at a worktree whose files come and go
 # A line of an attributes file that can make git's content of a file another than the disk's.
 CONVERTS = re.compile(rb"(?m)^[ \t]*[^#\s].*?[ \t](?:text|crlf|ident|eol=|filter=|working-tree-encoding=)")
+RULES = ""                          # in the place of a path: which conversion rules the files were last seen under
 SYSTEM = ("/etc/gitattributes", "/opt/homebrew/etc/gitattributes", "/usr/local/etc/gitattributes")
 
 
@@ -270,16 +271,23 @@ def _as_on_disk(repo, store, index, before):
     edited = before.count(names) != data.count(names) or any(entry[4] not in before for entry in inside)
     said_there = b"\n".join(map(_read, [*fixed, *(os.path.join(repo.top, os.fsdecode(entry[0])) for entry in inside)]))
     autocrlf = repo.config.get("core.autocrlf", "true" if "core.autocrlf" in repo.config else "false").lower()
-    if not edited and autocrlf in ("", "false", "no", "off", "0") and not CONVERTS.search(said_there):
+    kept, width = _Hashed(repo, store), 4 + len(repo.head) // 2
+    # Neither the index nor a size tells which rules made what git holds. Under other rules than the last time, every file is
+    # hashed as it is; those found different stay under watch, since a commit of the new rules changes nothing about them.
+    rules = hashlib.sha256(said_there + b"\0" + autocrlf.encode()).hexdigest()
+    before_rules, uncommitted = kept.held.get(RULES), edited
+    edited = edited or before_rules not in (None, rules)
+    if not edited and autocrlf in ("", "false", "no", "off", "0") and not CONVERTS.search(said_there) and not kept.paths():
+        kept.save(rules)
         return b""
     entries = entries or git_index.files(data, len(repo.head) // 2)
     if repo.filters and b"filter=" in said_there or b"working-tree-encoding=" in said_there:
-        always = _programmed(repo, store, index, entries)
+        programmed = _programmed(repo, store, index, entries)
     else:
-        always = set()
+        programmed = set()
+    always = programmed | ({entry[0] for entry in entries} if edited else kept.paths())
     # Line ends and `$Id$` only ever lose bytes on their way into git, so there the size tells. An entry has the disk's
     # beside the object's name; the pairs once found the same are not looked up again.
-    kept, width = _Hashed(repo, store), 4 + len(repo.head) // 2
     alike = _read(store.path / "alike")
     alike = {alike[at:at + width] for at in range(0, len(alike), width)}
     rest = [entry for entry in entries if entry[4][36:36 + width] not in alike or entry[0] in always]
@@ -299,6 +307,7 @@ def _as_on_disk(repo, store, index, before):
     if new:
         hashed = kept.hash(index, [path for _, _, path in new])
         lines += [(mode, there, path) for (mode, name, path), there in zip(new, hashed) if there != name]
+    kept.save(rules, None if uncommitted and before_rules == rules else {path for _, _, path in lines} | programmed)
     return b"".join(b"%o %s\t%s\0" % (mode, name.encode(), path) for mode, name, path in lines)
 
 
@@ -369,6 +378,17 @@ class _Hashed:
             self._stats[path] = self._stat(path)
         *stat, name = self.held.get(os.fsdecode(path)) or [None]
         return name if name and stat == self._stats[path] else None
+
+    def paths(self):
+        return {os.fsencode(path) for path in self.held if path != RULES}
+
+    def save(self, rules, only=None):
+        """With what is `only` still to be looked at beside git's own look."""
+        held = {**self.held, RULES: rules} if only is None else {
+            RULES: rules, **{path: held for path, held in self.held.items() if os.fsencode(path) in only}}
+        if held != self.held:
+            self.held = held
+            _replace(self.path, json.dumps(held).encode())
 
     def hash(self, index, paths):
         began = time.time_ns()

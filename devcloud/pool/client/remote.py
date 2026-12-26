@@ -2,6 +2,7 @@
 # what belongs to it. Its answer is the last line of stdout; a token is taken from the order and never printed but to
 # the client that asked for its own, which reads it from this pipe. Python 3.10, standard library, nothing of the
 # package: that is what it installs.
+import hashlib
 import io
 import json
 import os
@@ -58,7 +59,8 @@ def place():
     except (OSError, subprocess.TimeoutExpired):
         tailnet = []
     return {"system": platform.system(), "tailnet": tailnet[0] if tailnet else "",
-            "config": {"name": config.get("name"), "coordinator": config.get("coordinator"), "token": bool(config.get("token"))}}
+            "config": {"name": config.get("name"), "coordinator": config.get("coordinator"), "token": bool(config.get("token")),
+                       "digest": hashlib.sha256((config.get("token") or "").encode()).hexdigest()}}
 
 
 def configure():

@@ -22,6 +22,7 @@ import urllib.parse
 from unittest import mock
 
 import _path  # noqa: F401
+from pool import wire
 from pool.client import cli
 
 TOKEN = "client-token"
@@ -190,6 +191,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             asked = json.loads(body)
             new = asked["name"] not in server.machines
             held = server.machines.get(asked["name"], {})
+            if asked.pop("holds", None) == wire.digest("runner-token"):
+                asked["renew"] = False
             if asked.get("renew") and held.get("state") != "out" and time.time() - (held.get("heard") or 0) < 45:
                 return self.no(409, "machine-in-use", f"{asked['name']} was heard a moment ago.")
             server.machines.setdefault(asked["name"], {"state": "open", "heard": None}).update(asked)

@@ -97,7 +97,8 @@ def parser():
     shows(p)
     p = verb("machines", "the machines, or a change to one")
     p.add_argument("name", nargs="?")
-    p.add_argument("--state", choices=("open", "draining", "out"), help="draining: finish what runs, take nothing new")
+    p.add_argument("--state", choices=("open", "draining", "out", "gone"),
+                   help="draining: finish what runs, take nothing new; gone: it is not there any more")
     p.add_argument("--projects", metavar="OWNER/REPO,…|all")
     p.add_argument("--may", metavar="start,stop,delete|nothing", help="what the pool may do with the machine itself")
     shows(p)
@@ -120,7 +121,7 @@ def parser():
     p.add_argument("--wait", type=int, default=60, help="seconds to wait for its first report")
     p = verb("remove", "take a machine out of the pool and everything of the pool off it")
     p.add_argument("machine")
-    p.add_argument("--wait", metavar="DURATION", default="0s", help="for what runs there to end")
+    p.add_argument("--wait", metavar="DURATION", help="for what runs there, or needs its outputs, to end")
     p = verb("pool", "set up the coordinator and this Mac to use it, or copy its record here",
              usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool backup [--install]")
     p.add_argument("action", choices=("coordinator", "backup"))

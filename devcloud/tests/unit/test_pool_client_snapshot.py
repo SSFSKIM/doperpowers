@@ -217,6 +217,22 @@ class SnapshotTest(ClientBase):
                              (("100755", b"same\n"), b"edited\n", b"new\n"))
         self.assertFalse((self.tmp / "ran").exists())
 
+    def test_a_file_whose_filter_is_taken_away_goes_as_it_lies_here(self):
+        self.filtered()
+        path = self.work / "same.dat"
+        path.write_text("same\n")
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        self.commit()
+
+        def sent():
+            return self.arrived(self.submit())["same.dat"][1]
+        self.assertEqual(sent(), b"same\n")
+        for step in (lambda: (self.work / ".gitattributes").unlink(), lambda: git(self.work, "add", "-A"),
+                     lambda: git(self.work, "commit", "-qm", "no filter"), lambda: None):
+            step()
+            self.assertEqual(sent(), b"same\n")
+        self.assertEqual(git(self.work, "show", "HEAD:same.dat"), b"SAME\n")
+
     def test_a_filter_that_is_a_process_and_one_of_this_clone_alone(self):
         self.filtered(process="false", required="true")
         (self.work / ".gitattributes").rename(self.work / ".git/info/attributes")

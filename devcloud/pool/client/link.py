@@ -97,9 +97,9 @@ class Link:
             self._connection.connect()
 
     def fetch(self, path, timeout=60.0):
-        """The bytes at `path`, for a command that asks once."""
+        """(headers, bytes) at `path`, for a command that asks once."""
         try:
-            return self.ask("GET", path, timeout=timeout)[1]
+            return self.ask("GET", path, timeout=timeout)
         except wire.WireError as error:
             raise refusal(error) from None
         except wire.Unreachable as error:

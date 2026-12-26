@@ -10,7 +10,83 @@ It also carries the VM driver, `devcloud vm`, which makes such hosts on
 cloud machines and deletes them when their lease ends, and the `vm` skill,
 which tells a session when a VM is worth it, what needs the person's yes,
 and how to add a cloud (design:
-`docs/doperpowers/specs/2026-10-21-devcloud-vm-driver-design.md`).
+`docs/doperpowers/specs/2026-10-21-devcloud-vm-driver-design.md`). And the
+pool, `devcloud run`, which sends a session's builds, tests and GPU programs
+to the machine where they end soonest.
+
+## The pool (`devcloud run`)
+
+One queue in front of build and GPU machines. A session says what a job needs
+and not where it goes; the job runs from the worktree as it was at that
+moment, uncommitted files included, and goes on when the Mac sleeps:
+
+```sh
+devcloud run --cores 8 --gb 16 -- 'cmake --build --preset release && ctest --preset release'
+devcloud top        # what runs, what waits, for what and until about when
+```
+
+`devcloud run --help` has the flags, and the `pool` skill tells a session when
+and how to use it. Design:
+`docs/doperpowers/specs/2026-12-27-devcloud-pool-design.md`; what the three
+programs promise each other: `…-devcloud-pool-protocol.md` beside it. Machines
+are added by hand so far: the pool creates, starts and stops none.
+
+**Three programs**, standard-library Python: the *coordinator* on a small
+always-on Linux machine holds the queue and its record; a *runner* on each
+worker (Linux, Python 3.10) takes jobs, limits and measures them; the *client*
+is `devcloud` on a Mac. Runners and clients call the coordinator; nothing
+connects to a Mac.
+
+**The network** is a tailnet. Jobs run code, so give workers a tag that can
+open only the coordinator's port and each other's outputs, and the coordinator
+one that opens nothing:
+
+```hujson
+{"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]},
+{"src": ["tag:devcloud-worker"], "dst": ["tag:devcloud-coord"], "ip": ["tcp:8733"]},
+{"src": ["tag:devcloud-worker"], "dst": ["tag:devcloud-worker"], "ip": ["tcp:8791-8799"]},
+```
+
+A rule that lets `*` reach everything undoes this. Machines join the tailnet
+before the commands below; those reach them over your own ssh.
+
+```sh
+devcloud pool coordinator <ssh target>       # install or update it, and set this Mac up; on each Mac
+devcloud pool backup --install               # on one Mac that is always on: a copy of the record every minute
+devcloud add <ssh target> --name <name> --projects <owner/repo,…|all>     # a worker, new or brought up to date
+devcloud machines <name> --state draining    # nothing new there; `open` again, or
+devcloud remove <name> --wait 1h             # out of the pool, with everything of the pool taken off it
+```
+
+On a worker the runner is a service of the ordinary user. It turns on that
+user's lingering and writes one file outside the home,
+`/etc/systemd/system/user@.service.d/devcloud-pool.conf`, both through
+`sudo -n`. For GPU jobs the user has to be in the group `adm`, to see a card's
+faults. What only that machine needs goes into
+`~/.local/share/devcloud-pool/config.json` there: `awake`, the path of a file
+that whoever switches the machine off looks for a lock on; `lock`, the file of
+an older queue to hold while the machine is in the pool; `rule`, a command
+whose exit status says whether a job may start now.
+
+**When the coordinator's machine is lost**, put the newest copy
+(`~/.local/share/devcloud-pool-record/record.sqlite`) at
+`~/.local/share/devcloud-pool-coord/state/record.sqlite` on another one, run
+`devcloud pool coordinator` for it from each Mac, and `devcloud add` for each
+worker, which keeps its token. It starts nothing until every worker has
+reported what it ran. A worker that is gone too is declared so there, in
+`~/.local/share/devcloud-pool-coord/app`: `python3 -m pool.coord admin --dir
+../state lost <name>`.
+
+**A repository** may say in `devenv/pool.toml` how its jobs run:
+
+```toml
+wrap = "tools/env"                 # what every command runs inside
+prepare = "tools/bootstrap"        # in a workspace before its first job, and when one of these changed
+prepare_on = ["deps.lock"]
+outputs = ["build/report"]         # kept from every job, like --out
+[env]
+MY_DAEMON_DIR = "$DEVCLOUD_RUNTIME"   # a directory of the job's own, gone at its end
+```
 
 ## The secrets guard (`hooks/mods/secrets.tsx`)
 

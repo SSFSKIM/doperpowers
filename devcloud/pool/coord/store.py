@@ -164,11 +164,14 @@ def check_report(body):
                 figures(a["use"], key)
 
 
+AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
+
+
 class Store:
     def __init__(self, path, planner=None, clock=time.time):
         self.planner, self.clock = planner or plan, clock
         self.changed = threading.Condition()
-        self.copying = threading.Lock()
+        self.copying, self.copies = threading.Lock(), {}
         self.path = pathlib.Path(path)
         self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.sources = Sources(self.path)
@@ -256,7 +259,7 @@ class Store:
         name = m["name"]
         busy = self._one(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", name)
         lost = self._one("SELECT 1 FROM missing_reports WHERE machine=?", name)
-        recent = m["config"]["state"] != "out" and reachable(m["heard"], self.clock())
+        recent = m["config"]["state"] not in AWAY and reachable(m["heard"], self.clock())
         if m["waiting"] or (busy and not lost) or recent:
             fail(409, "machine-in-use", f"{name} is in use. Drain it and take it out before renewing its token.")
         self._run("UPDATE machines SET heard=NULL,incarnation=NULL,seq=NULL,facts=NULL,load=NULL,workspaces=NULL "
@@ -271,7 +274,10 @@ class Store:
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
                 raise ValueError("invalid machine name")
             current = self._one("SELECT * FROM machines WHERE name=?", name)
-            renew = adding and (not current or fields.get("renew"))
+            # a machine that comes back to its record, restored at another address, still has the token
+            holds = current and fields.get("holds") and self._one(
+                "SELECT 1 FROM tokens WHERE role='runner' AND name=? AND digest=?", name, fields["holds"])
+            renew = adding and (not current or fields.get("renew") and not holds)
             if not current and not adding:
                 self._machine(name)
             if current and renew:
@@ -281,16 +287,19 @@ class Store:
             for key in ("state", "projects", "permissions", "ssh", "owner", "kind"):
                 if key in fields:
                     cfg[key] = fields[key]
-            if cfg["state"] not in ("open", "draining", "out"):
+            if cfg["state"] not in ("open", "draining", *AWAY):
                 raise ValueError("invalid machine state")
+            if cfg["state"] == "gone" and current and (current["waiting"] or self._one(
+                    _CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", name)):
+                fail(409, "machine-in-use", f"{name} has jobs, or a report of them is due.")
             if cfg["projects"] != "all" and not isinstance(cfg["projects"], list):
                 raise ValueError("projects must be a list or all")
             cfg["permissions"] = dict(start=False, stop=False, delete=False) | cfg["permissions"]
             self._run("INSERT INTO machines(name,config) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET "
                       "config=excluded.config", name, encode(cfg))
-            if not current or not renew and current["config"]["state"] == "out" and cfg["state"] != "out":
+            if not current or not renew and current["config"]["state"] in AWAY and cfg["state"] not in AWAY:
                 self._admit(name)
-            if (self._waiting() and cfg["state"] != "out" and (not current or current["heard"] is None)):
+            if (self._waiting() and cfg["state"] not in AWAY and (not current or current["heard"] is None)):
                 self._run("UPDATE machines SET waiting=1 WHERE name=?", name)
             token = self._token("runner", name) if renew else None
             self._plan()
@@ -463,13 +472,23 @@ class Store:
             return self._job(job)
 
     def backup(self):
-        with self.backup_file() as target:
-            return target.read_bytes()
+        with self.backup_file() as (target, copy):
+            data = target.read_bytes()
+        self.copy_is_safe(copy)
+        return data
+
+    def copy_is_safe(self, copy):
+        """Whoever took it has it on disk. That lets the machines in it have work: a restore of it would know them."""
+        copied, pending = self.copies.get(copy) or fail(404, "not-known", "No such copy; take another.")
+        with self._tx():
+            self._run("UPDATE backups SET started=?", int(copied))
+            if pending:
+                self.db.executemany("DELETE FROM pending_admission WHERE machine=? AND change=?", pending)
+                self._plan()
 
     @contextmanager
     def backup_file(self):
-        """Only release admissions in the snapshot, and only after a successful transfer.
-        A separate WAL reader lets reports commit during the copy."""
+        """(a file, the name of this copy). A separate WAL reader lets reports commit during the copy."""
         with self.copying, tempfile.TemporaryDirectory(dir=self.path) as folder:
             with self._tx():
                 self._run("INSERT INTO backups SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM backups)")
@@ -481,12 +500,9 @@ class Store:
                 with dest:
                     dest.execute("DELETE FROM pending_admission")
                     dest.execute("UPDATE meta SET disk_id='', copied=?", (copied,))
-            yield target
-            with self._tx():
-                self._run("UPDATE backups SET started=?", int(copied))
-                if pending:
-                    self.db.executemany("DELETE FROM pending_admission WHERE machine=? AND change=?", pending)
-                    self._plan()
+            name = wire.token()
+            self.copies = dict([*self.copies.items(), (name, (copied, pending))][-8:])
+            yield target, name
 
     def recover(self):
         with self._tx():
@@ -501,7 +517,7 @@ class Store:
         for m in list(self._run("SELECT * FROM machines")):
             busy = self._one(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", m["name"])
             self._run("UPDATE machines SET waiting=?,heard=NULL WHERE name=?",
-                      m["waiting"] or m["config"]["state"] != "out" or bool(busy), m["name"])
+                      m["waiting"] or m["config"]["state"] not in AWAY or bool(busy), m["name"])
         # Wait for imports before ending even a queued job: the old writer may already have granted it.
         known = {}
         for r in list(self._run(_CURRENT + "WHERE " + _LIVE)):
@@ -749,7 +765,7 @@ class Store:
             fail(410, "gone", f"Job {job} no longer has {path} or its workspace.")
         m = self._machine(machine)
         serve = (m["facts"] or {}).get("serve")
-        if (not serve or m["config"]["state"] == "out" or
+        if (not serve or m["config"]["state"] in AWAY or
                 m["incarnation"].split("/")[1] != row["grant_body"]["incarnation"].split("/")[1]):
             fail(410, "gone", f"{machine} is not serving outputs.")
         if path not in report.get("outputs", []):
