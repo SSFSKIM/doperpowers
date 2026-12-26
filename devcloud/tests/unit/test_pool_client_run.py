@@ -2,6 +2,8 @@
 connection, the whole output once, the command's status, and what a signal leaves behind."""
 
 import json
+import os
+import pathlib
 import re
 import signal
 import subprocess
@@ -60,6 +62,11 @@ class RunTest(ClientBase):
         self.client("run", "--detach", "--gpu-gb", "9.5", "--", "x")
         self.assertEqual(self.job()["submission"]["needs"], {"cores": None, "gb": None, "gpu": True, "gpu_gb": 9.5, "alone": False,
                                                              "risky": False, "os": "linux"})
+
+    def test_risky_asks_for_a_gpu(self):
+        self.client("run", "--detach", "--risky", "--", "x")
+        needs = self.job()["submission"]["needs"]
+        self.assertEqual((needs["risky"], needs["gpu"], needs["gpu_gb"]), (True, True, None))
 
     def test_detach_prints_the_number_alone(self):
         code, out, err = self.client("run", "--detach", "--", "x")
@@ -122,6 +129,109 @@ class RunTest(ClientBase):
         self.assertEqual(self.client("run", "--detach", "--key", err.strip()[-32:])[1], "412\n")
         self.assertEqual(git(self.pool.repo("someone/thing"), "show", self.job()["submission"]["commit"] + ":main.c"),
                          b"as submitted\n")
+
+    def unanswered(self, *more):
+        """A submission of an edit that no answer came for: the words that take it up."""
+        self.quick()
+        (self.work / "main.c").write_text("as submitted\n")
+        self.pool.cut["POST", "/v1/jobs"] = 99
+        with mock.patch.object(run.time, "sleep"):
+            _, _, err = self.client("run", "--detach", *more, "--", "x")
+        self.pool.cut.clear()
+        return err
+
+    def test_what_waits_to_be_sent_again_outlives_the_store(self):
+        with mock.patch("pool.client.snapshot.KEEP_S", -1):         # old at once
+            again = self.unanswered().strip()[-32:]
+            [store] = [path.parent for path in (self.tmp / "cache/devcloud/pool").glob("*/objects")]
+            (self.work / "main.c").write_text("edited since\n")
+            self.assertEqual(self.client("run", "--detach", "--", "y")[1], "412\n")     # another run cleans up too
+            self.assertTrue((store / "objects").exists())
+            self.assertEqual(self.client("run", "--detach", "--key", again)[1], "413\n")
+            self.assertFalse((store / "objects").exists())          # sent, it holds nothing any more
+        self.assertEqual(git(self.pool.repo("someone/thing"), "show", self.job()["submission"]["commit"] + ":main.c"),
+                         b"as submitted\n")
+
+    def test_what_nobody_sent_again_goes_in_the_end(self):
+        again = self.unanswered().strip()[-32:]
+        os.utime(common.pending(again), (0, 0))
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.tmp / "cache")}), \
+                mock.patch("pool.client.snapshot.KEEP_S", -1):
+            self.client("run", "--detach", "--", "y")
+        self.assertFalse(common.pending(again).exists())
+
+    def test_what_waits_is_sent_though_its_worktree_is_gone(self):
+        side = self.tmp / "side"
+        git(self.work, "worktree", "add", "-q", "-b", "side", str(side))
+        first, self.work = self.work, side
+        again = self.unanswered().strip()[-32:]
+        self.work = first
+        git(self.work, "worktree", "remove", "--force", str(side))
+        code, out, err = self.client("run", "--detach", "--key", again)
+        self.assertEqual((code, out), (0, "412\n"), err)
+        self.assertEqual(git(self.pool.repo("someone/thing"), "show", self.job()["submission"]["commit"] + ":main.c"),
+                         b"as submitted\n")
+
+    def test_a_disk_that_is_full_after_the_yes_hides_no_job(self):
+        full = OSError(28, "No space left on device")
+        for name in ("pool.client.snapshot.Store.remember", "pathlib.Path.unlink", "os.utime"):
+            real = {"pathlib.Path.unlink": pathlib.Path.unlink, "os.utime": os.utime}.get(name)
+
+            def fails(path, *args, **kwargs):
+                if self.pool.jobs and (real is None or isinstance(path, int) or "pending" in str(path)):
+                    raise full
+                return real(path, *args, **kwargs) if real else None
+            self.pool.jobs.clear()
+            with mock.patch(name, autospec=True, side_effect=fails):
+                code, out, err = self.client("run", "--detach", "--", "x")
+            self.assertEqual((code, out), (0, "412\n"), (name, err))
+
+    def test_a_submission_that_cant_be_kept_still_says_its_key(self):
+        real = pathlib.Path.mkdir
+
+        def fails(path, *args, **kwargs):
+            if path.name == "pending":
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kwargs)
+        with mock.patch("pathlib.Path.mkdir", autospec=True, side_effect=fails):
+            err = self.unanswered()
+        self.assertRegex(err, r"No space left on device\)\. To learn it, run the same command with --key [0-9a-f]{32}$")
+
+    def test_a_long_output_after_the_end_comes_whole(self):
+        # A clock that runs a second a look, and a sleep that takes its time from it: only a standstill may end it.
+        text = b"".join(b"line %d\n" % n for n in range(4000))
+        self.pool.run_all(log=text)
+        self.client("run", "--detach", "--", "x")
+        self.until(lambda: self.pool.jobs[412]["state"] == "finished")
+        self.pool.cap = 500
+        clock = [0.0]
+
+        def tick(seconds=0.01):
+            clock[0] += seconds
+            return clock[0]
+        with mock.patch.object(run.time, "monotonic", side_effect=tick), mock.patch.object(run.time, "sleep", side_effect=tick):
+            code, out, err = self.client("logs", "-f", "412")
+        self.assertEqual((code, len(out)), (0, len(text)), err)
+        self.assertNotIn("have not arrived", err)
+        self.pool.change(412, end={**self.pool.jobs[412]["end"], "log_bytes": len(text) + 1})
+        with mock.patch.object(run.time, "monotonic", side_effect=tick), mock.patch.object(run.time, "sleep", side_effect=tick):
+            code, out, err = self.client("logs", "-f", "412")
+        self.assertEqual((code, len(out)), (0, len(text)))
+        self.assertIn("the last bytes of the output have not arrived", err)
+
+    def test_a_machine_that_falls_silent_while_the_output_is_followed(self):
+        def play(job):
+            self.pool.change(412, state="granted", machine="blue", granted=time.time())
+            for state in ("unknown", "running"):
+                time.sleep(0.1)
+                self.pool.change(412, state=state)
+            time.sleep(0.1)
+            self.pool.finish(412)
+        self.pool.play = play
+        err = self.client("run", "--", "x")[2].splitlines()
+        self.assertIn("job 412 is on blue, which has not been heard from; what it did is known when blue is back", err)
+        self.assertLess(err.index("job 412 goes to blue"), len(err) - 2)
+        self.assertEqual(err[-2], "job 412 runs on blue")
 
     def test_the_output_is_whole_and_once_over_a_bad_connection(self):
         text = b"".join(b"line %d\n" % n for n in range(3000))
@@ -186,7 +296,11 @@ class RunTest(ClientBase):
         lost = self.ending(state="lost", end=None, why="blue was lost.", began=5)
         self.assertEqual(lost[0], 242)
         self.assertIn("lost: blue was lost. Run it again if", lost[1])
-        self.assertIn("did not run: Job 4 did not succeed", self.ending(state="lost", end=None, why="Job 4 did not succeed.")[1])
+        # Without a word that it began, it may have run all the same.
+        for why in ("Job 4 did not succeed.", "A lost machine may have run it since the last copy.", "Machine declared lost."):
+            said = self.ending(state="lost", end=None, why=why)[1]
+            self.assertIn(f"lost, not known to have run: {why} Run it again if a second run is safe", said)
+            self.assertNotIn("did not run", said)
         self.assertEqual(self.ending(state="cancelled", end=None)[0], 242)
 
     def test_figures_far_too_high_are_told(self):

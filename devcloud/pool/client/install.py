@@ -92,8 +92,12 @@ def add(link, args):
     mine = config.get("name") == args.name and config.get("coordinator") == link.url and config.get("token")
     if config.get("name") not in (None, args.name) and config.get("coordinator") == link.url:
         raise ClientError(REFUSED, f"{args.target} is in the pool already as {config['name']}: use --name {config['name']}")
+    if known and config.get("name") != args.name and not args.replace and found[args.name].get("state") != "out":
+        raise ClientError(REFUSED, f"{args.name} is another machine: {args.target} has no runner of that name. Add it under a "
+                                   f"name of its own. To put it in {args.name}'s place, take that one out first: devcloud "
+                                   f"machines {args.name} --state out; if it is gone for good, add --replace instead")
     if known:
-        entry["renew"] = bool(args.renew or not mine)
+        entry["renew"] = bool(args.renew or args.replace or not mine)
     token = (link.call("POST", "/v1/machines", entry) or {}).get("token")
     config = {"coordinator": link.url, "name": args.name, **({"token": token} if token else {})}
     if not token and not mine:
@@ -109,8 +113,12 @@ def add(link, args):
         if machine.get("heard") and machine["heard"] != before and machine.get("reachable", True):
             facts = machine.get("facts") or {}
             gpus = "".join(f", {gpu.get('name') or 'a GPU'}" for gpu in facts.get("gpus") or [])
-            print(f"{args.name} {'is up to date and' if known else ''} takes jobs: {facts.get('cores')} cores, "
-                  f"{round(facts.get('gb') or 0)} GB{gpus}".replace("  ", " "))
+            state = machine.get("state") or "open"
+            print(f"{args.name} {'is up to date and ' if known else ''}"
+                  f"{'takes jobs' if state == 'open' else 'reports'}: {facts.get('cores')} cores, {round(facts.get('gb') or 0)} "
+                  f"GB{gpus}")
+            if state != "open":
+                say(f"it is {state} and takes no job until: devcloud machines {args.name} --state open")
             return 0
         time.sleep(1)
     raise ClientError(UNREACHABLE, f"the runner is installed on {args.name}, but no report of it came within {args.wait} s. Look at "

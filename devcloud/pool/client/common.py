@@ -52,6 +52,11 @@ def cache():
     return pathlib.Path(os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache") / "devcloud/pool"
 
 
+def pending(key):
+    """Where a submission is kept that got no answer. While it is, so is the store with its source (snapshot.py)."""
+    return cache() / "pending" / f"{key}.json"
+
+
 def session():
     """Who asks: `alias#short` of the calling session, its short id, or the user. The alias is read from sminos's own
     file, since asking its CLI would cost another program's start on every submission."""
@@ -68,9 +73,17 @@ def session():
 
 
 def project_of(url):
-    """owner/repo of git@host:owner/repo.git, ssh://…, https://… or a path; None of anything else."""
-    named = re.search(r"([^/:\s]+/[^/:\s]+?)(?:\.git)?/?\s*$", url)
-    return named.group(1) if named else None
+    """owner/repo of git@host:owner/repo.git, ssh://…, https://… or a path; None of anything else. Only the path is looked
+    at: a password can stand before it and a token behind it, and a project's name goes out with every job."""
+    url = url.strip()
+    _, sign, rest = url.partition("://")
+    if sign:
+        path = re.split(r"[?#]", rest)[0].partition("/")[2]
+    else:       # as git reads one: a colon before the first slash ends the host's name
+        scp = re.match(r"(?:[^/@]*@)?(?:\[[^\]]*\]|[^/:]*):(.*)", url)
+        path = scp.group(1) if scp else url
+    pair = path.strip("/").removesuffix(".git").split("/")[-2:]
+    return "/".join(pair) if len(pair) == 2 and all(re.fullmatch(r"(?!\.+$)[\w.~+-]+", name) for name in pair) else None
 
 
 # --- words -----------------------------------------------------------------------------------------------------------

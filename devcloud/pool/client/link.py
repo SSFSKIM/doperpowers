@@ -118,6 +118,10 @@ def refusal(error):
                 "devcloud pool coordinator <ssh target>"
     elif error.code == "none-fits":
         text = f"no machine can take this job: {text.rstrip('. ')}. See what there is with: devcloud machines"
+    elif error.code == "machine-in-use":
+        text = f"{text.rstrip('. ')}. Take it out with: devcloud machines <name> --state out, and run this again when its jobs " \
+               "are over. One that is gone for good with jobs open is first declared lost, on the coordinator's machine: " \
+               "python3 -m pool.coord admin --dir <state> lost <name>"
     elif error.code == "version":
         text += ". Update the devcloud plugin here, or the coordinator with: devcloud pool coordinator <ssh target>"
     return ClientError(REFUSED, text)

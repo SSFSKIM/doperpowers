@@ -97,12 +97,48 @@ class InstallTest(ClientBase):
         held = json.loads(config.read_text())
         self.assertEqual((held["token"], held["rule"], entry["projects"], entry["renew"]), ("kept", "./may-run", ["a/b", "c/d"], False))
         self.assertEqual(sorted(p.name for p in self.base.iterdir()), ["app", "config.json", "installed"])
-        # A new token where one is asked for, or the machine has lost its own.
-        self.client("add", "dev@blue.example", "--name", "blue", "--renew")
+        # A new token where one is asked for, or the machine has lost its own; not while it is at work.
+        code, _, err = self.client("add", "dev@blue.example", "--name", "blue", "--renew")
+        self.assertEqual(code, 240)
+        self.assertIn("devcloud machines <name> --state out", err)
+        self.assertEqual(json.loads(config.read_text())["token"], "kept")
+        self.pool.machines["blue"]["state"] = "out"
+        code, out, err = self.client("add", "dev@blue.example", "--name", "blue", "--renew")
+        self.assertEqual((code, out), (0, "blue is up to date and reports: 16 cores, 63 GB, A1\n"))
+        self.assertIn("it is out and takes no job until: devcloud machines blue --state open", err)
         self.assertEqual(json.loads(config.read_text())["token"], "runner-token")
-        config.unlink()
-        self.client("add", "dev@blue.example", "--name", "blue")
+        config.write_text(json.dumps({"name": "blue", "coordinator": self.pool.url}))
+        self.pool.machines["blue"].update(state="open", heard=time.time() - 60)
+        self.assertEqual(self.client("add", "dev@blue.example", "--name", "blue")[0], 0)
         self.assertEqual(json.loads(config.read_text())["token"], "runner-token")
+
+    def test_a_name_is_not_taken_over_by_another_machine(self):
+        asked = self.pool.machines["blue"] = {"name": "blue", "state": "open", "ssh": "dev@blue.example", "projects": "all",
+                                              "heard": time.time() - 3600}
+        before = dict(asked)
+
+        def add(*more):
+            return self.client("add", "dev@green.example", "--name", "blue", *more)
+        for more in ((), ("--renew",)):         # a slip of the name, on a machine that has no runner yet
+            code, out, err = add(*more)
+            self.assertEqual((code, out), (240, ""))
+            for words in ("blue is another machine", "a name of its own", "devcloud machines blue --state out", "--replace"):
+                self.assertIn(words, err)
+            self.assertEqual(asked, before)
+            self.assertFalse((self.base / "config.json").exists())
+        # Said to be gone, it is still the coordinator who knows whether it is.
+        asked["heard"] = time.time()
+        code, _, err = add("--replace")
+        self.assertEqual(code, 240)
+        self.assertIn("blue was heard a moment ago. Take it out with: devcloud machines <name> --state out", err)
+        self.assertFalse((self.base / "config.json").exists())
+        asked["heard"] = time.time() - 3600
+        self.assertEqual(add("--replace")[0], 0)
+        self.assertEqual((asked["renew"], asked["ssh"]), (True, "dev@green.example"))
+        # One that was taken out gives its name away.
+        (self.base / "config.json").unlink()
+        asked["state"] = "out"
+        self.assertEqual(add()[0], 0)
 
     def test_what_goes_wrong_says_what_to_do(self):
         def add(*more):

@@ -73,6 +73,15 @@ class ShowTest(ClientBase):
         self.assertEqual((code, out), (0, ""))
         self.assertIn("--all", err)
 
+    def test_jobs_whose_fate_is_not_known(self):
+        self.three()
+        self.pool.change(412, state="unknown", unknown=True)
+        self.pool.change(413, state="lost", ended=time.time(), why="A lost machine may have run it since the last copy.")
+        code, out, _ = self.client("ps", "--state", "unknown")
+        self.assertEqual((code, [line.split()[:3] for line in out.splitlines()[1:]]), (0, [["412", "unknown", "blue"]]))
+        rows = [line.split() for line in self.client("ps")[1].splitlines()]
+        self.assertEqual([row[1] for row in rows if row[0] == "413"], ["lost"])
+
     def test_logs(self):
         self.pool.run_all(log=b"".join(b"%d\n" % n for n in range(5000)), exit=4)
         self.client("run", "--", "x")

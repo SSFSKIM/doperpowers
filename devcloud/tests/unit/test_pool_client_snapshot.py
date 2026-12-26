@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from pool_standin import ClientBase, git
-from pool.client import snapshot
+from pool.client import index, snapshot
 from pool.client.repository import Repository
 
 
@@ -155,6 +155,218 @@ class SnapshotTest(ClientBase):
         with mock.patch.dict(os.environ, {"GIT_DIR": str(self.work / ".git"), "GIT_INDEX_FILE": str(self.tmp / "none")}):
             self.assertIn("new", self.arrived(self.submit()))
         self.assertFalse((self.tmp / "none").exists())
+
+    def another(self):
+        """A second repository, of another project, that tracks what the first one ignores."""
+        other = self.tmp / "other"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "main")
+        git(other, "remote", "add", "origin", "git@example.com:some/other.git")
+        (other / "ignored.txt").write_text("theirs\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "other")
+        return other
+
+    def test_another_repository_in_the_environment_mixes_nothing_in(self):
+        other = self.another()
+        (self.work / ".gitignore").write_text("ignored.txt\n")
+        (self.work / "ignored.txt").write_text("private\n")
+        for selected in ({"GIT_DIR": str(other / ".git")}, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)},
+                         {"GIT_CONFIG": str(other / ".git/config")}):
+            for argv in (("run", "--detach", "--", "true"), ("ps",)):
+                with mock.patch.dict(os.environ, selected):
+                    command = self.command(*argv)
+                _, err = command.communicate(timeout=20)
+                self.assertEqual(command.returncode, 0, err)
+            asked = self.job()["submission"]
+            self.assertEqual((asked["project"], asked["worktree"]), ("someone/thing", "work"), selected)
+            self.assertEqual(sorted(self.arrived(asked)), [".gitignore", "main.c"])
+            self.assertIn("project=someone/thing", self.pool.asked[-1][1])
+
+    # --- the bytes on the disk ---
+
+    def filtered(self, **ways):
+        """`*.dat` goes through a filter that writes down that it ran."""
+        for name, value in {"clean": f"touch '{self.tmp}/ran'; tr a-z A-Z", "smudge": "tr A-Z a-z", **ways}.items():
+            git(self.work, "config", f"filter.up.{name}", value)
+        (self.work / ".gitattributes").write_text("*.dat filter=up\n")
+
+    def test_a_filtered_file_goes_as_it_lies_here(self):
+        self.filtered(required="true")
+        (self.work / "same.dat").write_text("same\n")
+        (self.work / 'odd "a\nb.dat').write_text("odd\n")
+        (self.work / '"q\\.dat').write_text("quoted\n")
+        (self.work / "edited.dat").write_text("before\n")
+        for path in self.work.glob("*.dat"):
+            os.utime(path, (1_700_000_000, 1_700_000_000))      # written this second, git would look at them again
+        self.commit()
+        self.assertEqual(git(self.work, "show", "HEAD:same.dat"), b"SAME\n")
+        (self.tmp / "ran").unlink()
+        want = {"same.dat": b"same\n", 'odd "a\nb.dat': b"odd\n", '"q\\.dat': b"quoted\n", "edited.dat": b"before\n"}
+        asked = self.submit()
+        self.assertEqual({path: body for path, (_, body) in self.arrived(asked).items() if path in want}, want)
+        self.assertFalse(asked["dirty"])        # nobody edited anything
+        (self.work / "edited.dat").write_text("edited\n")
+        (self.work / "new.dat").write_text("new\n")
+        (self.work / "same.dat").chmod(0o755)
+        for _ in range(2):
+            asked = self.submit()
+            self.assertTrue(asked["dirty"])
+            got = self.arrived(asked)
+            self.assertEqual((got["same.dat"], got["edited.dat"][1], got["new.dat"][1]),
+                             (("100755", b"same\n"), b"edited\n", b"new\n"))
+        self.assertFalse((self.tmp / "ran").exists())
+
+    def test_a_filter_that_is_a_process_and_one_of_this_clone_alone(self):
+        self.filtered(process="false", required="true")
+        (self.work / ".gitattributes").rename(self.work / ".git/info/attributes")
+        (self.work / "a.dat").write_text("new\n")
+        self.assertEqual(self.arrived(self.submit())["a.dat"][1], b"new\n")
+
+    def test_a_filtered_file_is_read_once(self):
+        self.filtered()
+        path = self.work / "a.dat"
+        path.write_text("same\n")
+        self.commit()
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        asked = self.submit()
+        with mock.patch.object(Repository, "git", autospec=True, side_effect=Repository.git) as git_asked:
+            self.assertEqual(self.submit()["commit"], asked["commit"])
+        self.assertNotIn("hash-object", [call.args[1] for call in git_asked.call_args_list])
+        path.write_text("else\n")
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        self.assertEqual(self.arrived(self.submit())["a.dat"][1], b"else\n")
+        # What is remembered is worth nothing without its objects.
+        [store] = [path for path in (self.tmp / "cache/devcloud/pool").iterdir() if (path / "objects").exists()]
+        for objects in (store / "objects").glob("??"):
+            subprocess.run(["rm", "-rf", str(objects)], check=True)
+        self.assertEqual(self.arrived(self.submit())["a.dat"][1], b"else\n")
+
+    def test_line_ends_encodings_and_ids_go_as_they_lie_here(self):
+        (self.work / ".gitattributes").write_text("*.bat text eol=crlf\n*.txt text\n*.id ident\n*.u16 working-tree-encoding=UTF-16\n")
+        want = {"run.bat": b"a\r\nb\r\n", "mixed.txt": b"a\r\nb\n", "plain.txt": b"a\n", "x.id": b"$Id: 12 $\n",
+                "wide.u16": "\u4e00a".encode("utf-16")}
+        for name, body in want.items():
+            (self.work / name).write_bytes(body)
+        for prepare in (lambda: None, self.commit):         # untracked, and unchanged since the commit
+            prepare()
+            got = self.arrived(self.submit())
+            self.assertEqual({name: got[name][1] for name in want}, want)
+        self.assertEqual(git(self.work, "show", "HEAD:run.bat"), b"a\nb\n")
+        # Git still holds what the attributes made that were there when it was committed.
+        (self.work / ".gitattributes").write_text("")
+        self.assertEqual(self.arrived(self.submit())["run.bat"][1], want["run.bat"])
+        (self.work / ".gitattributes").unlink()
+        self.assertEqual(self.arrived(self.submit())["run.bat"][1], want["run.bat"])
+
+    def test_line_ends_this_mac_converts_go_as_they_lie_here(self):
+        git(self.work, "config", "core.autocrlf", "input")
+        (self.work / "dos").write_bytes(b"a\r\nb\r\n")
+        self.commit()
+        self.assertEqual(git(self.work, "show", "HEAD:dos"), b"a\nb\n")
+        self.assertEqual(self.arrived(self.submit())["dos"][1], b"a\r\nb\r\n")
+
+    def test_a_repository_without_any_of_this_starts_no_program_for_it(self):
+        (self.work / ".gitattributes").write_text("# text=auto\n*.c diff=cpp linguist-generated -text\n")
+        self.commit()
+        (self.work / "main.c").write_text("edited\n")
+        with mock.patch.object(Repository, "git", autospec=True, side_effect=Repository.git) as asked:
+            self.submit()
+        self.assertEqual([call.args[1] for call in asked.call_args_list], ["add", "write-tree", "pack-objects"])
+
+    def test_line_ends_that_are_the_same_cost_one_look(self):
+        (self.work / ".gitattributes").write_text("* text=auto\n")
+        self.commit()
+        self.submit()
+        (self.work / "main.c").write_text("edited\n")
+        with mock.patch.object(Repository, "git", autospec=True, side_effect=Repository.git) as asked:
+            self.submit()
+        self.assertEqual([call.args[1] for call in asked.call_args_list], ["add", "write-tree", "pack-objects"])
+        (self.work / "main.c").write_bytes(b"edited\r\n")
+        self.assertEqual(self.arrived(self.submit())["main.c"][1], b"edited\r\n")
+
+    # --- files git is told not to look at ---
+
+    def marks(self, version):
+        for name in ("assumed", "assumed-gone", "skipped", "skipped-gone", "same", "sub/below-a", "sub/below-b"):
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("old\n")
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "marks")
+        git(self.work, "update-index", "--index-version", str(version), "--force-write-index")
+        git(self.work, "update-index", "--assume-unchanged", "assumed", "assumed-gone", "same")
+        git(self.work, "update-index", "--skip-worktree", "skipped", "skipped-gone", "sub/below-b")
+        for name in ("assumed", "skipped", "sub/below-b"):
+            (self.work / name).write_text("new\n")
+        for name in ("assumed-gone", "skipped-gone"):
+            (self.work / name).unlink()
+        self.assertEqual(git(self.work, "status", "--porcelain"), b"")
+
+    def test_marked_files_go_as_they_lie_here(self):
+        for version in (2, 4):
+            with self.subTest(version):
+                self.marks(version)
+                before = (self.work / ".git/index").read_bytes()
+                self.assertEqual(before[7], 3 if version == 2 else 4)
+                asked = self.submit()
+                got = self.arrived(asked)
+                self.assertEqual({name: got[name][1] for name in ("assumed", "skipped", "same", "sub/below-a", "sub/below-b")},
+                                 {"assumed": b"new\n", "skipped": b"new\n", "same": b"old\n", "sub/below-a": b"old\n",
+                                  "sub/below-b": b"new\n"})
+                self.assertEqual([name for name in got if "gone" in name], [])
+                self.assertTrue(asked["dirty"])
+                self.assertEqual((self.work / ".git/index").read_bytes(), before)
+                git(self.work, "update-index", "--no-assume-unchanged", "assumed", "assumed-gone", "same")
+                git(self.work, "update-index", "--no-skip-worktree", "skipped", "skipped-gone", "sub/below-b")
+
+    def test_names_longer_than_the_index_says(self):
+        for hashed, form in ((20, "sha1"), (32, "sha256")):
+            repo = self.tmp / form
+            repo.mkdir()
+            git(repo, "init", "-q", f"--object-format={form}")
+            blob = git(repo, "hash-object", "-w", "--stdin", input=b"12345").decode().strip()
+            names = ["a", "b" * 4094, "c" * 4095, "d" * 5003, "e"]
+            for version in ("2", "4"):
+                git(repo, "update-index", "--index-version", version, "--index-info",
+                    input="".join(f"100644 {blob}\t{name}\n" for name in names).encode())
+                git(repo, "update-index", "--skip-worktree", "c" * 4095, "e")
+                data = (repo / ".git/index").read_bytes()
+                found, apart = index.marked(data, hashed)
+                self.assertEqual((len(found), apart), (2, False))
+                self.assertEqual([(entry[0].decode(), entry[3]) for entry in index.files(data, hashed)],
+                                 [(name, blob) for name in names])
+                (repo / ".git/index").write_bytes(index.unmarked(data, found, hashed))
+                self.assertEqual({line[0] for line in git(repo, "ls-files", "-v").decode().splitlines()}, {"H"})
+                git(repo, "fsck")
+
+    def test_marks_in_a_split_index(self):
+        git(self.work, "config", "core.splitIndex", "true")
+        self.marks(2)
+        git(self.work, "update-index", "--split-index")
+        got = self.arrived(self.submit())
+        self.assertEqual((got["assumed"][1], got["skipped"][1], "skipped-gone" in got), (b"new\n", b"new\n", False))
+
+    def test_a_sparse_checkout_goes_as_it_is(self):
+        for path in ("in/a", "out/a", "out/deep/b"):
+            (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / path).write_text("x\n")
+        self.commit()
+        for sparse in ("--no-sparse-index", "--sparse-index"):
+            with self.subTest(sparse):
+                git(self.work, "sparse-checkout", "set", "--cone", sparse, "in")
+                self.assertFalse((self.work / "out").exists())
+                (self.work / "in/a").write_text("edited\n")
+                got = self.arrived(self.submit())
+                self.assertEqual({path: body for path, (_, body) in got.items() if "/" in path}, {"in/a": b"edited\n"})
+                self.assertIn("main.c", got)
+                (self.work / "out/deep").mkdir(parents=True)
+                (self.work / "out/deep/b").write_text("put here by hand\n")
+                self.assertEqual(self.arrived(self.submit())["out/deep/b"][1], b"put here by hand\n")
+                git(self.work, "checkout", "-q", "-f", "main")
+                subprocess.run(["rm", "-rf", str(self.work / "out")], check=True)
+                git(self.work, "sparse-checkout", "disable")
+                git(self.work, "checkout", "-q", "-f", "main")
 
     def test_no_hook_of_the_repository_runs(self):
         hook = self.work / ".git/hooks/post-index-change"
@@ -329,10 +541,26 @@ class SnapshotTest(ClientBase):
         self.assertIn("large", self.arrived(self.submit()))
         self.assertLess(time.time() - (store / "objects/info/alternates").stat().st_mtime, 60)
 
+    def test_a_project_name_never_carries_the_origins_password(self):
+        git(self.work, "remote", "set-url", "origin", "https://user:synthetic@example.com/thing.git")
+        self.refused("--project owner/repo")
+        self.assertNotIn("synthetic", self.client("run", "--detach", "--", "true")[2])
+        self.client("ps")
+        self.assertNotIn("synthetic", str(self.pool.asked))
+        self.assertEqual(self.submit("--project", "someone/thing")["project"], "someone/thing")
+
     def test_project_names(self):
         from pool.client.common import project_of
         for url in ("git@host:own/repo.git", "https://u:p@host/own/repo", "ssh://git@host:22/own/repo.git\n", "/x/own/repo/"):
             self.assertEqual(project_of(url), "own/repo", url)
+        for url, name in (("host:own/repo", "own/repo"), ("[::1]:own/repo.git", "own/repo"), ("../own/repo", "own/repo"),
+                          ("https://host/own/repo.git?token=se/cret", "own/repo"), ("https://host/own/repo#a/b", "own/repo")):
+            self.assertEqual(project_of(url), name, url)
+        # A server that has the repository at its root: what stands before it is no owner, and may be a secret.
+        for url in ("https://user:synthetic@host/repo.git", "https://synthetic@host/repo", "ssh://git@host:22/repo",
+                    "https://host/repo?a=b/synthetic", "https://host/repo#x/synthetic", "user:synthetic@host/repo",
+                    "https://user:syn/thetic@host/repo", "x::https://user:synthetic@host/repo", "git@host:repo", "../repo"):
+            self.assertIsNone(project_of(url), url)
         self.assertIsNone(project_of(""))
         self.assertIsNone(project_of(str(pathlib.PurePath("repo"))))
 

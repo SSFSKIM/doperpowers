@@ -53,7 +53,7 @@ def parser():
     p.add_argument("--gpu", action="store_true")
     p.add_argument("--gpu-gb", type=figure, metavar="N")
     p.add_argument("--alone", action="store_true", help="nothing else on its machine, for timings")
-    p.add_argument("--risky", action="store_true", help="alone on its GPU: for a program not yet seen to run clean")
+    p.add_argument("--risky", action="store_true", help="a GPU to itself: for a program not yet seen to run clean")
     p.add_argument("--on", metavar="MACHINE|KIND")
     p.add_argument("--os", choices=("linux", "macos"), default="linux")
     p.add_argument("--after", action="append", default=[], metavar="JOB[:PATH]",
@@ -76,7 +76,8 @@ def parser():
     p.add_argument("job", nargs="*", type=int)
     p.add_argument("--all", action="store_true", help="every project's")
     p.add_argument("--project", metavar="OWNER/REPO")
-    p.add_argument("--state", choices=("queued", "granted", "running", "finished", "cancelled", "lost"))
+    p.add_argument("--state", choices=("queued", "granted", "running", "unknown", "finished", "cancelled", "lost"),
+                   help="unknown: on a machine that is not heard from")
     p.add_argument("--limit", type=int, default=20)
     shows(p)
     p = verb("logs", "a job's output so far, or with -f to its end")
@@ -115,6 +116,7 @@ def parser():
     p.add_argument("--kind", metavar="TEXT", help="what `run --on` can call machines like this one")
     p.add_argument("--owner", metavar="TEXT")
     p.add_argument("--renew", action="store_true", help="give it a new token")
+    p.add_argument("--replace", action="store_true", help="put it in the place of the machine of that name, which is gone for good")
     p.add_argument("--wait", type=int, default=60, help="seconds to wait for its first report")
     p = verb("pool", "set up the coordinator, and this Mac to use it")
     p.add_argument("action", choices=("coordinator",))
@@ -128,7 +130,8 @@ def here(given):
     if given:
         return given
     import subprocess
-    done = subprocess.run(["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True)
+    from .repository import environment
+    done = subprocess.run(["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True, env=environment())
     return project_of(done.stdout)
 
 

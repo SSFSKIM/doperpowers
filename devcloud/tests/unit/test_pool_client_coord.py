@@ -1,6 +1,8 @@
 """The client against the coordinator itself (pool/coord), with a machine that reports and takes nothing: what the
 stand-in of the client's other tests assumes of it."""
 
+import contextlib
+import io
 import json
 import threading
 import time
@@ -8,6 +10,9 @@ import time
 import _path  # noqa: F401
 from pool_standin import ClientBase, git
 from pool import wire
+from pool.client import run
+from pool.client.common import ClientError
+from pool.client.link import Link
 from pool.coord.server import Server
 from pool.coord.store import Store
 
@@ -15,7 +20,7 @@ from pool.coord.store import Store
 class CoordinatorTest(ClientBase):
     def setUp(self):
         super().setUp()
-        store = Store(self.tmp / "state")
+        store = self.store = Store(self.tmp / "state")
         self.addCleanup(store.close)
         server = Server(("127.0.0.1", 0), store)
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
@@ -72,6 +77,24 @@ class CoordinatorTest(ClientBase):
         self.assertEqual((code, out), (5, "built\n"), err)
         self.assertRegex(err, rf"^job {first} on blue: exit 5; used 5 of 8 cores, 9\.5 of 16 GB; waited \S+, prepared a fresh "
                               r"tree \S+, ran 30s\n$")
+
+    def test_a_machine_that_is_not_heard_from(self):
+        """What the client reads of one, and that its name isn't given away while it may be at work."""
+        number = self.client("run", "--detach", "--cores", "1", "--gb", "1", "--", "x")[1].strip()
+        link = Link(self.url, json.loads(self.settings.read_text())["token"])
+        self.addCleanup(link.close)
+        renew = {"name": "blue", "ssh": "dev@green", "renew": True}
+        with self.assertRaises(ClientError) as no:
+            link.call("POST", "/v1/machines", renew)
+        self.assertEqual(no.exception.code, 240)
+        self.assertIn("devcloud machines <name> --state out", str(no.exception))
+        self.store.clock = lambda: time.time() + 60
+        code, out, _ = self.client("ps", "--state", "unknown")
+        self.assertEqual((code, out.splitlines()[1].split()[:3]), (0, [number, "unknown", "blue"]))
+        said, stream = io.StringIO(), run.Follow(link, int(number), out=io.BytesIO())
+        with contextlib.redirect_stderr(said):
+            stream.once(0)
+        self.assertIn(f"job {number} is on blue, which has not been heard from", said.getvalue())
 
     def test_its_refusals(self):
         code, _, err = self.client("run", "--detach", "--cores", "99", "--", "x")

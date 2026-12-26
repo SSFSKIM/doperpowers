@@ -63,6 +63,15 @@ if sys.argv[1:2] and sys.argv[1] in ("run", "ps", "logs", "get", "cancel", "top"
     if not os.path.isdir(os.path.join(os.path.dirname(HERE), "pool")):
         print(f"devcloud {sys.argv[1]}: the pool's commands are not on a devcloud host yet; run it from a Mac", file=sys.stderr)
         sys.exit(240)
+    # That this Python starts, for bin/devcloud, which then needn't try it the next time.
+    started, python = os.environ.pop("DEVCLOUD_STARTED", ""), os.environ.pop("DEVCLOUD_PYTHON", "")
+    if started and python:
+        try:
+            os.makedirs(os.path.dirname(started), exist_ok=True)
+            with open(started, "w") as f:
+                f.write(python + "\n")
+        except OSError:
+            pass
     sys.path.insert(0, os.path.dirname(HERE))
     from pool.client import cli
     sys.exit(cli.main(sys.argv[1:]))

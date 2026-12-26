@@ -9,7 +9,7 @@ import signal
 import sys
 import time
 
-from .common import (LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, cache, clock, number, seconds, session,
+from .common import (LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, clock, number, pending, seconds, session,
                      settings, span)
 from .repository import Reading, Repository
 
@@ -105,8 +105,8 @@ def request(args, command):
         if not inside(path):
             raise ClientError(REFUSED, f"--out {path}: name a file or directory below the checkout, such as build/report")
     return {"command": shell_line(command), "name": args.name or "", "by": session(),
-            "needs": {"cores": args.cores, "gb": args.gb, "gpu": args.gpu or args.gpu_gb is not None, "gpu_gb": args.gpu_gb,
-                      "alone": args.alone, "risky": args.risky, "os": args.os},
+            "needs": {"cores": args.cores, "gb": args.gb, "gpu": args.gpu or args.risky or args.gpu_gb is not None,
+                      "gpu_gb": args.gpu_gb, "alone": args.alone, "risky": args.risky, "os": args.os},
             "limit_s": seconds(args.limit) if args.limit else None, "background": args.background, "once": args.once,
             "on": args.on, "after": [dict(zip(("job", "path"), named_job(text))) for text in args.after],
             "in": args.within, "out": [os.path.normpath(path) for path in args.out], "env": environment(args.env)}
@@ -115,16 +115,12 @@ def request(args, command):
 def submission(args, asked, repo, snap):
     project = args.project or repo.project
     if not project:
-        raise ClientError(REFUSED, "this repository has no origin to name its project by. Name it: --project owner/repo")
+        raise ClientError(REFUSED, "this repository's origin names no owner/repo for its project. Name it: --project owner/repo")
     return {"key": args.key or os.urandom(16).hex(), "project": project, "worktree": repo.worktree, "commit": snap.commit,
             "base": snap.base, "dirty": snap.dirty, "cwd": repo.cwd, **asked}
 
 
 # --- handing it over -------------------------------------------------------------------------------------------------
-
-def _pending(key):
-    return cache() / "pending" / f"{key}.json"
-
 
 class Handover:
     """One submission until it has an id: repeated under its key, and kept for a later command when no answer comes."""
@@ -152,8 +148,7 @@ class Handover:
                                          more=pack if size > JOINED else None, timeout=30 + size / 50_000)[1]
                     job = json.loads(data)
                     Later.hold()
-                    self.snap.store.remember(url, [c for c in (self.snap.commit, self.snap.base) if c] + self.snap.known)
-                    _pending(key).unlink(missing_ok=True)
+                    self._settled(url, key)
                     return job
                 except wire.WireError as error:
                     if error.code == "need-source" and missed < 2:
@@ -171,13 +166,21 @@ class Handover:
                 until = time.monotonic() + SUBMIT_S
                 say(f"no answer from the coordinator ({problem}); repeating it for {span(SUBMIT_S)}, key {key}")
             if time.monotonic() + pause > until:
-                self.keep()
                 raise ClientError(UNREACHABLE, f"no answer from the coordinator ({problem}), so whether the job exists is "
-                                               f"not known. {self.again()}")
+                                               f"not known. {self.keep()}")
             if size > JOINED:       # it may all be there: ask before it is sent again
                 held = None
             time.sleep(pause)
             pause = min(5, pause * 2)
+
+    def _settled(self, url, key):
+        """What makes the next one cheaper. The job exists by now: a full disk must not keep its number from who asked, who
+        would then make a second one."""
+        try:
+            self.snap.store.remember(url, [c for c in (self.snap.commit, self.snap.base) if c] + self.snap.known)
+            pending(key).unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def no(self, error):
         from .link import refusal
@@ -192,14 +195,16 @@ class Handover:
         return refusal(error)
 
     def keep(self):
-        """The submission on disk, so that this one can be sent again though the worktree goes on."""
-        path = _pending(self.asked["key"])
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
-            json.dump({"submission": self.asked, "repository": self.snap.repo.record()}, f)
-
-    def again(self):
-        return f"To learn it, or to submit what the worktree was then: devcloud run --key {self.asked['key']}"
+        """The submission on disk, so that this one can be sent again though the worktree goes on; returns how."""
+        key = self.asked["key"]
+        try:
+            path = pending(key)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+                json.dump({"submission": self.asked, "repository": self.snap.repo.record()}, f)
+        except OSError as error:
+            return f"It can't be kept for later ({error.strerror}). To learn it, run the same command with --key {key}"
+        return f"To learn it, or to submit what the worktree was then: devcloud run --key {key}"
 
 
 def _kept(args, command):
@@ -209,7 +214,7 @@ def _kept(args, command):
     if not re.fullmatch(r"[0-9a-f]{32}", args.key):
         raise ClientError(REFUSED, "--key takes 32 hexadecimal digits: the key an earlier run printed, or 128 random bits")
     try:
-        record = json.loads(_pending(args.key).read_text())
+        record = json.loads(pending(args.key).read_text())
     except FileNotFoundError:
         if command:
             return None
@@ -271,9 +276,8 @@ def _hand(handover):
     except Left:
         if not handover.sent:
             raise
-        handover.keep()
         raise ClientError(LEFT, "stopped before the coordinator answered, so whether the job exists is not known. "
-                                + handover.again()) from None
+                                + handover.keep()) from None
 
 
 # --- following it ----------------------------------------------------------------------------------------------------
@@ -299,7 +303,7 @@ def standing(job):
         return f"{name} waits: {why(job.get('reason'))}{late}"
     if state in OVER:
         return f"{name}: {outcome(job)}"
-    if job.get("unknown"):
+    if job.get("unknown") or state == "unknown":      # a stream says it by the state alone
         return f"{name} is on {machine}, which has not been heard from; what it did is known when {machine} is back"
     return f"{name} goes to {machine}" if state == "granted" else f"{name} runs on {machine}"
 
@@ -349,6 +353,7 @@ class Follow:
         over = lost = None
         pause, told = 0.5, False
         while True:
+            at = self.at
             try:
                 if self.once(0 if over else WAIT_S):
                     return
@@ -356,12 +361,14 @@ class Follow:
                     say("the coordinator answers again")
                 lost, pause, told = None, 0.5, False
                 if self.end is not None:            # over, its last output still on the way from the machine
-                    before, over = over, over or time.monotonic()
+                    if over is None or self.at > at:        # it comes in pieces: only a standstill is waited out
+                        over = time.monotonic()
+                        continue
                     if time.monotonic() - over > REST_S:
                         say("the last bytes of the output have not arrived; look later with: "
                             f"devcloud logs --from {self.at} {self.job}")
                         return
-                    time.sleep(1 if before else 0)
+                    time.sleep(1)
                 continue
             except wire.WireError as error:
                 if error.status < 500:
@@ -441,7 +448,9 @@ def outcome(job):
     if kind == "gpu-fault":
         return "ended by a fault on its GPU; run it again with --risky, which gives it the card alone"
     if job["state"] == "lost" and not job.get("began"):
-        return f"did not run: {(job.get('why') or 'the coordinator has not said why').rstrip('. ')}"
+        # Not "did not run": a machine can start a command and be lost before it says so.
+        return f"lost, not known to have run: {(job.get('why') or 'the coordinator has not said why').rstrip('. ')}. " \
+               "Run it again if a second run is safe"
     if job["state"] == "lost" or kind == "interrupted":
         return f"lost: {(job.get('why') or 'its machine restarted while it ran').rstrip('. ')}. Run it again if that is safe"
     if end.get("exit") is not None:

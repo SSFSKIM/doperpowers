@@ -5,16 +5,30 @@
 # commands (status, the jobs, the lifecycle) keep their root-only behavior.
 # Builtins only until Python is found.
 here="$(cd "${BASH_SOURCE[0]%/*}" && pwd -P)" || exit 1
+
+# Each Python is tried before it is used, since a name on PATH can be a wrapper
+# or a build that doesn't start. That costs a start of Python, so the pool's
+# commands skip it for the one that started last: boot/devcloud leaves its path
+# in $started. It is taken out while that one starts, so one that has stopped
+# working fails once and is tried again like the others. python3 can become
+# another version and a shim answers by folder: those are always tried.
+started=
+case ${1-} in
+  run | ps | logs | get | cancel | top | machines | ssh | first | add | pool)
+    [ -z "${XDG_CACHE_HOME:-}${HOME:-}" ] || started="${XDG_CACHE_HOME:-$HOME/.cache}/devcloud/python" ;;
+esac
+shopt -s execfail
 for py in python3.14 python3.13 python3.12 python3.11 python3; do
-  # A name that says its version needs no try, which costs one more start of Python; python3 does, and
-  # so does a version manager's shim, which answers to names it has nothing for.
   found="$(type -P "$py")" || continue
+  last=
   case $py:$found in
     python3:* | *shims/*) ;;
-    *) DEVCLOUD_BIN="$here/devcloud" exec "$found" "$here/../boot/devcloud" "$@" ;;
+    *) [ -z "$started" ] || { read -r last <"$started"; } 2>/dev/null ;;
   esac
-  if "$py" -ISc 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
-    DEVCLOUD_BIN="$here/devcloud" exec "$py" "$here/../boot/devcloud" "$@"
+  if [ "$last" = "$found" ] && { : >"$started"; } 2>/dev/null ||
+    "$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    DEVCLOUD_BIN="$here/devcloud" DEVCLOUD_STARTED="$started" DEVCLOUD_PYTHON="$found" \
+      exec "$found" "$here/../boot/devcloud" "$@"
   fi
 done
 

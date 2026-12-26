@@ -131,6 +131,66 @@ class EntryTest(unittest.TestCase):
         self.assertIn("Python 3.11", done.stderr)
 
 
+class PythonEntryTest(unittest.TestCase):
+    """bin/devcloud goes past a name on PATH that is no working Python. The pool's commands don't try the one again that
+    started last."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="devcloud-python-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.good("python3")
+
+    def program(self, name, text):
+        path = self.bin / name
+        path.unlink(missing_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def good(self, name):
+        self.program(name, f"#!/bin/sh\necho {name} >> '{self.tmp}/starts'\nexec '{sys.executable}' \"$@\"\n")
+
+    def run_launcher(self, *argv):
+        (self.tmp / "starts").unlink(missing_ok=True)
+        done = subprocess.run(["/bin/bash", str(_path.DEVCLOUD / "bin/devcloud"), *argv],
+                              env={"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.tmp)}, capture_output=True, text=True,
+                              timeout=60)
+        starts = self.tmp / "starts"
+        return done.returncode, done.stdout + done.stderr, starts.read_text().split() if starts.exists() else []
+
+    def test_a_python_that_does_not_start_is_passed(self):
+        for broken in ("#!/bin/sh\nexit 127\n", "#!/nowhere/python\n", None):
+            if broken:
+                self.program("python3.14", broken)
+            else:
+                (self.bin / "python3.14").unlink()
+                (self.bin / "python3.14").symlink_to("/usr/bin/false")
+            code, said, _ = self.run_launcher("vm", "owned-by", "@abcd1234")
+            self.assertEqual(code, 6, said)
+            self.assertIn("no seed key", said)
+            code, said, _ = self.run_launcher("ps", "--help")
+            self.assertEqual(code, 0, said)
+            self.assertIn("usage: devcloud ps", said)
+
+    def test_the_pools_commands_try_a_python_once(self):
+        self.good("python3.14")
+        self.assertEqual(self.run_launcher("ps", "--help")[::2], (0, ["python3.14"] * 2))
+        self.assertEqual(self.run_launcher("ps", "--help")[::2], (0, ["python3.14"]))
+        self.assertEqual(self.run_launcher("vm", "ls")[2], ["python3.14"] * 2)
+        # It breaks: one command ends with it, the next has gone on.
+        self.program("python3.14", "#!/bin/sh\nexit 127\n")
+        self.assertEqual(self.run_launcher("ps", "--help")[0], 127)
+        self.assertEqual(self.run_launcher("ps", "--help")[::2], (0, ["python3"] * 2))
+        # A shim answers by the folder it is asked in, so it is always tried.
+        shims = self.tmp / "shims"
+        self.bin.rename(shims)
+        self.bin = shims
+        self.good("python3.14")
+        for _ in range(2):
+            self.assertEqual(self.run_launcher("ps", "--help")[::2], (0, ["python3.14"] * 2))
+
+
 class OwnedByEntryTest(unittest.TestCase):
     """`vm owned-by` through the real launcher, in an isolated HOME and PATH.
     With a Python 3.11+ the driver decides; without one the launcher answers 6

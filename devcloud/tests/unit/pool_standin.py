@@ -189,6 +189,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(list(server.machines.values()))
             asked = json.loads(body)
             new = asked["name"] not in server.machines
+            held = server.machines.get(asked["name"], {})
+            if asked.get("renew") and held.get("state") != "out" and time.time() - (held.get("heard") or 0) < 45:
+                return self.no(409, "machine-in-use", f"{asked['name']} was heard a moment ago.")
             server.machines.setdefault(asked["name"], {"state": "open", "heard": None}).update(asked)
             return self.answer({"token": "runner-token"} if new or asked.get("renew") else {})
         if words[0] == "machines":
