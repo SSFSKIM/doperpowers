@@ -143,6 +143,18 @@ def words_of(e):
     return "%s: %s" % (type(e).__name__, text) if text else type(e).__name__
 
 
+@contextlib.contextmanager
+def timed(name):
+    """A step that took a while, in the worker's log: where a session's standing still went."""
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        took = time.monotonic() - began
+        if took >= 0.3:
+            print("%s %s took %.1f s" % (time.strftime("%H:%M:%S"), name, took), flush=True)
+
+
 class Lease(threading.Thread):
     def __init__(self, renew):
         super().__init__(name="lease", daemon=True)
@@ -200,7 +212,8 @@ class Worker:
     def call(self, name, *a, **k):
         """A part's function by its name, a fault point behind it."""
         part, _, fn = name.partition(".")
-        got = getattr(getattr(self.P, part), fn)(*a, **k) if fn else getattr(self.P, part)(*a, **k)
+        with timed(name):
+            got = getattr(getattr(self.P, part), fn)(*a, **k) if fn else getattr(self.P, part)(*a, **k)
         J.fault("%s.call.%s" % (self.j.tag, name))
         return got
 
@@ -267,6 +280,7 @@ class Worker:
         while True:
             proof = self.P.gate.proof(s, op) or {}
             if good(proof):
+                print("%s it holds" % time.strftime("%H:%M:%S"), flush=True)
                 return proof
             if time.monotonic() > until or not self.P.engine.running(s):
                 self.P.engine.end(s)
@@ -345,7 +359,8 @@ class Source(Worker):
         until = time.monotonic() + TIMES["link_wait"]
         while True:
             try:
-                got = fn(*a, **k)
+                with timed(name):
+                    got = fn(*a, **k)
                 break
             except Exception as e:  # noqa: BLE001 — a lost link by either name; anything else goes on up
                 if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost" or time.monotonic() > until:
