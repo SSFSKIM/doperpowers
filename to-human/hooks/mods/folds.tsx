@@ -3,6 +3,7 @@ import type { EngineInterface, On, SessionAppendInput } from 'claude-code'
 import type { FoldRun, Folds, OpenFold, OpenFoldLast, StoredFolds } from '../../types/to-human'
 import { MESSAGE_TOOL, RELAYED, REPLY, isMadeUp, relayedRow } from './message'
 import type { PromptRowProps, View } from './to-human'
+import { SPAWN_THREAD } from './spawned'
 import { isApiError, isMawsDrawing, isRead, isSpawn, parse, placeAt, promptRow } from './to-human'
 
 /**
@@ -27,12 +28,15 @@ export type KeptRow = Pick<SessionAppendInput, 'door' | 'origin' | 'uuid' | 'age
  * What one kept row does to the runs, block by block in order: a note, a call
  * or a delivery joins the open run (a call's row known by its call's id, any
  * other by the row's), a result joins its call's run wherever that stands,
- * and a read row closes the open run. `end` is the main conversation's
+ * and a read row closes the open run. A thread asked for (`thread`) is
+ * neither until its result says which: read once it was started, a call of
+ * the run where it was refused (`settled`). `end` is the main conversation's
  * turn's end, which no row stands for.
  */
 export type Step =
   | { kind: 'note'; id: string; text: string }
-  | { kind: 'call'; id: string; tool: string; input: unknown }
+  | { kind: 'call'; id: string; tool: string; input: unknown; isBehind?: true }
+  | { kind: 'thread'; id: string; input: unknown }
   | { kind: 'delivery'; id: string; text: string }
   | { kind: 'result'; call: string; text: string; isError: boolean }
   | { kind: 'read'; id: string }
@@ -102,6 +106,7 @@ function responseSteps(row: KeptRow, spawns: Set<string>): Step[] {
       return parsed.spans.length === 0 ? [note] : parsed.hasRecord ? [{ kind: 'read', id: row.uuid }, note] : [{ kind: 'read', id: row.uuid }]
     }
     if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+      if (block.name === SPAWN_THREAD) return [{ kind: 'thread', id: block.id, input: block.input }]
       if (!isRead(block.name)) return [{ kind: 'call', id: block.id, tool: block.name, input: block.input }]
       if (isSpawn(block.name)) spawns.add(block.id)
       return [{ kind: 'read', id: block.id }]
@@ -417,9 +422,11 @@ export type Tracker = {
   runOfCall: Map<string, Run>
   /** The spawns the report shows (`stepsOf`). */
   spawns: Set<string>
+  /** The threads asked for and not yet answered, by their calls' ids: the input, and the run open at the call with its last row then. */
+  threads: Map<string, { input: unknown; run: Run | null; last?: string }>
 }
 
-export const newTracker = (): Tracker => ({ closed: [], open: null, runOfCall: new Map(), spawns: new Set() })
+export const newTracker = (): Tracker => ({ closed: [], open: null, runOfCall: new Map(), spawns: new Set(), threads: new Map() })
 
 const newRun = (id: string): Run => ({ first: id, last: id, isLive: true, running: new Set(), isWhole: true, generation: 0, digest: newDigest() })
 
@@ -456,6 +463,26 @@ const join = (run: Run, part: string) => {
 }
 
 /**
+ * What a step does to the runs once a thread's call and its result are
+ * resolved. The call does nothing. The result of one started closes the run
+ * that was open at the call, unless a row joined that run since (a call beside
+ * it in the same response), which no longer ends there. The result of one
+ * refused puts the call into the open run, `isBehind` a row that joined it since.
+ */
+function settled(tracker: Tracker, step: Step): Exclude<Step, { kind: 'thread' }>[] {
+  if (step.kind === 'thread') {
+    tracker.threads.set(step.id, { input: step.input, run: tracker.open, ...(tracker.open !== null && { last: tracker.open.last }) })
+    return []
+  }
+  const thread = step.kind === 'result' ? tracker.threads.get(step.call) : undefined
+  if (step.kind !== 'result' || thread === undefined) return [step]
+  tracker.threads.delete(step.call)
+  const isUnmoved = tracker.open === thread.run && tracker.open?.last === thread.last
+  if (!step.isError) return isUnmoved ? [{ kind: 'read', id: step.call }] : []
+  return [{ kind: 'call', id: step.call, tool: SPAWN_THREAD, input: thread.input, ...(!isUnmoved && tracker.open !== null && { isBehind: true as const }) }, step]
+}
+
+/**
  * Takes the steps of one kept row, in order; the summaries they make due
  * where `isAsking`. A run closes at a read row and is due once its calls'
  * results are kept; at a turn's end a closed run still waiting on one is due
@@ -464,7 +491,7 @@ const join = (run: Run, part: string) => {
  */
 export function follow(tracker: Tracker, steps: readonly Step[], isAsking = false): Ask[] {
   const asks: Ask[] = []
-  for (const step of steps) {
+  for (const taken of steps) for (const step of settled(tracker, taken)) {
     if (step.kind === 'result') {
       const run = tracker.runOfCall.get(step.call)
       if (run === undefined) continue
@@ -487,7 +514,7 @@ export function follow(tracker: Tracker, steps: readonly Step[], isAsking = fals
       if (tracker.open?.isLive) due(tracker.open, isAsking, asks)
     } else {
       const run = (tracker.open ??= newRun(step.id))
-      run.last = step.id
+      if (step.kind !== 'call' || step.isBehind !== true) run.last = step.id
       run.isLive = true
       if (step.kind === 'call') {
         run.line = lineOf(step.tool, step.input)

@@ -1,7 +1,8 @@
 """One run whole: a subject brought to its state, written to, something done to it, then judged (README.md).
 
     run.py <scenario> --on <a|b> --do <none|restart|move> [--to b[,a…]] [--between S] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
-           [--after SECONDS] [--fault cut-log|cut-ssh:<state>[:<S>]|disk:<state>[:<S>]|fault:<point>:<kill|raise|pause=S>] [--model M] [--keep]
+           [--after SECONDS] [--fault cut-log|cut-ssh:<state>[:<S>]|disk:<state>[:<S>]|fault:<point>:<kill|raise|pause=S>]
+           [--expect done|undone] [--model M] [--keep]
 
 `restart` stops the session's process and starts it again on the same machine, as the engine does it: what a judge says
 of that is what a move must not leave behind. `move` is `sminos move <session> --to <machine>`; everything it printed and
@@ -9,6 +10,7 @@ its journals from both ends go to live/out/<run>/. Exit 0 when every judge is co
 import argparse
 import json
 import os
+import shlex
 import sys
 import threading
 import time
@@ -53,62 +55,106 @@ def settled(d):
     return ask
 
 
-def breaks(sid, src, dst, fault, say):
-    """`cut-ssh:<state>[:<seconds>]`, `disk:<state>[:<seconds>]`: once the move's journal says that state, for so long."""
-    what, state, secs = (fault.split(":") + ["60"])[:3]
+class Fault:
+    """What is broken during one move (README.md, A7), and the evidence that it was: `with Fault(...) as f` around the move,
+    `f.said` afterwards. Everything is whole again when it is left, however the move went.
 
-    def there():
-        out = src.sh("cat %s/s/moves/*.json 2>/dev/null; true" % src.root)
-        return any(r.get("session") == sid and r.get("side") == "source" and state in r["at"] and "done" not in r["at"]
-                   for r in map(json.loads, out.splitlines()))
-    if not C.until(there, 600, 0.2):
-        return say("the state %s never came" % state)
-    say("%s, at %s" % (what, state))
-    if what == "disk":
-        dst.local("disk-fill", 20)
-        time.sleep(float(secs))
-        dst.local("disk-free")
-    else:
-        rig.cut("ssh", [], True)
-        time.sleep(float(secs))
-        rig.cut("ssh", [], False)
-    say("%s over" % what)
+    `cut-log`: the project log, all along. `cut-ssh:<state>[:<seconds>]`, `disk:<state>[:<seconds>]`: once the move's journal
+    says that state, for so long. `fault:<point>:<kill|raise|pause=S>`: at that point of the mover's, once, at the side
+    its name says; the worker that meets it is started by that machine's daemon."""
+
+    def __init__(self, sid, src, dst, what, say):
+        self.sid, self.src, self.dst, self.say = sid, src, dst, say
+        self.what, _, rest = (what or "").partition(":")
+        self.rest, self.said, self.over = rest, {"asked": what} if what else None, threading.Event()
+        self.thread = None
+
+    def __enter__(self):
+        self.at = time.time()
+        if self.what == "cut-log":
+            rig.cut("log", [], True)
+            self.said["on"] = time.time()
+        elif self.what in ("cut-ssh", "disk"):
+            self.thread = threading.Thread(target=self._breaks, daemon=True)
+            self.thread.start()
+        elif self.what == "fault":
+            self.side = self.src if self.rest.startswith("a.") else self.dst
+            self.side.local("fault", self.rest)
+        elif self.what:
+            raise ValueError("no such fault: %s" % self.what)
+        return self
+
+    def __exit__(self, *_):
+        self.over.set()
+        if self.what == "cut-log":
+            self.said["off"] = time.time()
+            time.sleep(30)       # what the machines do on their own word, before they hear the others again
+            rig.cut("log", [], False)
+        if self.thread:
+            self.thread.join()
+        if self.what == "fault":
+            self.said["fired"] = self.side.local("fault")["fired"]
+        if self.said:
+            self.say("the fault: %s" % json.dumps(self.said))
+
+    def _state(self):
+        out = self.src.sh("cat %s/s/moves/*.json 2>/dev/null; true" % shlex.quote(self.src.root))
+        rows = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
+        return any(r.get("session") == self.sid and r.get("side") == "source" and r["at"].get("checking", 0) >= self.at - 10
+                   and self.rest.split(":")[0] in r["at"] for r in rows)
+
+    def _breaks(self):
+        secs = float((self.rest.split(":") + ["60"])[1])
+        try:
+            while not self._state():
+                if self.over.wait(0.2):
+                    self.said["error"] = "the move ended and never said it was %s" % self.rest.split(":")[0]
+                    return
+            try:
+                if self.what == "disk":
+                    self.said["free_mb"] = self.dst.local("disk-fill", 20)["free_mb"]
+                else:
+                    rig.cut("ssh", [], True)
+                self.said["on"] = time.time()
+                self.say("%s, at %s" % (self.what, self.rest))
+                time.sleep(secs)
+            finally:
+                if self.what == "disk":
+                    self.dst.local("disk-free")
+                else:
+                    rig.cut("ssh", [], False)
+                self.said["off"] = time.time()
+        except Exception as e:  # noqa: BLE001 — the judge reads it
+            self.said["error"] = "%s: %s" % (type(e).__name__, str(e)[-300:])
 
 
-def move(d, to, limit, fault, say):
-    """The session moved from where it lives (d["home"]) to `to`: (when it was asked for, the verb's exit)."""
+def move(d, to, limit, fault, say, expect="done"):
+    """The session moved from where it lives (d["home"]) to `to`: (when it was asked for, the verb's exit). What was
+    asked, what should come of it and what did is kept in d["legs"], for the judge."""
     ms = C.machines()
-    src, dst = ms[d.get("home") or d["on"]], ms[to]
-    at = time.time()
-    if fault == "cut-log":
-        rig.cut("log", [], True)
-    broken = threading.Thread(target=breaks, args=(d["session"], src, dst, fault, say), daemon=True) \
-        if (fault or "").startswith(("cut-ssh:", "disk:")) else None
-    if broken:
-        broken.start()
-    point = fault.split(":", 1)[1] if (fault or "").startswith("fault:") else ""
-    if point:       # at the side its name says; the worker that meets it is started by that machine's daemon
-        (src if point.startswith("a.") else dst).local("fault", point)
-    code, out = src.run(["sminos", "move", d["session"], "--to", dst.name, "--wait", "--json"] +
-                        (["--limit", "%ds" % limit] if limit else []) +
-                        (["--with", d["with"]] if d.get("with") and not d.get("moves") else []), timeout=1800)
-    if fault == "cut-log":
-        time.sleep(30)
-        rig.cut("log", [], False)
-    if broken:
-        broken.join()
-    if point:
-        say("the fault at %s: %s" % (point, (src if point.startswith("a.") else dst).local("fault")))
-    say("move: exit %d after %.0f s: %s" % (code, time.time() - at, out.strip()[-600:]))
-    where = os.path.join(C.LIVE, "out", d["run"] + "-move" + (str(d["moves"] + 1) if d.get("moves") else ""))
+    frm = d.get("home") or d["on"]
+    src, dst = ms[frm], ms[to]
+    leg = {"from": frm, "to": to, "expect": expect, "at": time.time()}
+    d.setdefault("legs", []).append(leg)
+    subject.save(d)
+    fault = Fault(d["session"], src, dst, fault, say)
+    with fault:
+        code, out = src.run(["sminos", "move", d["session"], "--to", dst.name, "--wait", "--json"] +
+                            (["--limit", "%ds" % limit] if limit else []) +
+                            (["--with", d["with"]] if d.get("with") and not d.get("moves") else []), timeout=2400)
+        leg["until"] = time.time()
+    said = next((json.loads(ln) for ln in reversed(out.splitlines()) if ln.startswith("{")), {})
+    leg.update(code=code, op=said.get("op"), fault=fault.said)
+    say("move: exit %d after %.0f s: %s" % (code, leg["until"] - leg["at"], out.strip()[-600:]))
+    where = os.path.join(C.LIVE, "out", d["run"] + "-move" + (str(len(d["legs"])) if len(d["legs"]) > 1 else ""))
     if code == 0:
         d.update(moves=d.get("moves", 0) + 1, home=to)
-        subject.save(d)
+    subject.save(d)
     for m in (src, dst):
-        ops = m.sh("cd %s && ls -d s/moves/*.json s/moves/*/worker.log 2>/dev/null; true" % m.root).split()
+        ops = m.sh("cd %s && ls -d s/moves/*.json s/moves/*/worker.log 2>/dev/null; true" % shlex.quote(m.root)).splitlines()
         m.fetch([os.path.join(m.root, o) for o in ops], os.path.join(where, m.name))
-    C.write(os.path.join(where, "said.json"), {"code": code, "out": out, "at": at, "until": time.time()})
-    return at, code
+    C.write(os.path.join(where, "said.json"), {"code": code, "out": out, "at": leg["at"], "until": leg["until"]})
+    return leg["at"], code
 
 
 def main():
@@ -127,7 +173,8 @@ def main():
     p.add_argument("--scale", type=float, default=1.0)
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--after", type=float, default=15, help="seconds between the wanted state and what is done")
-    p.add_argument("--fault")
+    p.add_argument("--fault", help="broken during the first move")
+    p.add_argument("--expect", default="done", choices=("done", "undone"), help="what should come of the first move")
     p.add_argument("--model", default="haiku")
     p.add_argument("--cut", default="")
     p.add_argument("--wait", type=float, default=900)
@@ -152,11 +199,15 @@ def main():
             say("resume: %s" % subject.resume(d))
         elif a.do == "move":
             d = subject.load(d["run"])
-            for i, to in enumerate((a.to or ("b" if a.on == "a" else "a")).split(",")):
+            asked = (a.to or ("b" if a.on == "a" else "a")).split(",")
+            d["asked"] = asked
+            for i, to in enumerate(asked):
                 if i:
                     time.sleep(a.between)
-                began, _ = move(d, to, a.limit, a.fault, say)
+                began, code = move(d, to, a.limit, None if i else a.fault, say, "done" if i else a.expect)
                 at = at or began
+                if code != 0 and len(asked) > i + 1:
+                    break       # the judge misses the rest
             d["moved_at"] = at
             subject.save(d)
         if early:

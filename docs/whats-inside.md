@@ -9,7 +9,7 @@ Everything the `doperpowers`, `sminos` and `to-human` plugins install, and the `
 | Skill | What it does |
 |---|---|
 | [`brainstorming`](../skills/brainstorming/SKILL.md) | Before any creative work: explores what the work should be, grills you in batched rounds until nothing is silently assumed, presents the design, and routes it: built here, or handed to `execspec` |
-| [`execspec`](../skills/execspec/SKILL.md) | Turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — directly in the session for coupled/empirical work, or through `plan-executor` for settled tracks |
+| [`execspec`](../skills/execspec/SKILL.md) | Sets down the root objective and roadmap of long-horizon work; or turns an approved design into a concise Architecture & Acceptance Spec, reviews it at architectural altitude, and runs it — directly in the session for coupled/empirical work, or through `plan-executor` for settled tracks |
 | [`decomposing`](../skills/decomposing/SKILL.md) | Splits a goal too big for one agent into child goals (by structural seams and optional reversibility phasing), dispatches children directly by default, and tends the tree as children land |
 | [`organizing-sprints`](../skills/organizing-sprints/SKILL.md) | *Manual* (`/organizing-sprints`). Turns a pile of raw observations (an idea dump, a walkthrough, a meeting transcript) into the next sprint, checked against the code |
 | [`transcribing-meeting-recordings`](../skills/transcribing-meeting-recordings/SKILL.md) | *Manual* (`/transcribing-meeting-recordings`). Turns meeting or screen recordings into a diarized, visually grounded transcript, the input of `organizing-sprints` |
@@ -116,6 +116,8 @@ The report view for sessions under the `to-human` output style; it installs `smi
 | pictures | A message that links a local image file (`[shot](/abs/shot.png)` or `![shot](...)`) shows the picture under it, up to 60 columns wide, in a terminal that draws images (kitty, Ghostty, iTerm2 3.5+; tmux with `allow-passthrough`) and on the desktop. A format other than PNG is converted once by macOS's `sips` into `to-human/images/` in the configuration directory |
 | `/to-human-dump` | Writes the report view's state (its rows' order, kinds and places, its unfolded runs, the versions) to a file under `to-human/dumps/` in the configuration directory, for a fold drawn wrong |
 | edit folding | A run of file edits draws as one line, `Edited build.py +3 -1, created notes.md +12 ›`, unfolding on a click |
+| spawn lines | In the report, subagents started one after another draw as one line naming their tasks, `∷ Spawned 2 subagents: Check the links, Draw the map ›`, and threads as another with each one's model, effort and machine, `∷ Spawned 1 thread: docs-audit · opus · high · mini ›`, unfolding on a click. Several subagents of one response keep Claude Code's own list |
+| compaction line | A compaction draws as one line, `Compacted: 439k → 38k` |
 | notifications | Each message raises a notification through your own notification hooks |
 | reminder | Puts the rule for sending back in front of the model in long contexts |
 

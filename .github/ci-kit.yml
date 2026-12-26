@@ -169,7 +169,7 @@ gates:
       done
       bash to-human/tests/mods/run.sh
     timeout: 15
-    paths: ["to-human/**", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: ["to-human/**", "sminos/hooks/mods/tools.tsx", ".github/ci-kit.yml", ".github/workflows/**"]
 
   # The web plugin: the clipper's tests, the check that the committed bundle is
   # what its source builds, and the mod's tests. Rendering is off here

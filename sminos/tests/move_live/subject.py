@@ -68,6 +68,21 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
          "loops": sc["loops"], "acts": sc["acts"], "cwd": cwd, "started": at, "steps": [], "with": beside}
     save(d)
     say("%s: session %s on %s" % (run, sid[:8], m.name))
+    try:
+        got = bring(d, m, sc, on, model, wait, say)
+    except Exception:
+        stop(d)
+        raise
+    d.update(agents={x["name"]: a for a, x in got["loops"].items() if x["name"] in sc["loops"]}, ready=time.time(), launched=short,
+             flags=(got["job"] or {}).get("respawnFlags"))
+    save(d)
+    say("%s: ready after %.0f s: %s" % (run, d["ready"] - at, ", ".join(sorted(d["agents"])) or "main alone"))
+    return d
+
+
+def bring(d, m, sc, on, model, wait, say):
+    """The subject taken through its scenario's steps, to the state it is wanted in."""
+    sid = d["session"]
     for what, arg in sc.get("then", []):
         if what == "until":
             reach(m, sid, arg, wait)
@@ -85,12 +100,7 @@ def start(kind, on, scale=1.0, model="haiku", wait=300, say=print):
             C.until(lambda: m.local("look", sid, timeout=300)["pid"], 120, 2)
         elif what == "say":
             tell(m, sid, arg)
-    got = reach(m, sid, sc["ready"], wait)
-    d.update(agents={x["name"]: a for a, x in got["loops"].items() if x["name"] in sc["loops"]}, ready=time.time(), launched=short,
-             flags=(got["job"] or {}).get("respawnFlags"))
-    save(d)
-    say("%s: ready after %.0f s: %s" % (run, d["ready"] - at, ", ".join(sorted(d["agents"])) or "main alone"))
-    return d
+    return reach(m, sid, sc["ready"], wait)
 
 
 def respond(d, say=print):
