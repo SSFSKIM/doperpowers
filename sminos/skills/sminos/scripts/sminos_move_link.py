@@ -50,7 +50,7 @@ import sminos_move_journal as J  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402,F401 — a caller's `link.Refused`
 
 FAR = '"${SMINOS_HOME:-$HOME/.claude/sminos}"/moves/far'
-CONNECT = 20          # seconds for a new connection (12 s were measured to a busy machine)
+CONNECT = 40          # seconds for a new connection (20 s were measured to a busy machine)
 SOCKET_MAX = 103      # a Unix socket's name on macOS
 MARK = "sminos-move: "    # ahead of the answer's line, so that a login shell's own words are not taken for it
 
@@ -273,7 +273,7 @@ def reached_back(ref, candidates):
     """The far half of back."""
     client = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
     try:
-        link, _ = reach(ref, [*candidates, client], connect=10, timeout=30)
+        link, _ = reach(ref, [*candidates, client], connect=30, timeout=45)
     except (NoRoute, NoFar, Broken, Refused) as e:
         return {"host": "", "why": str(e)}
     return {"host": link.host}
