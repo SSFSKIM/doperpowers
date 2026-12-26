@@ -722,12 +722,20 @@ def _bundled(session, op, m, thread, transcripts):
         raise Refused("its question sheet is being written by another process")
     _unhand(os.path.join(files, "bridge", session + ".json"), again)
     project = S.known_project(m["project"]) if m.get("project") else None
+    joined = _joined_args(project, session) if project else None
+    if joined is not None:
+        # What it sent its human since its last turn's end (it is stopped in the middle of one) is sent from here, and
+        # the position goes past it: by what was sent already only this machine can tell a second copy.
+        try:
+            S.export_host(project, session, transcripts["main"], joined["alias"])
+        except (OSError, S.LockBusy, S.LogWriteFailed) as e:
+            S.daemon_log("move: what %s sent its human last was not looked for: %s" % (session[:8], e))
     b = {"v": 1, "op": op, "session": session, "thread": m.get("thread") or "", "project": m.get("project") or "",
          "project_name": project.name if project else "", "home": _next(session, m, project), "cut": m["cut"],
          "machine": {"name": S.host_name(), "ref": str((S.sibling_module("sminos_rl10").cutover() or {}).get("ref")
                                                        or "")},
          "instances": sorted({*m.get("instances", []), S.instance_id()}),
-         "joined": _joined_args(project, session) if project else None,
+         "joined": joined,
          "after": max((e["ts"] for e in S._own_events(project, session)), default="") if project else "",
          "tasks": _tasks(session, thread, m), "files": taken, "logs": logs, "export": S.position_furthest(session)}
     b["answer"] = {"dir": d, "bytes": _size(files), "owed": owed,

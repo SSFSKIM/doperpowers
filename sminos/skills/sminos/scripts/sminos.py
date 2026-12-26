@@ -14689,9 +14689,11 @@ def await_flush(tpath, last_message, until):
 
 def export_host(project, session, tpath, alias):
     """Append what the transcript holds for the host past the session's export
-    position, as one batch, then advance the position to the last assistant
-    record read whose ask and message calls all have their results (so a
-    question or a message is never split from the result that accepts it).
+    position, as one batch, then advance the position to the last record
+    read (an assistant's, or a person's or a result's) with every ask and
+    message call before it answered (so a question or a message is never
+    split from the result that accepts it, and one whose result ends the
+    turn is not read again by a machine that does not hold its src).
     With no position, the trailing run of assistant records is exported (§4).
     Exports of a session are serialised by its export lock, taken before the
     log's locks."""
@@ -14710,7 +14712,7 @@ def export_host(project, session, tpath, alias):
                     pending.add(str(b["id"]))
             for b in _blocks(r, "tool_result"):
                 pending.discard(str(b.get("tool_use_id") or ""))
-            if r.get("type") == "assistant" and isinstance(r.get("uuid"), str) and r["uuid"] and not pending:
+            if r.get("type") in ("assistant", "user") and isinstance(r.get("uuid"), str) and r["uuid"] and not pending:
                 new = {"uuid": r["uuid"], "offset": at}
         if new is None and not held:
             new = {"uuid": "", "offset": start}

@@ -133,7 +133,8 @@ class Records(Two):
                          [(None, "retire", "x", self.tid), (1, "retire", "x", self.tid)])
         self.assertEqual(S._memberships(S.log_read(self.p))[0][self.sid], "retired")
 
-    def test_what_it_exported_is_known_where_it_lives_and_an_earlier_stays_is_not(self):
+    @mock.patch.object(S, "export_host")   # the positions here are of no transcript
+    def test_what_it_exported_is_known_where_it_lives_and_an_earlier_stays_is_not(self, _):
         self.begin()
         self.sync()
         path = {m: os.path.join(self.logs[m].home, "cursors", "export", self.sid + ".json") for m in ("ma", "mb")}
@@ -163,6 +164,37 @@ class Records(Two):
         self.restarted("bg")
         self.move("op-2", "mb", "ma")
         self.assertEqual(at("ma"), 90)
+
+    def test_what_it_sent_its_human_in_the_turn_it_was_stopped_in_is_sent_once(self):
+        self.begin()
+        self.sync()
+        path = S.transcript_now(self.sid)
+
+        def row(kind, content, uid):
+            with open(path, "a") as f:
+                f.write(json.dumps({"type": kind, "uuid": uid, "sessionId": self.sid, "timestamp": S.now(ms=True),
+                                    "message": {"role": kind, "content": content}}) + "\n")
+
+        def sends(n):
+            row("assistant", [{"type": "tool_use", "id": "t%d" % n, "name": S.MESSAGE_TOOLS[0],
+                               "input": {"text": "h-%d" % n}}], "a%d" % n)
+            row("user", [{"type": "tool_result", "tool_use_id": "t%d" % n, "content": "ok"}], "r%d" % n)
+
+        def sent(m):
+            with self.on(m):
+                return [e["text"] for e in self.own(self.sid) + S.host_events_of(self.p, self.sid)
+                        if e["kind"] == "message"]
+        S.position_init(self.p, self.sid, path)
+        sends(0)
+        S.export_host(self.p, self.sid, path, "alpha")
+        self.assertEqual(S._position_load(self.p, self.sid)["uuid"], "r0", "past the result that ended the turn")
+        sends(1)
+        self.move()
+        self.assertEqual((sent("ma"), S._position_load(self.p, self.sid)["uuid"]), (["h-0", "h-1"], "r1"))
+        path = S.transcript_now(self.sid)
+        sends(2)
+        S.export_host(self.p, self.sid, path, "alpha")
+        self.assertEqual(sent("mb"), ["h-2"])
 
     def test_a_sheet_goes_with_the_session_that_keeps_it_whichever_session_it_is_asked_for_by(self):
         self.begin()
