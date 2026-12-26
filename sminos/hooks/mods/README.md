@@ -1190,7 +1190,7 @@ not begun is answered as not run (one put to the person has not; one of an MCP t
 do its work before the engine runs anything) and one that runs goes on until the limit,
 then is answered as ended, so that no transcript holds an open call. An answer
 the loop must have read before it counts as at rest (a hand-back, a queued end)
-lets one more request through. The hold is a lease: a mover that goes silent
+lets one more request through; a monitor's event does not, and is given after the move. The hold is a lease: a mover that goes silent
 loses it and everything goes on. Prompts, messages and compactions that come
 meanwhile are refused to a sender that reads the refusal (the bridge answers
 `moving`) and kept on disk where none does, each until it is taken in. The engine

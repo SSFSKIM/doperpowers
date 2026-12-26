@@ -110,6 +110,32 @@ describe('coming to rest', () => {
     expect(h.requests).toEqual([A])
   })
 
+  test('a monitor that goes on speaking keeps no loop from its rest: the last of what it said is told as unread', async () => {
+    const h = moveHarness()
+    await h.start()
+    const watch = await h.call('Monitor')
+    await watch.end({ text: 'watching', result: { taskId: 'm1' } })
+    await h.turn(undefined, 'go')
+    h.answers.set('main', 'a step')
+    await h.op('move-rest', REST)
+    await h.pass(200)
+    await h.turn(undefined, 'again')
+    const before = h.requests.length
+    const notice = (body: string) => h.append('queue', `<task-notification>\n<task-id>m1</task-id>\n${body}\n</task-notification>`)
+    for (let i = 1; i <= 9; i++) {
+      await notice(`<summary>Monitor event: "ticker"</summary>\n<event>tick ${i}</event>`)
+      await h.pass(1_000)
+    }
+    const at = (await h.op('move-state')).result as { isAtRest: boolean; unread: { text: string }[] }
+    expect(h.requests.length).toBe(before)
+    expect(at.isAtRest).toBe(true)
+    expect(at.unread.map((u) => /tick \d/.exec(u.text)?.[0])).toEqual(['tick 5', 'tick 6', 'tick 7', 'tick 8', 'tick 9'])
+    // Its end is read, as any other's.
+    await notice('<status>completed</status>\n<summary>Monitor "ticker" ended</summary>')
+    await h.settle()
+    expect(h.requests.length).toBe(before + 1)
+  })
+
   test('under a seal not even what is unread lets a request go, until the seal is over', async () => {
     const h = moveHarness()
     await h.start()

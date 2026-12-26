@@ -10,7 +10,8 @@ import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state
  * whatever becomes of the move; a call that runs goes on, until the limit, then is answered `ENDED`; a report handed over
  * passes; and each loop's next model request waits. That request is the one safe place: at the stop the engine loses a call
  * left pending, on the main loop with its whole response, and on a subagent writes it as the person's refusal (2.1.358).
- * A loop given something its held request does not carry (`owed`) is let make one more, so that nothing is left unread.
+ * A loop given something its held request does not carry (`owed`) is let make one more, so that nothing is left unread; not
+ * for a monitor's event, since one that speaks each second would never let it rest: these are given where it goes on.
  *
  * The hold is a lease: the mover renews it with each look, and one it stops renewing lets go. The look that finds the
  * session at rest may seal the hold for as long as a stop may take.
@@ -22,6 +23,8 @@ export const HAND_OVERS: ReadonlySet<string> = new Set(['SubagentHandback', 'Str
 const WAITERS: ReadonlySet<string> = new Set(['TaskOutput'])
 /** How many more requests a held loop is let make for one thing it was given. */
 export const EXTRA_STEPS = 2
+/** How many of a monitor's events that came too late to be read here are given at the other end, the newest. */
+export const EVENTS_KEPT = 5
 /** What the engine says for an agent that waits for its own work: no report, and never owed (2.1.358). */
 export const NOT_REPORTED = 'This agent has not reported yet'
 /** What it says for one whose turn ended with nothing handed over and nothing alive to wait for (2.1.358). */
@@ -175,7 +178,7 @@ export function mustRead(loop: Loop): boolean {
   if (moving.rest !== undefined && moving.rest.sealedUntil !== 0) {
     return false
   }
-  const due = loop.owed.filter((o) => o.steps < EXTRA_STEPS)
+  const due = loop.owed.filter((o) => o.kind !== 'event' && o.steps < EXTRA_STEPS)
   for (const o of due) {
     o.steps++
   }
@@ -191,7 +194,7 @@ export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
     loop.owed.shift()
   }
   // A loop held for the move looks again: this is what it is let read.
-  if (moving.rest !== undefined) {
+  if (moving.rest !== undefined && item.kind !== 'event') {
     wakeLoop(loop)
   }
 }
@@ -278,7 +281,9 @@ export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'pa
     const loop = moving.loops.get(id)
     const info = byId.get(id)
     const calls = [...(loop?.calls ?? [])].filter((c) => c.wasCut === undefined).map(({ id: callId, tool, what, begun, since }) => ({ id: callId, tool, what, begun, ...(since !== undefined && { since }) }))
-    const unread = (loop?.owed ?? []).map(({ kind, text, from }) => ({ kind, text, ...(from !== undefined && { from }) }))
+    const owed = loop?.owed ?? []
+    const isOld = (o: Owed, i: number) => o.kind === 'event' && owed.slice(i + 1).filter((x) => x.kind === 'event' && x.from === o.from).length >= EVENTS_KEPT
+    const unread = owed.filter((o, i) => !isOld(o, i)).map(({ kind, text, from }) => ({ kind, text, ...(from !== undefined && { from }) }))
     let state: LoopView['state']
     if (loop !== undefined && loop.compacting > 0) {
       state = 'compacting'
