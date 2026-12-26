@@ -641,6 +641,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_trust.py"; then
     pass "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"
   else fail "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_arrival.py"; then
+    pass "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"
+  else fail "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_peer_rpc.py"; then
     pass "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"
   else fail "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"; fi

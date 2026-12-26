@@ -24,7 +24,10 @@ below; a peer's is written to the session's inbox socket, which answers
 nothing more: its `delivered` says the frame was written, and the engine's
 own gate may still hold it for its user's approval (a session that bypasses
 permission prompts holds a peer message that asserts no permission mode, as
-sminos's frame does) or drop it (its per-sender rate limit), unreported. An
+sminos's frame does) or drop it (a full queue, its per-sender rate limit),
+unreported. sminos_arrival looks whether it entered the conversation: one
+found lost is owed and sent again, whose settlement records `delivered` once
+more, and one given up on after its last copy is recorded `failed`. An
 outcome that cannot be written leaves the event unsettled, so it is recorded
 again later — a push made is noted, so not made twice (sminos.deliver_next);
 a crash between the push and the settlement pushes and records it again. The

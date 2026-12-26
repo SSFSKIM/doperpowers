@@ -628,7 +628,7 @@ class Units(unittest.TestCase):
     def waiting_link(self):
         link, uplink, _ = self.link()
         link.generation, link.next_backstop, link.owed, link.asks = 1, time.monotonic() + 60, {}, {}
-        link.request_retry, link.words_kept = {}, {}
+        link.request_retry, link.words_kept, link.ask_retry = {}, {}, {}
         link.warm_owed, link.nudge_at, link.status_said = False, None, None
         link.next_confirm = time.time() + 3600
         link.plane = types.SimpleNamespace(subs={}, warmer=types.SimpleNamespace(round=None, next_round=None),
@@ -659,6 +659,21 @@ class Units(unittest.TestCase):
         link.words_kept[("c1", "t", "w", 2)] = time.monotonic() + 0.3
         self.assertEqual(link.wait_for(), 0.0, "fell due")
 
+
+    def test_a_push_held_back_is_asked_about_again_at_an_interval(self):
+        """Its answer would be held back alike and the ask made again at the endpoint's speed."""
+        link, uplink = self.waiting_link()
+        link.ask_waits, link.upload_soon = {}, lambda pid: None
+        held = {"key": ("p1", "s1", "w"), "project": types.SimpleNamespace(id="p1")}
+        waits = []
+        for _ in range(5):
+            link.answered(held, "held:20 messages wait unread in it")
+            waits.append(round(link.ask_retry[held["key"]] - time.monotonic()))
+        self.assertEqual(waits, [5, 10, 20, 40, 40])
+        link.ask_retry[held["key"]] = time.monotonic() + 0.2
+        self.assertLess(link.wait_for(), 0.3)
+        link.answered(held, "sent")
+        self.assertEqual(link.ask_waits, {}, "the next hold begins again")
 
     def test_a_write_in_a_channel_this_machine_left_asks_a_scan(self):
         import sminos

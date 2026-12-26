@@ -188,7 +188,7 @@ second one's daemon refuses, naming the claim, until one sets
 ## The machine's policy
 
     sminos daemon policy [--read-only on|off] [--ceiling MODE|settings] [--peer-rpc on|off]
-                         [--auto-trust on|off]
+                         [--auto-trust on|off] [--check-arrival on|off]
 
 The owner's bound on what reaches this machine from outside it: the
 desk, the hub, other machines. With no flags it prints the policy.
@@ -211,7 +211,13 @@ settings, tool grants) that the project's trusted main checkout does not
 have. Each is a line in `daemon.log` and an entry in
 `daemon/auto-trust.json`; the trust itself is Claude Code's
 (`projects[<folder>].hasTrustDialogAccepted` in `~/.claude.json`), and is
-undone there. The policy is read at every use, so a change holds from
+undone there. `--check-arrival on|off` (default `on`) is whether sminos
+checks that a message it wrote to a session's inbox entered the
+conversation: one the session dropped is sent again (three times at most,
+marked `Sent again`, each a line in `daemon.log`), further ones are held
+back while 20 wait unread there, and a session at work that has read
+nothing for 15 minutes puts one task on your board. Off, a push is final
+once written, as before 1.143. The policy is read at every use, so a change holds from
 the next delivery. A policy file that cannot be read keeps the machine
-read-only, trusting no folder, until `daemon policy` writes it again. It is the owner's
+read-only, trusting no folder and checking no arrival, until `daemon policy` writes it again. It is the owner's
 setting: report it, and change it only when they ask.

@@ -2809,6 +2809,48 @@ def _the_askers(st, t, session, verb):
                                     "took its place at a /clear) does" % (t["id"], verb))
 
 
+def _new_task(st, asker, project, cls, title, body, due=None, tags=()):
+    """A task added in a step of the store: its id."""
+    s = st.state
+    n = open_count(s)
+    if n >= OPEN_MAX:
+        raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
+    tid = "t%d" % s["nextId"]
+    s["nextId"] += 1
+    s["tasks"][tid] = {
+        "id": tid, "revision": 1, "state": "open", "class": cls, "title": title, "body": body, "due": due,
+        "tags": list(tags), "project": project, "askers": [asker], "born": st.seq, "createdAt": st.at,
+        "agentSeq": st.seq, "seenSeq": st.seq, "comments": [], "closed": None, "acts": 0, "outcomes": [],
+        "updatedAt": st.at}
+    st.changed = True
+    return tid
+
+
+def assign_for(session, cls, title, body):
+    """A task sminos itself gives the human about a session (sminos_arrival), under that session's name, so its
+    card leads there. Its id."""
+    membership = _membership(session)
+    asker = asker_of(session, None, membership)
+    return step(lambda st: _new_task(st, asker, membership[0], cls, title, body), create=True)
+
+
+def withdraw_for(session, tid, reason):
+    """assign_for's task withdrawn; nothing where it is open no more."""
+    def change(st):
+        t = _task_of(st, tid)
+        if t["state"] == "open" and is_asker(st.state, t, session, {}):
+            _withdraw(st, t, reason)
+    step(change)
+
+
+def _withdraw(st, t, reason):
+    t["state"] = "withdrawn"
+    t["closed"] = {"how": "withdrawn", "seq": st.seq, "at": st.at, "text": reason}
+    _ends_deferral(t)
+    t["updatedAt"] = st.at
+    st.changed = True
+
+
 def cmd_assign(a):
     session = need_session()
     cls, title = a.cls, checked_title(a.title)
@@ -2833,23 +2875,15 @@ def cmd_assign(a):
         s = st.state
         if bind(s, session):
             st.changed = True
-        n = open_count(s)
-        if n >= OPEN_MAX:
-            raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % n)
+        if open_count(s) >= OPEN_MAX:   # before any copy is published
+            raise Refused(EXIT_REFUSED, "the board holds %d open tasks, its most: close some first" % open_count(s))
         files.publish([c for _, c in copies], held=True)
         records = lks.records(st.at, [n for n, _ in copies], True)
-        tid = "t%d" % s["nextId"]
-        s["nextId"] += 1
-        s["tasks"][tid] = {
-            "id": tid, "revision": 1, "state": "open", "class": cls, "title": title, "body": body, "due": due,
-            "tags": tags, "project": membership[0], "askers": [asker], "born": st.seq, "createdAt": st.at,
-            "agentSeq": st.seq, "seenSeq": st.seq, "comments": [], "closed": None, "acts": 0, "outcomes": [],
-            "updatedAt": st.at}
+        tid = _new_task(st, asker, membership[0], cls, title, body, due, tags)
         if copies:
             s["tasks"][tid]["files"] = [c.record(n) for n, c in copies]
         if records:
             s["tasks"][tid]["links"] = records
-        st.changed = True
         return tid
     try:
         tid = step(change, create=True, again=lks.again if lks.copies() else None)
@@ -3007,11 +3041,7 @@ def cmd_withdraw(a):
         _the_askers(st, t, session, "withdraw")
         if t["state"] != "open":
             raise Refused(EXIT_REFUSED, "%s is %s: only an open task is withdrawn" % (tid, t["state"]))
-        t["state"] = "withdrawn"
-        t["closed"] = {"how": "withdrawn", "seq": st.seq, "at": st.at, "text": reason}
-        _ends_deferral(t)
-        t["updatedAt"] = st.at
-        st.changed = True
+        _withdraw(st, t, reason)
     step(change)
     print("%s withdrawn" % tid, flush=True)
     say_no_copy(reason)
