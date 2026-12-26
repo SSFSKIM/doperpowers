@@ -233,7 +233,9 @@ here with thin or absent Design sections.
    [references/composite-spec.md](references/composite-spec.md),
    extending the approved design spec in place for coupled goals.
 5. **Self-review and human gate** — check for contradictions, missing
-   observable acceptance, or missing contract owners, and run the traceability
+   observable acceptance, missing contract owners, or missing mechanical fields
+   (Approved baseline commit, Tracking Map `Base SHA` column, default `direct`
+   `doperpowers:review-code` rung, `Required` flags), and run the traceability
    check: every capability the Purpose needs and every load-bearing statement
    in the Design is carried by a child's section or a contract a child owns.
    Cut from those, not from the parent's demonstrations or a prior-art tool's
@@ -248,13 +250,12 @@ here with thin or absent Design sections.
 6. **Board (optional)** — register tickets (`task:tickets`) pointing at this
    composite path + child id for work that outlives sessions (especially
    deferred items).
-7. **Dispatch and tend** — dispatch children by grain (give
-   substantial multi-track children, such as `decomposing` subsystems, a
+7. **Dispatch and tend** — dispatch children by grain (bounded
+   single-track children run as subagents or `plan-executor`; give substantial
+   multi-track or long-horizon children, such as `decomposing` subsystems, a
    persistent peer thread via `SpawnThread` against their contracts and
    acceptance, and retire finished tracks with `StopThread` `mode: "retire"`);
-   update the Tracking Map as children land, cutting a landed child's section
-   to its heading, its PR and whatever still binds later work (git keeps the
-   rest, and every later child reads this document); and rewrite Design or Cross-Child Contracts only when a
+   update the Tracking Map as children land; and rewrite Design or Cross-Child Contracts only when a
    binding commitment or shared contract actually changes, or a landed child
    leaves a lesson its siblings need (Risks & Mitigations). When every required
    child has landed and every conditional one is settled, run Recomposition and write `Outcomes & Retrospective`.

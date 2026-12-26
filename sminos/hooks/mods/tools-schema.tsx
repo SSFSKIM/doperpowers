@@ -28,7 +28,8 @@ export const SPAWN_THREAD_USE =
   'your task ends, run on another enrolled machine, or carry on directly with your human partner; or long-horizon work ' +
   'that outgrows what one agent and its subagents can manage — organize a team (in a sminos channel when spanning ' +
   'projects or scoping a roster) and coordinate with ' +
-  'peers each owning long-term responsibilities for their subsystems, briefed with clear ownership and the root objective.'
+  'peers each owning long-term responsibilities for their subsystems, briefed with clear ownership and the root objective. ' +
+  'Use subagents instead for bounded tasks with clear boundaries and contracts.'
 
 export const SPAWN_THREAD_SCHEMA = {
   type: 'object',

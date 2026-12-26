@@ -8,8 +8,7 @@ implementation. Its length is an output of the design it holds, never a target.
 the work against the live codebase — purpose, binding commitments and contracts with their
 reasoning, scope boundaries, observable acceptance, the design reasoning the session
 produced, and current state included. Reference repo common knowledge instead of duplicating
-it. Write it for the agents who will work from it: your human partner asks a session when they
-want to know something.
+it. Write it for the agents who will work from it.
 
 ## What goes in, and what stays out
 
@@ -227,7 +226,8 @@ and its reason in a line or two (including any rejected alternative and its meas
 one clause so later sessions do not retry dead ends); put detailed benchmark tables and
 measurement protocols in a ledger under `docs/doperpowers/ledgers/`, and leave the sequence of attempts and rulings to commit messages
 and the PR (open-route work records its attempts in ledgers, [roadmap.md](roadmap.md)).
-When rewriting, drop what no longer governs remaining work (landed detail, resolved unknowns).
+Drop superseded wording and resolved `Empirical Unknowns` on rewrite; keep binding commitments,
+contracts, and acceptance intact so the baseline word-diff stays readable.
 Keep decision ids (`C5`, `X8`) stable across rewrites when code or other docs cite them; a
 withdrawn id is not reused.
 

@@ -25145,7 +25145,8 @@ def guide_text(session, launch, source="", title="", tools=False):
         " or carry on directly with your human partner; or long-horizon work that outgrows what one agent and its"
         " subagents can manage — organize a team (in a sminos channel when spanning projects or scoping a roster)"
         " and coordinate with peers each owning"
-        " long-term responsibilities for their subsystems, briefed with clear ownership and the root objective.",
+        " long-term responsibilities for their subsystems, briefed with clear ownership and the root objective."
+        " Use subagents instead for bounded tasks with clear boundaries and contracts.",
         "  AgentRegistry   (replaces ListAgents) lists threads, subagents, channels, or inspects"
         " `@<tag>`/`self` with copyable @ addresses.",
         "  ListEnv         (deferred) lists spawnable machines and environments.",
