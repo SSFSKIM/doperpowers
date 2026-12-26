@@ -980,6 +980,7 @@ class Link:
         self.reach_silent = set()  # RL10: the asked keys whose `reach?` went unanswered, said once in daemon.log
         self.requests_failing = {}  # CH1: channel id → the failure of its requests' pass as last said (ask_requests)
         self.request_words = {}     # CH1: a request's event_key → (the endpoint's word, its binding): ask_requests'
+        self.ask_retry = {}         # an ask's key → when (monotonic) it may be made again: its session holds pushes back
         self.request_retry = {}     # CH1: a request's event_key → when (monotonic) it may be asked again
         self.words_kept = {}        # CH2's M6: a kept word's word_key → until when (monotonic) it is good: its event
         #                             is asked about nothing more meanwhile (ask_messages); forgotten at the deadline
@@ -2646,6 +2647,16 @@ class Link:
             self.revoked_due = True   # the next react tries again
             raise
 
+    def held_back(self, key, pid, sid):
+        """Whether a push of the project to this session was just held back, its queue of unread messages full
+        (sminos_arrival.holding): nothing is asked about one, since its answer would be held alike and asked for
+        again at the endpoint's speed; the key is asked about again at the watcher's own interval."""
+        arrival = sminos.sibling_module("sminos_arrival")
+        if not arrival.holding(sid, pid):
+            return False
+        self.ask_retry[key] = time.monotonic() + arrival.LOOK
+        return True
+
     def ask_words(self, known, only=None):
         """The words pass (RL10, O12 M6), after the react's upload pass, so an
         own event that could go up has gone up on this socket before its
@@ -2711,6 +2722,8 @@ class Link:
                 for sid, e, kind in owed:
                     key = (pid, sid, e["writer"])
                     if key in self.asked or sminos.hold_for(sid):   # held (M3); queue_asks asks it last, afresh
+                        continue
+                    if self.held_back(key, pid, sid):
                         continue
                     if isinstance(e.get("verified"), dict) and (revoked is None or rl10.event_revoked(e, revoked)):
                         if revoked is not None:
@@ -2905,7 +2918,7 @@ class Link:
             batch, size = [], 0
             for o, e, kind in due:
                 key = (pid, o.thread, e["writer"])
-                if key in self.asked:
+                if key in self.asked or self.held_back(key, pid, o.session):
                     continue
                 if isinstance(e.get("verified"), dict) and (revoked is None or rl10.event_revoked(e, revoked)):
                     continue
@@ -3560,7 +3573,7 @@ class Link:
             cands.append(min(held["deadline"] for held in self.asks.values()))
         # A channel request held back until its interval is over, a kept word until it goes stale: each is asked
         # again by a words pass then (react's words_due), which no fact would run (the high review, M4).
-        later = [until for until in self.request_retry.values()] + [until for until in self.words_kept.values()]
+        later = [*self.request_retry.values(), *self.words_kept.values(), *self.ask_retry.values()]
         if later:
             cands.append(min(later))
         if self.plane.subs:
@@ -3678,6 +3691,10 @@ class Link:
         stale = [k for k, until in self.words_kept.items() if until <= mono]
         for k in stale:
             del self.words_kept[k]
+        again = [k for k, until in self.ask_retry.items() if until <= mono]
+        for k in again:
+            del self.ask_retry[k]
+        over += again
         if self.words_due or (self.asks and min(h["deadline"] for h in self.asks.values()) <= mono) or over or stale:
             w.words_all = True
         # The invocation's caches are this thread's (sminos.forget_caches): each react reads the files as they

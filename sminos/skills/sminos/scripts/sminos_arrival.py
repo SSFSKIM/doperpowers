@@ -483,6 +483,13 @@ def owe_again(session, x):
         _save(session, led)
 
 
+def holding(session, pid):
+    """Whether a push of the project's to the session was held back within the last LOOK, and nothing has asked for
+    it again since (visit). A read alone, no lock."""
+    at = load(session)["held"].get(pid)
+    return at is not None and time.time() - at < LOOK
+
+
 def waits(session, pid, e):
     """Whether the event is one sent again (its copies counted in the ledger), which wakes no stopped session: it was
     handed to a process that ran, and goes to the next one there is."""

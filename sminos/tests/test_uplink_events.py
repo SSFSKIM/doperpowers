@@ -628,7 +628,7 @@ class Units(unittest.TestCase):
     def waiting_link(self):
         link, uplink, _ = self.link()
         link.generation, link.next_backstop, link.owed, link.asks = 1, time.monotonic() + 60, {}, {}
-        link.request_retry, link.words_kept = {}, {}
+        link.request_retry, link.words_kept, link.ask_retry = {}, {}, {}
         link.warm_owed, link.nudge_at, link.status_said = False, None, None
         link.next_confirm = time.time() + 3600
         link.plane = types.SimpleNamespace(subs={}, warmer=types.SimpleNamespace(round=None, next_round=None),
@@ -659,6 +659,19 @@ class Units(unittest.TestCase):
         link.words_kept[("c1", "t", "w", 2)] = time.monotonic() + 0.3
         self.assertEqual(link.wait_for(), 0.0, "fell due")
 
+
+    def test_a_push_held_back_is_asked_about_again_at_an_interval(self):
+        """Its answer would be held back alike and the ask made again at the endpoint's speed."""
+        import sminos_arrival as arrival
+        link, _ = self.waiting_link()
+        key, held = ("p1", "s1", "w"), {"p1": time.time()}
+        with mock.patch.object(arrival, "load", lambda sid: {"held": held}):
+            self.assertTrue(link.held_back(key, "p1", "s1"))
+            self.assertFalse(link.held_back(("p2", "s1", "w"), "p2", "s1"))
+            self.assertLess(link.wait_for(), arrival.LOOK + 0.1)
+            held["p1"] -= arrival.LOOK
+            self.assertFalse(link.held_back(key, "p1", "s1"))
+        self.assertEqual(list(link.ask_retry), [key])
 
     def test_a_write_in_a_channel_this_machine_left_asks_a_scan(self):
         import sminos
