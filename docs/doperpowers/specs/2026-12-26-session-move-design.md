@@ -23,7 +23,7 @@ move is answered from there.
 ## Progress
 
 - [x] (2026-12-26) Findings of five investigations gathered (ledger).
-- [ ] Architectural spec review folded.
+- [x] (2026-12-27) Architectural spec review folded.
 - [ ] M1 MAWS: a session's binding can be transferred (hub, endpoint).
 - [ ] M2 sminos: a session's home, its transfer and its fence.
 - [ ] M3 sminos: cargo and worktrees.
@@ -54,17 +54,18 @@ link lost in the instant of the handover leaves the session waiting (for the wor
 |---|---|---|
 | `checking`, `copying` | the session works; A copies ahead | forget the move |
 | `resting` | new steps are held, messages are held back | release the hold; nothing was cut |
-| `stopped` | the process is gone, the last of the cargo goes over | start it here again |
-| `offered` | B has everything and is asked to bring it up, gated | tell B it is off (or let B learn it), start it here again |
-| `committed` | B is the home | go on: tell B until it has heard, fence A |
-| `done` | A's copy is fenced and kept | – |
+| `stopping` | written before the stop, with the exact process it means (pid, start, launch) and the lease it holds | look for that process first: alive, release the hold; gone, as `stopped` |
+| `stopped` | the process is gone and the **fence is up** (D8); the last of the cargo goes over | take the fence down, start it here again |
+| `offered` | B has everything and is asked to bring it up, gated | tell B it is off (or let B learn it), take the fence down, start it here again |
+| `committed` | B is the home | go on: tell B until it has heard |
+| `done` | the hub took the transfer (D7); A's copy is kept | – |
 | `undone` | the session runs on A again, the owner was told why | – |
 
 | B | What holds |
 |---|---|
 | `receiving` | cargo lands beside its place, visible to nothing |
 | `ready` | the session's process is up at B and **gated** (D9): no model request, no tool call, no delivery, no event of its own in a log |
-| `live` | A's `committed` was heard: the gate opens, messages flow, agents are revived |
+| `live` | A's `committed` was heard: agents are revived, then messages flow |
 | `dropped` | A undid the move, or never committed: the process is stopped and what B put in place is taken back, whatever was there before restored |
 
 [binding] B comes up gated *before* the commit, because the failures to expect at B (an untrusted folder, a
@@ -74,10 +75,11 @@ in effect, every worktree clean against A's manifest, and the gate holding.
 
 [binding] B learns the decision from A's word over ssh, from asking A, or from the `moved` event (X1) in its copy
 of the project's log. A gated B with no word for `READY_WAIT` stops its process, keeps the cargo, and goes on
-asking; it never decides by itself.
+asking; it never decides by itself. When the word comes after that, it starts the session again and proves it again before it opens it.
 
 [binding] A move belongs to its journal, not to a process. The mover runs detached under a lock; `daemon run` on
-each side takes up a journal whose mover is gone, and each step can be repeated.
+each side takes up a journal whose mover is gone, and each step can be repeated. What the check established about owners, policy, lane and openness is
+established again at the cut.
 
 ### D2 · The way over, and who starts the session
 
@@ -98,6 +100,8 @@ such a moment), it asks the session's bridge to come to rest:
    is answered the same way. An agent's hand-over of its report passes.
 2. A call that has begun runs on, up to the limit (10 minutes unless the caller says otherwise); then it is ended with words that say it had begun.
 3. Each loop's next model request waits. That is rest: a response is whole, its calls are answered, nothing is running. No compaction starts.
+4. A loop that was given something before the hold and has not read it (a message, a child's report, the end of a command) is let take one more step, which reads it, and is held again. So rest
+   comes with nothing unread, at the price of steps the session would have taken anyway.
 
 [binding] The hold is on the *request*, never a call left pending: at the stop the engine loses a pending call with its whole response on the main loop,
 and writes it as the person's refusal on a subagent (*measured*).
@@ -106,20 +110,22 @@ and writes it as the person's refusal on a subagent (*measured*).
 (*measured*). The bridge refuses deliveries as moving, sminos holds them back (D6) and falls back to nothing, and what reaches the engine without
 sminos is kept in the move's folder and given after the move.
 
-[binding] The hold is a lease the mover renews; a hold whose mover is gone lets go by itself. The stop follows only on a fresh answer that every loop is at rest
-and that each loop's last row is on disk.
+[binding] If something is still unread at the limit, it is given again after the move where the mover holds its text (an event in a log, a report, a command's end); where it does not, the move is undone.
+
+[binding] The hold is a lease the mover renews; a hold whose mover is gone lets go by itself. The stop follows only on a fresh answer that every loop is at rest and that each loop's last
+row is on disk, and that answer seals the hold for as long as a stop may take, so that no loop is let go under it.
 
 - The engine's own words for what our stop did are not left standing: the row "[Request interrupted by user]" that the stop writes at the end of a resting
   subagent's transcript is taken off again (nothing was interrupted), at B and after an undone move at A.
 - A session waiting for its human at an open question or dialog of the engine is not a session at rest: such a call has not begun, so it is answered as
   not run and asked again after the move. Questions on the question sheet are not affected; they travel (D7).
 
-**Background commands** outlive the stop on A. [binding] They are left to run there, and reported: each agent is told which of its commands still run on A, with the
-log's place, and when one ends A sends that agent a notice with the end of its log. So an agent that waits for a long job goes on waiting, and hears of it.
-The engine's record of them does not travel, or the session at B would be told they had completed. Monitors and workflows end with the process; the notice says
-how to start each again.
+**Background commands** outlive the stop on A (*measured*), and many only wait for a job elsewhere. [binding] They are left to run there, their paths untouched. At B each gets a **stand-in**: a background
+command of the same agent that follows the one on A over ssh, shows its log, ends when it ends, and then names the files it wrote on A since the copy. So the agent that waits for it goes on waiting, is woken
+by its end, and its parents wait on, all by the engine's own rules. The engine's record of the originals does not travel, or the session at B would be told they had completed. Monitors and workflows
+end with the process; the notice says how to start each again.
 
-[binding] What cannot travel is settled before the stop, or the move is undone and names it: device commands taken by A and not yet answered, hosted replies and
+[binding] What cannot travel is settled before the stop, or the move is undone and names it: device commands taken by A and not yet answered, a message bound to A's installation, hosted replies and
 sheet presses not yet applied, a spawn still being launched.
 
 ### D4 · Cargo
@@ -140,8 +146,8 @@ What comes, found afresh at each pass because a session's transcript changes fol
 - its worktrees (D5), and folders outside them that it used, up to a size the check shows; the rest is named in the
   notice with the command that fetches it.
 
-[binding] The mover never overwrites a file at B that it did not put there itself, or that changed since. It says so in
-the check. Shared places (`~/.local/share`, `/tmp`, a main checkout) are other sessions' too.
+[binding] The mover overwrites a file at B only if B's copy is known: put there by a move, or left there when the session moved away, and in either case unchanged since, against the record kept at that time.
+Anything else is a refusal in the check. So the way back finds A's old worktrees and updates them, however much was done at B, and stops where somebody worked in one meanwhile. Shared places (`~/.local/share`, `/tmp`, a main checkout) are other sessions' too.
 
 [binding] Rows, their order and their bytes are kept as they are; modification times are kept, except that a file so
 old that a nightly job would compress it gets a time that is neither that old nor recent enough to look at work.
@@ -156,8 +162,8 @@ files, and a merge or rebase under way. A's worktree stays where it is, untouche
 - Each clone gets the other as a git remote named after its machine, over ssh. Sessions in one clone read each other's
   local-only branches (785 such branches in Palladion's); with it `git fetch macbook` and `macbook/<branch>` serve the
   moved session, and `git fetch mini` its former neighbours.
-- A branch that B has at another commit, or a worktree at that path the mover did not put there, or changed since, is a
-  refusal in the check, never a merge or an overwrite.
+- A branch that B has at another commit, or a worktree at that path, is a refusal unless it is as the last move left it (D4); never a merge or an overwrite.
+- A command left running on A may write while the last pass reads. B must equal what the pass read, each file whole and git's own state consistent (no lock held); what is written later is A's, and the stand-in names it.
 - A main checkout is shared and is not carried. A session that works in one is told both commits and what is uncommitted there.
 - A lock file inside one clone (Palladion's landing lock) excludes nobody in another clone. The check says it for a
   repository that is known to have one; the lasting fix belongs to that repository.
@@ -168,16 +174,16 @@ Every message to the session is an event in a log both machines hold; what decid
 (`delivered/<session>.json`). So a move is exactly once if one machine at a time settles, and if what was settled but
 never read is owed again.
 
-[binding] The order is: A holds the thread back (`held:move`, owed, no attempt counted) → rest → stop → **A reads its own
-transcripts to the end and owes again every event it had handed over that no conversation of the session holds**, main's
-and each subagent's → the delivery records travel, with no record of arrivals (their offsets and process are A's) → B puts
-them in place before the session exists there → B delivers only once it is live.
-A transcript is the session's memory: an event absent from it is unknown to the session at B, however far it had got.
+[binding] The order is: A holds the thread back (`held:move`, owed, no attempt counted) → rest → stop → **A compares what it handed over with its own transcripts, read to the end**: an event that the conversation
+it was meant for (main's, or that subagent's) does not hold is owed again, one that it holds is settled, whatever the record said → the delivery records travel, with no record of arrivals (their offsets and
+process are A's), and replace whatever B kept of an earlier stay → B puts them in place before the session exists there → B delivers once it is live and its agents are revived, and from each log (the
+project's, each channel's) only once B holds all that A held of it at the cut, so that a log that lags cannot let a later message pass an earlier one.
+A transcript is the session's memory: an event absent from it is unknown to the session at B, however far it had got. The same comparison is made when a move is undone.
 
 [binding] An agent's finished report that its parent had not read is owed in the same way.
 
 [binding] A message to the session or `<session>.<agent>` keeps its address. The senders' machines route by the session's
-home (D7), so nothing needs to be told to them.
+home (D7), so nothing needs to be told to them. One to a nested agent waits until its tree is revived: a message that starts it alone would send its report to the wrong agent (D9).
 
 ### D7 · The home in the log
 
@@ -189,28 +195,32 @@ home (D7), so nothing needs to be told to them.
 ```
 
 in the writer stream its `state` events go to; the endpoint adds audience, `policyRev` and signature as it does there. `home` counts the session's homes: absent is
-0, each move adds one, and `joined` and `state` after a move carry it.
+0, each move adds one, and every event of the session's own about its membership or state (`joined`, `state`, `retired`, `channels`) carries it after a move.
 
 - **In sminos**, a session is where its highest `home` says. A `joined`, `state` or `retired` of a lower home changes nothing.
-  Clocks of two machines cannot order this, a counter can.
+  Clocks of two machines cannot order this, a counter can, in whatever order the events arrive. B states the session's channels again after its `joined`, their boundaries kept.
 - **At the hub**, a session id is bound to the first machine that shows it, so that no machine can take over another's session.
   That stays; the one thing that moves a binding is a `moved` event uploaded by the machine it is bound to, with a higher `home` than the
   hub has seen. Without it the hub refuses every `joined` and `state` from B (*measured* in the hand-made move: 15 events refused).
-- A writes it right after `committed`; it is also how a third machine, and B if ssh is down, learn of the move. B writes nothing
-  of the session's until it has seen it in its own copy of the log, since the hub refuses what comes before it.
+- A writes it right after `committed`; it is also how a third machine, and B if ssh is down, learn of the move. B's events under the session's writer are written at once but not uploaded until B
+  has seen A's `moved` in its own copy of the log, since the hub refuses what comes before it.
+- [binding] The hub is no part of the decision, so the check leaves it nothing to refuse: the session's latest `state` from A was taken (it is bound to A), B's `ref` is active, `home` is above every one seen.
+  Should it refuse all the same, the session stays at B and works; A keeps its member row and its right to try again, and the owner is told that other machines show the old place.
 
 [binding] What sminos keeps of the session (thread or seat record, session record, sheet, names, bridge marks, channel positions,
 join override) lives at its home alone: it leaves A in the step that fences it and is in place at B before the process starts.
 
-[binding] The human's tasks stay on the board where they were assigned, which is that machine's store. A response reaches the
-session through the log, as to any asker on another machine, and the notice names the open ones and how to read them.
+[binding] The human's tasks stay on the board where they were assigned, which is that machine's store, and that board follows its asker: a response given during or after a move is owed until it has reached the
+session, or the subagent that asked, at its home, through the log; the task keeps the thread from expiring as before. The notice names the open tasks and how to read them.
+
+[binding] What the human answers to something the session sent from A (a reply to an older message, from any device) is taken by A, which holds the message, and passed on to the session's home. An answer on the
+question sheet goes to the sheet, which has moved; a press on its old card is refused in words that say where it is.
 
 ### D8 · The fence
 
-[binding] After the commit A's transcript and its job record are renamed into `$SMINOS_HOME/moved/<session>/<op>/`. Either alone lets
-the engine start the session (*read*); without both, `claude --resume`, `attach`, `respawn`, the agents view, MAWS and `idle-restart`
-find nothing. The subagents' folder and the rest stay in place: other sessions link into it, and it makes the way back short. The
-rename is the first thing after the commit, and the wake lock is held from the stop until then.
+[binding] Once the process is gone, before anything is offered to B, A's transcript and its job record are renamed into `$SMINOS_HOME/moved/<session>/<op>/`, and A looks once more that nothing holds the session.
+Either file alone lets the engine start the session (*read*); without both, `claude --resume`, `attach`, `respawn`, the agents view, MAWS and `idle-restart` find nothing. An undone move renames them back; the commit makes it
+stay. The wake lock is held over the whole time. The subagents' folder, the job's `tmp/` and the worktrees stay in place: commands still run in them, other sessions link into them, and they make the way back short.
 
 [binding] Beside the files, `moved/<session>.json` says where the session lives. A session that starts on a machine whose marker says it
 lives elsewhere does nothing and says where to find it: the last defence for a transcript somebody put back.
@@ -220,19 +230,24 @@ lives elsewhere does nothing and says where to find it: the last defence for a t
 ### D9 · Going on: gate, notice, revival
 
 [binding] At B, and at A after an undone move, the session starts gated: the bridge holds the restart of agents, every model request and every tool call until the
-decision (D1), and says that it holds. A process whose bridge does not say so is stopped; the gate fails open where the plugin does not load.
+decision (D1), and says that it holds. A process whose bridge does not say so is stopped.
+
+[binding] The gate fails open where the plugin does not load, so a process without it must find nothing to do: what the engine would restart by itself (its hand-over record, and agents at work as it recognises them) is not
+there for it to find, and the mover starts everyone itself. The check proves at B, with a throwaway session in the same folder under the same options, that the gate holds there. The plugin's shell hooks say and write nothing
+while a session is gated.
 
 [binding] Then every agent that was at work goes on, whatever its depth, and each one's report goes to the agent that is waiting for it. The engine does neither on its own:
 it restarts only main's direct children, only those whose launch is in the conversation it loads, and never continues main (*measured, read*). The mover's list of loops taken at rest
 (X3) decides who goes on, not the engine's.
 
+- First the tree, then the mail: agents are live again under their real parents, and stand-ins run (D3), before a message is delivered.
 - From the top down: an agent whose descendant is at work is made live first, by a message from its own parent; its child is messaged *as that parent*, which makes the child's report
   go to it. One that had only been waiting has its turn ended without a model request, and is back where it was, waiting. Then those that worked are let go. (*Measured* to depth 3.
   A message from main to a grandchild works too, but its report then goes to main and its parent waits for ever.)
 - Main gets one prompt if it was in the middle of a turn, none if it was waiting or idle.
 - A finished agent stays finished; its report that nobody had read is given to its parent (D6).
-- [binding] Whether an agent goes on is told by new rows in its transcript, not by any answer of the engine. One that shows none is tried once more and then named to its parent, and to
-  the owner.
+- [binding] Whether an agent goes on is told by its transcript, not by any answer of the engine: a model response after the revival for one that worked, a wait on something alive for one that waited. One that shows neither is
+  tried once more and then named to its parent, and to the owner.
 
 **The notice** states facts, in this order: the session moved, from where to where and when; what of this agent's own did not come (commands still running on A, monitors); what differs here
 (tools, hosts it used that cannot be reached from here, versions, other neighbours in the clone); how to reach files on the old machine, and that they are there only while it is awake; where the
@@ -243,10 +258,10 @@ one when somebody writes to it, days later or not. Costs no extra model request 
 
 `--check` reads everything a move depends on and changes nothing: engine, plugin and model-route versions at both ends; the hub's and both
 endpoints' knowledge of `moved`; B's policy, disk and memory; whether A and B reach each other by ssh; every item of cargo with its size;
-clones and conflicts (D5); ssh hosts the session has used, tried from B; running background commands; lane, access and openness.
+clones and conflicts (D5); ssh hosts the session has used, tried from B; running background commands; schedules (one that comes due during the move fires after it, once); lane, owners, access and openness.
 
 [binding] Refused, with the reason: a session MAWS runs (lane B, a released one included: MAWS owns its process); one open in a terminal (send it to
-the background first); one whose access or shares are not the default (their proofs name the machine); a project without a hub (its log is on
+the background first); one whose access or shares are not the default, or whose owners would not be the same people at B (`@machine` means the machine's own); a project without a hub (its log is on
 one machine); a session already moving.
 
 A move that starts has passed the check. What the check could only warn of is in the notice.
@@ -270,8 +285,9 @@ A move that starts has passed the check. What the check could only warn of is in
    `snapshots` pages of a sminos that lists the capability carry every stored `moved` of the project, its own machine's included except withheld ones.
 3. *Capability `moved`:* in sminos's hello; in the endpoint's welcome in answer to it; and `hub_takes_moved: true|false` in the `org` frame while the standing hub connection takes it. The check asks for all of it at
    both ends (B's over ssh). Anything absent is an older side: no move.
-4. *Order at A:* `moved` is uploaded while the session is still among A's member rows; `gone` follows once the endpoint took it.
-5. *App:* a spawner or child shown on exactly one machine is found there whatever machine its origin names; messages the session sent its human before the move stay in the hosted inbox.
+4. *Order at A:* `moved` is uploaded while the session is still among A's member rows; `gone` follows once the hub took it. A rebuild counts only transfers the hub took.
+5. *App and inbox:* a spawner or child shown on exactly one machine is found there whatever machine its origin names; messages the session sent its human before the move stay in the hosted inbox and
+   stay answerable: A's endpoint hands a reply to A's sminos, which passes it on (D7).
 
 **X2 (M2 owns; M5 consumes).** The home's sminos state as one bundle: `hold`, `export` (after the stop, landings reconciled), `install` (at B, before the
 process), `retake` (at A after a failed move), `fence`. Each idempotent by `op`.
@@ -291,13 +307,13 @@ ran, and by comparing files; never by asking an agent for its reasoning.
 |---|---|---|
 | A1 | A session with main at work, a plain subagent, a fork, and a chain to depth 3 whose upper agents only wait, moves; every one goes on, each report wakes the agent that waits for it, no command runs twice or is lost, codewords from before the move are known, id, name, mode, model and effort are the same | mini → MacBook and MacBook → mini |
 | A2 | Subagents launched before main's last compaction go on too | live |
-| A3 | A command longer than the wait, one within it, a background command that ends after the move, a monitor: each agent hears exactly what became of its own | live |
+| A3 | A command longer than the wait, one within it, a monitor, and a background command that writes files and ends after the move, on which a nested agent alone waits: each agent hears exactly what became of its own | live |
 | A4 | Two worktrees and a subagent's own: branches with local-only commits, staged, unstaged, deleted, untracked, ignored files, a half-done merge: equal at both ends; a conflicting branch or path at B is refused in the check and nothing at B changed | live and hermetic |
-| A5 | Two writers send numbered messages to main and to a subagent every few seconds from before the check until after the end, from A, B and through a channel: each arrives once, each sender's in order. An answer on the question sheet and one to a task of the owner's board, given during the move, arrive once | live |
+| A5 | Two writers send numbered messages to main and to a subagent every few seconds from before the check until after the end, from A, B and through a channel: each arrives once, each sender's in order; so do messages, a child's report and a device's message queued just before the hold. An answer on the question sheet, a reply to a message sent from A and one to a task that a nested agent assigned, given during the move and after it, arrive once | live |
 | A6 | A session as large as the real ones (main transcript over 100 MB, thousands of subagent files, links into an older session's folder, gigabytes in its job folder) moves; the time it stands still is measured and reported | live |
-| A7 | In each state of D1, one at a time: the mover killed, the link cut, B's disk full, B refusing, B's process failing its proof, A's daemon restarted. Before the commit the session runs at A again with nothing missing and the owner is told why; after it, it runs at B. At no instant do two copies act, counted from both ends' records | hermetic, and live for the link, the disk and the kill |
-| A8 | Moved back; moved a second time; a worktree changed at A meanwhile is not overwritten | live |
-| A9 | On A afterwards: `claude --resume`, `attach`, `respawn`, a message, the agents view and MAWS start nothing; the transcript put back by hand starts a session that says where it lives | live |
+| A7 | In each state of D1 and between the durable writes of each step, one at a time: the mover killed or paused beyond its lease, the link cut, B's disk full, B refusing, B's process failing its proof, B's plugin missing, B's engine choosing another id, A's daemon restarted, the hub cut or refusing. Before the commit the session runs at A again with nothing missing and the owner is told why; after it, it runs at B. At no instant do two copies act, counted from both ends' records | hermetic, and live for the link, the disk and the kill |
+| A8 | Moved back after new commits and uncommitted work at B; moved a second time before the logs have caught up; a worktree changed at A meanwhile is refused, not overwritten | live |
+| A9 | On A from the stop on, and afterwards: `claude --resume`, `attach`, `respawn`, a message, the agents view and MAWS start nothing; the transcript put back by hand starts a session that says where it lives | live |
 | A10 | `sminos list`, `who`, AgentRegistry from A, B and a third machine, StopThread from A, a spawner's and a channel's view, a scheduled prompt, MAWS's row, transcript and Peers tool are right after the move | live, on a hub with X1 |
 | A11 | The model request after the move reads the cache where both ends use one account; the cost is measured where they don't | live |
 | A12 | Stage 2: A1 to A9 with a Linux host at B, then back | container or free host, then the owner's |
