@@ -473,7 +473,9 @@ class Fleet:
         if to == "gone":
             self._leave_record(m)
         else:
-            self._power(m, to, idle=None)
+            power = m["power"] or {}        # its unused day begins now, unless it was idle or up only to hand over
+            busy = self._is(m) in ("on", "leaving") and not power.get("idle") and not power.get("handing")
+            self._power(m, to, idle=None, **(dict(worked=self.clock()) if busy or "worked" not in power else {}))
 
     def _down_since_the_copy(self, m, seen):
         """In recovery: one that is off or gone can't report. One that was off in the copy, and was not started since, has nothing to."""

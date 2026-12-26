@@ -256,6 +256,9 @@ class Life(Fleet):
         self.go(7300, up=False)
         self.assertIn(("start", name), self.cloud.asked)
         self.assertNotIn(("delete", name), self.cloud.asked)
+        self.cloud.machines[name].power = "off"         # again: the unused day doesn't begin anew
+        self.go(120, up=False)
+        self.assertEqual(self.cloud.asked.count(("start", name)), 2)
 
     def test_outputs_in_their_days_keep_a_disk_also_from_a_person(self):
         name, _ = self.off_with_consent(self.now + 100_000)
