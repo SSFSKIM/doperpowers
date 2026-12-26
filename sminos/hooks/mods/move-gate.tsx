@@ -157,8 +157,11 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 export function awayWords(marker: unknown): string {
   const m = isRecord(marker) ? marker : {}
   const to = isRecord(m.machine) && typeof m.machine.name === 'string' ? m.machine.name : 'another machine'
-  const at = typeof m.at === 'string' ? ` (moved ${m.at})` : ''
-  const how = typeof m.thread === 'string' && typeof m.project === 'string' ? ` Other sessions reach it as before, as @${m.project}/${m.thread}.` : ''
+  const when = new Date(typeof m.at === 'string' ? m.at : NaN)
+  const two = (n: number) => String(n).padStart(2, '0')
+  const at = Number.isNaN(when.getTime()) ? '' : ` (moved ${when.getFullYear()}-${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())})`
+  // By its names, where the marker has them; its ids are of no use to a person.
+  const how = typeof m.address === 'string' && m.address !== '' ? ` Other sessions reach it as before, as @${m.address}.` : ''
   return `This session lives on ${to} now${at}. Nothing is done with it here: open it there.${how}`
 }
 

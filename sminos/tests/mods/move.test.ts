@@ -729,9 +729,9 @@ describe('behind the gate', () => {
 
 describe('what this machine says of the session', () => {
   test('one that lives elsewhere does nothing here and says where', async () => {
-    const h = moveHarness({ files: { ...gated(), [markerFile]: JSON.stringify({ v: 1, state: 'away', machine: { name: 'bee' }, at: 'today' }) } })
+    const h = moveHarness({ files: { ...gated(), [markerFile]: JSON.stringify({ v: 1, state: 'away', machine: { name: 'bee' }, at: '2026-12-26T22:22:36Z', address: 'app/builder' }) } })
     await h.start()
-    expect(h.toasts[0]).toContain('lives on bee now')
+    expect(h.toasts[0]).toMatch(/lives on bee now \(moved 2026-12-2[67] \d\d:22\)\. .* as @app\/builder\.$/)
     expect((await h.submit('hello')).drop).toContain('lives on bee now')
     await h.turn(undefined, 'anyway')
     expect(h.requests).toEqual([])
