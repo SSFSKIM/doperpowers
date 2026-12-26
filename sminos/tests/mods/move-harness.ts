@@ -289,8 +289,8 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
   registerMoveCalls(on)
 
   /** A tool call of a loop; `begins`: the engine runs it (past its dialog). `end` gives its result. */
-  const call = async (tool: string, options: { agentId?: string; begins?: boolean; input?: Record<string, unknown> } = {}) => {
-    const at = { tool, tool_use_id: `toolu_${++minted}`, ...options.input, ...(options.agentId !== undefined && { agentId: options.agentId }) }
+  const call = async (tool: string, options: { agentId?: string; begins?: boolean; input?: Record<string, unknown>; origin?: string; id?: string } = {}) => {
+    const at = { tool, tool_use_id: options.id ?? `toolu_01${++minted}`, ...options.input, ...(options.agentId !== undefined && { agentId: options.agentId }) }
     let end: (r: Record<string, unknown>) => void = () => undefined
     let isRunning = false
     const outcome: { result?: Record<string, unknown> } = {}
@@ -299,8 +299,8 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
       if (options.begins === false) {
         return ended
       }
-      return raise('tool.run', e, () => ((isRunning = true), ended))
-    }).then((r) => (outcome.result = r))
+      return raise('tool.run', e, () => ((isRunning = true), ended), options.origin)
+    }, options.origin).then((r) => (outcome.result = r))
     await settle()
     return { outcome, isRunning: () => isRunning, end: async (r: Record<string, unknown> = { text: 'done' }) => (end(r), await done, await settle()) }
   }
