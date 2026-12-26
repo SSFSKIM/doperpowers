@@ -579,7 +579,7 @@ def _resolved(store, a):
     """(session, thread id or None, via) of an asker's target: whom target_of describes, and what keeps() reads. One
     that lives on another machine since a move (sminos_home) is the session its thread fills there."""
     session, thread = a.get("session"), a.get("thread")
-    there = sminos.home_module().now_at(session)
+    there = sminos.home_module().now_at(session, thread)
     if there is not None:
         return there, thread, "self" if there == session else "cleared"
     if not thread:
@@ -628,6 +628,9 @@ def _link(pair):
     s, tid = str(pair.get("session") or ""), pair.get("thread")
     if tid:
         rec = th.get(tid)
+        there = sminos.home_module().now_at(s, tid) if rec is None else None
+        if there is not None:
+            return there, tid, True
         if rec is None:
             # A record that cannot be read is not known to be gone: alive, and its target `unknown`, never sent to.
             return s, tid, th.unreadable(tid)
@@ -762,19 +765,21 @@ def keeps(thread, period, now=None, store=None):
 
 
 def asked_by(session, thread):
-    """[task id] of the open blocking tasks here whose outcomes go to the session or its thread: what keeps() keeps
-    the thread for, which its move takes along (sminos_home). [] where there is no store, or it does not read."""
+    """[{"id", "title", "blocking"}] of the open tasks here whose outcomes go to the session or its thread, which its
+    move takes along (sminos_home): for the blocking ones keeps() keeps the thread. [] where there is no store, or it
+    does not read."""
     try:
         state = read_state()
         if state is None:
             return []
         out = []
         for t in state["tasks"].values():
-            if isinstance(t, dict) and t.get("state") == "open" and t.get("class") == "blocking":
+            if isinstance(t, dict) and t.get("state") == "open":
                 s, tid, _ = _resolved(state, _asker(t))
                 if s == session or thread and tid == thread:
-                    out.append(t["id"])
-        return sorted(out, key=task_number)
+                    out.append({"id": t["id"], "title": str(t.get("title") or ""),
+                                "blocking": t.get("class") == "blocking"})
+        return sorted(out, key=lambda t: task_number(t["id"]))
     except (Refused, _Unread) as e:
         sminos.daemon_log("move: the tasks %s asked for could not be read: %s" % (session[:8], getattr(e, "message", e)))
         return []
@@ -1547,16 +1552,30 @@ def _notice(task, o, target):
     sendable = target["state"] == "running" or target["state"] == "stopped" and not live_only
     if not sendable or target["project"] is None:
         return {"state": "none", "at": stamp(clock()), "why": "not-addressable"}
-    how, answer, event = sminos.board_notice_event(
-        target["session"], target["project"], text, live_only,
-        **({"agent": to_agent, "task": {"id": task["id"], "kind": o["kind"]}} if lives else {}))
+    mark = {"id": task["id"], "kind": o["kind"], "outcome": o["key"]}
+    how, answer, event = _noticed(target["project"], mark) if lives else (None, None, None)
+    if how is None:
+        how, answer, event = sminos.board_notice_event(target["session"], target["project"], text, live_only,
+                                                       **({"agent": to_agent, "task": mark} if lives else {}))
     if how != "sent":
+        if lives and answer == "log-refused":
+            return None   # its next start reads another board, so this is all that reaches it: tried again (resolve_due)
         return {"state": "none", "at": stamp(clock()), "why": answer}
     sent = {"state": "sent", "how": "notice", "at": stamp(clock()), "session": target["session"], "agent": None,
             "liveOnly": live_only, "project": target["project"], "answer": answer}
     if event is not None:
         sent["event"] = event   # B10's T1: the event of the log the notice is, which its receipt is found by
     return sent
+
+
+def _noticed(project, mark):
+    """board_notice_event's answer for a notice of this outcome the log holds already (one sent before its sending
+    was recorded, or whose append failed after its line was written); (None, None, None) for none."""
+    dest = sminos.known_project(project)
+    for e in sminos.log_read(dest, kinds=("human",)) if dest is not None else ():
+        if e.get("task") == mark and sminos.writer_base(e["writer"]) == sminos.writer_id():
+            return "sent", "owed", {"writer": e["writer"], "seq": e["seq"]}
+    return None, None, None
 
 
 def _found(state, task_id, key):
@@ -1609,6 +1628,8 @@ def send(task_id, key, memo=None):
             target = target_of(state, t)
     if result is None:
         result = _notice(t, o, target)
+        if result is None:
+            return False
 
     def change(st):
         _, o2 = _found(st.state if st is not None else None, task_id, key)
@@ -2892,12 +2913,20 @@ def _new_task(st, asker, project, cls, title, body, due=None, tags=()):
     return tid
 
 
-def assign_for(session, cls, title, body):
+def assign_for(session, cls, title, body, key=None):
     """A task sminos itself gives the human about a session (sminos_arrival), under that session's name, so its
-    card leads there. Its id."""
+    card leads there. Its id. `key` names what it is about: a second call under it makes no second task."""
     membership = _membership(session)
     asker = asker_of(session, None, membership)
-    return step(lambda st: _new_task(st, asker, membership[0], cls, title, body), create=True)
+
+    def change(st):
+        made = next((t["id"] for t in st.state["tasks"].values() if key and t.get("key") == key), None)
+        if made is None:
+            made = _new_task(st, asker, membership[0], cls, title, body)
+            if key:
+                st.state["tasks"][made]["key"] = key
+        return made
+    return step(change, create=True)
 
 
 def withdraw_for(session, tid, reason):

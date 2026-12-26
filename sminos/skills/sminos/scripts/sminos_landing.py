@@ -41,12 +41,14 @@ def _same(text):
 
 
 def is_frame(text):
-    """Whether what reached the engine is a message of sminos's (one push, however wrapped): compared with the
-    conversations, it is owed again by itself where none holds it."""
+    """Whether what reached the engine is a message of sminos's that a log holds (one push, however wrapped): compared
+    with the conversations, it is owed again by itself where none holds it. A person's reply (sminos.reply_event) is
+    none: no log holds one, and its text is gone from sminos once it was handed over."""
     opened = re.match(r"(?:[^\n<]*\n)?<%s[^>\n]*>\n" % S.PEER_TAG, text)
     text = text[opened.end():] if opened else text
     marked = S.DELIVERED_MARKER_RE.match(text)
-    return bool(FRAME_RE.match(text[marked.end():] if marked else text))
+    frame = FRAME_RE.match(text[marked.end():] if marked else text)
+    return bool(frame) and not (frame.group(2) or "").rpartition(":")[0].endswith("/press")
 
 
 def _agent_text(row):
@@ -66,7 +68,8 @@ def _agent_text(row):
 
 def frames(path, text_of):
     """[row: [(a frame's name, the log's name or "", its first line, the text under it)]] of a transcript, in the order
-    read, what looks like a frame inside a message's text among them; OSError where it cannot be read."""
+    read, what looks like a frame inside a message's text among them; a row that does not open with one is no push of
+    sminos's, whatever it quotes. OSError where it cannot be read."""
     out = []
     with open(path, "rb") as f:
         for line in f:
@@ -74,6 +77,8 @@ def frames(path, text_of):
                 continue
             row = S._record(line)
             text = text_of(row) if row else ""
+            if not text.startswith("[sminos "):
+                continue
             row = [("id=%s" % m.group(3) if m.group(3) else m.group(2), m.group(1) or "", m.group(0).strip("\n"),
                     _same(text[m.end():])) for m in FRAME_RE.finditer(text)]
             if row:
