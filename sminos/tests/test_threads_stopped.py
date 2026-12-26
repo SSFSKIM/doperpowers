@@ -62,7 +62,7 @@ class Rig(Machine):
     def setUp(self):
         super().setUp()
         self.daemon = sminos.daemon_module()
-        self.inboxes = {}
+        self.inboxes, self.servers = {}, {}
         self.daemon._HELD_PASSES.clear()
 
     def fresh(self):
@@ -106,7 +106,13 @@ class Rig(Machine):
             sock = os.path.join(self.home, "in-%s.sock" % sid[:8])
             self.inboxes[sid] = sock + ".received"
             open(self.inboxes[sid], "a").close()
-            server = subprocess.Popen([sys.executable, "-B", INBOX, sock, self.inboxes[sid]])
+            was = self.servers.get(sid)
+            if was:   # an earlier process of it: its listener would answer for the new one until that one is up
+                was.kill()
+                was.wait()
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(sock)
+            server = self.servers[sid] = subprocess.Popen([sys.executable, "-B", INBOX, sock, self.inboxes[sid]])
             self.addCleanup(lambda: (server.kill(), server.wait()))
             wait_for(lambda: sminos.socket_ok(sock))   # listening, not just bound: a connect is answered
             fields["messagingSocketPath"] = sock

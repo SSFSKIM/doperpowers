@@ -1213,6 +1213,8 @@ def append(session, lines, progress=None, judged=None, own=None, took=None, exac
             with Lock(storage):
                 if not exact and storage_of(asked) != storage:
                     continue
+                if S.frozen(asked):
+                    raise Busy()   # the record is with its session's move to another machine: asked again after it
                 why = record_problem(rec)
                 if why:
                     S.die("sheet put: %s; nothing appended" % why, 1)
@@ -3155,6 +3157,8 @@ def project_log(session, here=None, closing=False, rec=None):
         session = storage_of(session)
         rec = record_dir(session)
     detached = rec != record_dir(session)
+    if not detached and S.frozen(session):
+        raise Busy()   # what it owes goes with its session's move, and is written where that ends
     # The projection's own lock is held from the snapshot that names the writer to the replace that takes what was
     # written off `log.owed`: two projections of the record (an earlier keeper's and the new one's, around an
     # adoption) never both append what one snapshot owed.

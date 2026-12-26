@@ -1,0 +1,155 @@
+"""One run whole: a subject brought to its state, written to, something done to it, then judged (README.md).
+
+    run.py <scenario> --on <a|b> --do <none|restart|move> [--to b] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
+           [--after SECONDS] [--fault cut-ssh|cut-log|disk|kill-mover:<state>] [--model M] [--keep]
+
+`restart` stops the session's process and starts it again on the same machine, as the engine does it: what a judge says
+of that is what a move must not leave behind. `move` is `sminos move <session> --to <machine>`; everything it printed and
+its journals from both ends go to live/out/<run>/. Exit 0 when every judge is content."""
+import argparse
+import os
+import sys
+import threading
+import time
+
+import common as C
+import judge
+import rig
+import subject
+import writers
+
+
+def finished(d):
+    """Every loop said it is done (with writers at it, the session is never quiet), or it does nothing any more."""
+    ms = C.machines()
+
+    def ask():
+        seen = [ms[k].local("look", d["session"]) for k in ("a", "b")]
+        ended = {(w, i) for x in seen for w, st in x["acts"].items() for i, rs in st.items() if any(r["ended"] for r in rs)}
+        left = [w for w, n in d["acts"].items() if any((w, str(i)) not in ended for i in range(1, n + 1))]
+        home = max(seen, key=lambda x: sum(y["rows"] for y in x["loops"].values()))
+        loops = {x["name"]: x for x in home["loops"].values()}
+        open_ = [n for n in ["main", *d["loops"]] if n not in loops or not loops[n]["done"]]
+        if d["scenario"] in ("asks", "dialog") and open_ == ["main"]:
+            open_ = []       # it has no end of its own: its question is answered or not
+        if not left and not open_:
+            return "done"
+        still = max([x["to"] for x in loops.values() if x["to"]], default=None)
+        if still and time.time() - judge.epoch(still) > 100 and home["status"] != "busy":
+            return "at rest with %s not finished" % ", ".join(sorted(set(left + open_)))
+        return None
+    return ask
+
+
+def settled(d):
+    """Nothing was written in any of its conversations for a while: what was sent last has been read."""
+    ms = C.machines()
+
+    def ask():
+        seen = [x for x in (ms[k].local("look", d["session"]) for k in ("a", "b")) if x["loops"]]
+        last = max((y["to"] for x in seen for y in x["loops"].values() if y["to"]), default=None)
+        return last and time.time() - judge.epoch(last) > 25
+    return ask
+
+
+def move(d, to, limit, fault, say):
+    ms = C.machines()
+    src, dst = ms[d["on"]], ms[to]
+    at = time.time()
+    if fault == "cut-log":
+        rig.cut("log", [], True)
+    if fault == "disk":
+        dst.local("disk-fill", 40)
+    env = {}
+    if (fault or "").startswith("kill-mover:"):
+        env["SMINOS_MOVE_FAULT"] = fault.split(":", 1)[1] + ":kill"
+    argv = ["/usr/bin/env"] + ["%s=%s" % kv for kv in env.items()] if env else []
+    code, out = src.run(argv + ["sminos", "move", d["session"], "--to", dst.name, "--wait", "--json"] +
+                        (["--limit", "%ds" % limit] if limit else []), timeout=1800)
+    if fault == "cut-log":
+        time.sleep(30)
+        rig.cut("log", [], False)
+    if fault == "cut-ssh":
+        rig.cut("ssh", [], False)
+    if fault == "disk":
+        dst.local("disk-free")
+    say("move: exit %d after %.0f s: %s" % (code, time.time() - at, out.strip()[-600:]))
+    where = os.path.join(C.LIVE, "out", d["run"] + "-move")
+    for m in (src, dst):
+        ops = m.sh("cd %s && ls -d s/moves/*.json s/moves/*/worker.log 2>/dev/null; true" % m.root).split()
+        m.fetch([os.path.join(m.root, o) for o in ops], os.path.join(where, m.name))
+    C.write(os.path.join(where, "said.json"), {"code": code, "out": out, "at": at, "until": time.time()})
+    return at, code
+
+
+def main():
+    p = argparse.ArgumentParser(usage=__doc__)
+    p.add_argument("scenario")
+    p.add_argument("--on", default="a")
+    p.add_argument("--to")
+    p.add_argument("--do", default="none", choices=("none", "restart", "move"))
+    p.add_argument("--writers", action="store_true")
+    p.add_argument("--every", type=float, default=10)
+    p.add_argument("--answer", default="after", choices=("during", "after"), help="an `asks` subject: when the person does")
+    p.add_argument("--write-for", type=float, default=60, help="seconds they go on writing afterwards; less than the "
+                                                               "agents' scripts last, since an agent written to after "
+                                                               "its end runs and reports again")
+    p.add_argument("--scale", type=float, default=1.0)
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--after", type=float, default=15, help="seconds between the wanted state and what is done")
+    p.add_argument("--fault")
+    p.add_argument("--model", default="haiku")
+    p.add_argument("--cut", default="")
+    p.add_argument("--wait", type=float, default=900)
+    p.add_argument("--keep", action="store_true", help="leave the session running")
+    a = p.parse_args()
+    say = lambda s: print(time.strftime("%H:%M:%S"), s, flush=True)  # noqa: E731
+    ms = C.machines()
+    d = subject.start(a.scenario, a.on, a.scale, a.model, say=say)
+    at = None
+    try:
+        if a.writers:
+            leaf = [n for n in d["acts"] if n in d["agents"]][:1]
+            writers.start(d["run"], ["a", "b"], ["main"] + leaf, True, a.every)
+        time.sleep(a.after)
+        early = None
+        if a.scenario == "asks" and a.answer == "during":
+            early = threading.Timer(4, lambda: say("the person, meanwhile: %s" % subject.respond(d, say)))
+            early.start()
+        if a.do == "restart":
+            at = time.time()
+            say("stop: %s" % subject.stop(d))
+            say("resume: %s" % subject.resume(d))
+        elif a.do == "move":
+            to = a.to or ("b" if a.on == "a" else "a")
+            at, code = move(d, to, a.limit, a.fault, say)
+            d = subject.load(d["run"])
+            d["moves"] = d.get("moves", 0) + (code == 0)
+            subject.save(d)
+        if early:
+            early.join()
+        elif a.scenario == "asks":
+            say("the person: %s" % subject.respond(d, say))
+        if a.writers:
+            time.sleep(a.write_for)
+    finally:
+        if a.writers:
+            writers.stop(d["run"])
+            d = subject.load(d["run"])
+    say("then: %s" % (C.until(finished(d), a.wait, 5) or "still at work after %d s" % a.wait))
+    if a.writers:
+        C.until(settled(d), 240, 5)     # the last messages on their way
+    d.update(at=at)
+    subject.save(d)
+    out = judge.judge(d, at, cut=[c for c in a.cut.split(",") if c])
+    judge.show(d, out)
+    C.write(os.path.join(C.LIVE, "out", d["run"] + ".json"), out)
+    if not a.keep:
+        for k in ("a", "b"):
+            if ms[k].local("look", d["session"])["pid"]:
+                say("ended on %s: %s" % (ms[k].name, subject.stop(d, k)))
+    sys.exit(0 if all(r["ok"] for r in out.values()) else 1)
+
+
+if __name__ == "__main__":
+    main()

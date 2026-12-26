@@ -39,6 +39,20 @@ def note(project, session, events, uncertain=False):
     os.replace(path + ".tmp", path)
 
 
+def note_agent(project, session, e):
+    """One the bridge took for a subagent of the session: evidence for its move (sminos_landing) and nothing else, so
+    in a line whose readers here and in older copies find no batch and nothing uncertain."""
+    with open(_path(project, session), "ab") as f:
+        f.write(b"\n" + json.dumps({"uncertain": [], "agent": [[e["writer"], e["seq"]]]}).encode())
+
+
+def handed(project, session):
+    """{(writer, seq)} noted as handed to a process of the session, its subagents' included."""
+    batches, marks = _notes(project, session)
+    return {(w, n) for batch in batches for w, n, _ in batch} \
+        | {(w, n) for mark in marks for w, n in mark.get("agent", ())}
+
+
 def _notes(project, session):
     """The recent notes as written: (the batches, the uncertain marks)."""
     batches, marks = [], []

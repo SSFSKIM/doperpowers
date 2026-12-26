@@ -16,6 +16,9 @@ home=${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}
 
 IFS= read -r -d '' input
 [[ -n $input ]] || exit 0
+# shellcheck source=smns-move-gate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/smns-move-gate.sh"
+smns_held "$home" "$input" && exit 0   # a session being moved, or living elsewhere
 # The payload's session_id and source, read without Python: a session id is a UUID, a source a word.
 sid=${input#*\"session_id\":}
 [[ $sid != "$input" ]] || exit 0

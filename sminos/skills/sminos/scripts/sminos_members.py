@@ -309,10 +309,10 @@ class Refs:
             self.self_owed.add(seq)
 
     def bound(self, j, here):
-        """Whether the j-th may be owed on this installation (`here`, its id,
-        None when it cannot be read: owed none that names one)."""
+        """Whether the j-th may be owed on this installation (`here`:
+        installation(), None when its id cannot be read: owed none that names one)."""
         inst = self.insts[j] if self.insts is not None else ""
-        return inst == "" or (here is not None and here in inst)
+        return inst == "" or (here is not None and not here.isdisjoint(inst))
 
     def above(self, settled, here=None):
         """[(rank, seq, offset)] of those past `settled` owed here."""
@@ -328,12 +328,18 @@ class Refs:
         return 0
 
 
-def installation():
-    """This installation's id, or None when it cannot be read (bound_here's rule)."""
+def installation(sid):
+    """The installations whose bound events are owed to the session here:
+    this one's id, and those it lived on before it moved here; None when
+    this one's cannot be read (bound_here's rule)."""
     try:
-        return sminos.instance_id()
+        here = sminos.instance_id()
     except (OSError, sminos.daemon_module().SyncFailed):
         return None
+    try:
+        return frozenset((here, *(sminos.marker_module().read(sid).get("instances") or ())))
+    except OSError:
+        return frozenset((here,))
 
 
 # An event's rank: `sminos._merge` takes the next event from the stream whose head has the least (ts, writer),
@@ -1055,7 +1061,7 @@ class Logs:
         p = self.projects.get(os.path.abspath(home))
         if p is None:
             return False
-        here = installation()
+        here = installation(sid)
         if sminos.carried_entries(record):
             return True
         for path in p.to_files.get(sid) or ():
@@ -1167,8 +1173,9 @@ class Delivery:
 
     def recipients(self):
         """The sessions an event may be owed to on this installation."""
-        here = installation()
-        return [s for s, refs in self.to.items() if any(r.last_bound(here) for _, _, r in refs)]
+        moved, here = set(sminos.marker_module().any_here()), installation("")
+        return [s for s, refs in self.to.items()
+                if any(r.last_bound(installation(s) if s in moved else here) for _, _, r in refs)]
 
     def owed(self, sid, record, floor=None):
         """The events addressed to `sid` past its delivery record's settled
@@ -1178,7 +1185,7 @@ class Delivery:
         ({writer: seq}) reads past that instead of the settled prefix. None
         when a line read back is not the indexed event."""
         by_writer = {}
-        here = installation()
+        here = installation(sid)
         for path, w, r in self.to.get(sid, ()):
             if w.startswith("legacy/"):
                 continue

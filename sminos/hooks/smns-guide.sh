@@ -12,10 +12,18 @@ set -uo pipefail
 # is looked for, never read, so an unenrolled machine starts no Python here.
 # A hub.json is no enrollment.
 home=${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}
-[[ -e $home/daemon/identity.json ]] || exit 0
+[[ -e $home/daemon/identity.json || -d $home/moved ]] || exit 0
 
 IFS= read -r -d '' input
 [[ -n $input ]] || exit 0
+# shellcheck source=smns-move-gate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/smns-move-gate.sh"
+if smns_held "$home" "$input"; then
+  # The one word the hooks of a session that lives elsewhere have (D8), where its own module may not be loaded to say it.
+  [[ -n $smns_lives ]] && printf 'sminos: this session was moved to %s and lives there now. Do no work here: tell the person to open it on %s.\n' "$smns_lives" "$smns_lives"
+  exit 0
+fi
+[[ -e $home/daemon/identity.json ]] || exit 0
 
 root=${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 if out=$(printf '%s' "$input" | "$root/skills/sminos/scripts/sminos" guide 2>/dev/null) && [[ -n $out ]]; then

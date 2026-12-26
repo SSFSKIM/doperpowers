@@ -2293,7 +2293,7 @@ def _stated(events):
     fold, said, eps, within = threads.Fold(), [], {}, {}
     for e in events:
         sid, kind = e.get("session"), e.get("kind")
-        if kind not in ("joined", "retired", "channels") or not isinstance(sid, str) or not sid \
+        if kind not in sminos.MEMBERSHIP + ("channels",) or not isinstance(sid, str) or not sid \
                 or sminos.writer_session(e.get("writer") or "") != sid:
             continue
         if kind == "channels":

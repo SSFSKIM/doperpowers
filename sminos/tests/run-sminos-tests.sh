@@ -612,6 +612,8 @@ run_suites_c() {
   done < <(python3 "$SCRIPT_DIR/routes_check.py" "$SCRIPT_DIR"/routes-*.json 2>&1)
   if python3 -B "$SCRIPT_DIR/test_left_behind.py"; then pass "subagents a background move left behind: the notice, the link (test_left_behind.py)"; else
     fail "subagents a background move left behind: the notice, the link (test_left_behind.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_check.py"; then pass "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; else
+    fail "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; fi
   if python3 "$SCRIPT_DIR/test_subagents.py"; then
     pass "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"
   else fail "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"; fi
@@ -812,6 +814,32 @@ run_suites_d() {
   if python3 -B "$SCRIPT_DIR/test_move_cargo.py"; then
     pass "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"
   else fail "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"; fi
+  # M4: rest and stop, the gate and the stand-ins, the shell hooks behind a gate (the module: tests/mods/move.test.ts).
+  if python3 -B "$SCRIPT_DIR/test_move_rest.py"; then
+    pass "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"
+  else fail "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_gate.py"; then
+    pass "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)"
+  else fail "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)"; fi
+  if "$SCRIPT_DIR/test-move-hooks.sh"; then pass "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; else
+    fail "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; fi
+  # M5: the mover.
+  if python3 -B "$SCRIPT_DIR/test_move_journal.py"; then
+    pass "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"
+  else fail "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_worker.py"; then
+    pass "a session's move as a model: every step cut, failed and paused, every way the link goes, one home and every message once (test_move_worker.py)"
+  else fail "a session's move as a model: every step cut, failed and paused, every way the link goes, one home and every message once (test_move_worker.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_parts.py"; then
+    pass "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"
+  else fail "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"; fi
+  # M2: where the session lives, and what sminos keeps of it and owes it.
+  if python3 -B "$SCRIPT_DIR/test_home.py"; then
+    pass "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"
+  else fail "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_home_paths.py"; then
+    pass "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"
+  else fail "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"; fi
 }
 run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; }
 # The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a

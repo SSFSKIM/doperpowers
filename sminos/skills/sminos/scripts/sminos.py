@@ -452,6 +452,8 @@ def meta_set(seat_id, fields, remove=(), bump=True, create=True, lock_until=None
                 data = {}
             except json.JSONDecodeError:
                 data = {}
+            if frozen(data.get("current")):
+                raise OSError("seat %s: %s" % (seat_id, moving_words(data["current"])))
             for k, v in fields.items():
                 data[k] = v
             for k in remove:
@@ -486,7 +488,7 @@ def meta_set_if(seat_id, fields, guard, remove=(), reply=None):
                     data = json.load(f)
             except (FileNotFoundError, json.JSONDecodeError):
                 return False  # purged or unreadable — never recreate
-            if not guard(data):
+            if frozen(data.get("current")) or not guard(data):
                 return False
             for k, v in fields.items():
                 data[k] = v
@@ -593,7 +595,10 @@ def _seats_read():
         s = _seat_at(p)
         if s is not None:
             out.append(s)
-    return out
+    # A thread this machine is being given is no thread of its own yet (sminos_marker: `gated`): its record is in
+    # place, and nothing lists, sweeps or fills it until its move is done.
+    away = marker_module().all_elsewhere()
+    return [s for s in out if s["current"] not in away] if away else out
 
 
 def seats_strictly():
@@ -747,8 +752,9 @@ PUSHED = ("sent", "woken", "sent?", "woken?")
 # receipt, or waiting for it: owed until the receipt's admission, no attempt
 # counted. "held:<why>": its process's mode cannot be read (fail closed).
 HOLDER_AWAITING = "awaiting-admission"
-# A session's membership is its latest of these, in its own file, by seq.
-MEMBERSHIP = ("joined", "retired")
+# A session's membership is its latest of these, in its own file, by seq; between two homes by their number
+# (sminos_threads.Fold: `moved`, the session move's D7, is written by the home it leaves).
+MEMBERSHIP = ("joined", "retired", "moved")
 # The facts about a session the projection reads; whoever writes one for a
 # session on its machine appends it to that session's file. `unlisted` is a
 # session's transition notice (P5 O18 D6): the members it is addressed to no
@@ -4420,7 +4426,9 @@ def bound_here(r):
     if not (isinstance(instance, str) and instance):
         return True
     try:
-        return instance == instance_id()
+        # A session that moved here brought what was bound to it where it lived before (sminos_home).
+        return instance == instance_id() or instance in (
+            marker_module().read(str(r.get("session") or "")).get("instances") or ())
     except (OSError, daemon_module().SyncFailed):
         return False
 
@@ -5686,6 +5694,66 @@ def joined_fields(alias, name_source, cwd, worktree="", role="", seat="", by="",
 # never the `@machine` token.
 
 
+def marker_module():
+    return sibling_module("sminos_marker")
+
+
+def home_module():
+    return sibling_module("sminos_home")
+
+
+_HOME_WRITING = threading.local()   # .session: the one whose own move is at work in this thread (sminos_home.at_work)
+
+
+def home_writing(session):
+    return bool(session) and getattr(_HOME_WRITING, "session", None) == session
+
+
+def home_number(session):
+    """The number of the session's home while it is this machine's (its marker's; 0 for one that never moved, or
+    whose marker does not read)."""
+    try:
+        return marker_module().read(session).get("home", 0)
+    except OSError:
+        return 0
+
+
+def under_move(session):
+    """"" or why nothing here ends, restarts, wakes or changes the session: it is being moved to another machine,
+    or lives there (sminos_marker.moving). "" for the move's own work on it."""
+    return marker_module().moving(session) if session and not home_writing(session) else ""
+
+
+def frozen(session):
+    """Whether what this machine keeps of the session is not to be written: its move has taken it already, or it
+    lives elsewhere (sminos_marker.silent)."""
+    return bool(session) and not home_writing(session) and bool(marker_module().silent(session))
+
+
+MOVING_WORDS = {
+    "moving": "it is being moved to %s: ask again in a minute",
+    "gated": "it is being moved here from %s: ask again in a minute",
+    "away": "it lives on %s since it was moved",
+}
+
+
+def moving_words(session):
+    """What a verb that would change such a session says instead: "" for none."""
+    state = under_move(session)
+    if not state:
+        return ""
+    if state not in MOVING_WORDS:
+        return marker_module().silent(session)
+    return MOVING_WORDS[state] % (marker_module().read(session)["machine"].get("name") or "another machine")
+
+
+def refuse_moving(session, label=""):
+    """A verb's refusal (exit 1) of such a session, nothing done."""
+    why = moving_words(session)
+    if why:
+        die("%s: %s; nothing was done" % (label or "session %s" % session[:8], why), 1)
+
+
 def records_module():
     return sibling_module("sminos_records")
 
@@ -6219,6 +6287,13 @@ def lifecycle(log_project, session, kind, guard=None, required=True, lock_until=
     if log_project is None or not session or (kind == "joined" and guessed(log_project)) \
             or (kind != "retired" and is_channel_id(log_project.id)):
         return []
+    marker = marker_module()
+    held = marker.moving(session)
+    if held and (marker.silent(session) or kind in ("state", "retired")) and not home_writing(session):
+        # The session move (D6, D7): of a session that lives elsewhere, or whose records have been taken for its
+        # move, nothing is written here; of one about to be stopped for it, neither the stop nor an end.
+        deferred("%s of %s waits: %s" % (kind, session[:8], marker.silent(session) or "it is being moved"))
+        return []
     try:
         writer, aud = own_stream(log_project, session)
     except audience_module().StreamUnknown as e:
@@ -6250,6 +6325,9 @@ def lifecycle(log_project, session, kind, guard=None, required=True, lock_until=
         if why:
             fields["why"] = why
     event = {"kind": kind, "session": session, **fields}
+    home = home_number(session)
+    if home and "home" not in event:
+        event["home"] = home   # the session moved here once: its words are of this home (sminos_threads.Fold)
     if kind == "joined":
         # What a joined publishes of the session's record was read before the
         # file's lock; under it, it is read again, so a writer that paused
@@ -6582,8 +6660,10 @@ def _local_sessions(project, all_seats):
     not read) is evidence of nothing: what is recorded of it stands. In
     `daemon run` the answer is its index's, kept from facts
     (LOCAL_SESSIONS)."""
+    away = marker_module().all_elsewhere()   # a process of one that lives elsewhere is evidence of nothing
     if LOCAL_SESSIONS:
-        return LOCAL_SESSIONS[0](project, all_seats)
+        local = LOCAL_SESSIONS[0](project, all_seats)
+        return {sid: ev for sid, ev in local.items() if sid not in away} if away else local
     local = {}
     for s, pid in _seat_pids(all_seats):
         if s["current"] and pid == project.id and not guessed(seat_project(s)):
@@ -6596,7 +6676,7 @@ def _local_sessions(project, all_seats):
         if str(rec.get("pid")) in internal:
             continue
         p = record_project(rec)
-        if p is not None and not guessed(p) and p.id == project.id and peer_running(rec):
+        if p is not None and not guessed(p) and p.id == project.id and sid not in away and peer_running(rec):
             local.setdefault(sid, {})["peer"] = rec
     return local
 
@@ -6654,6 +6734,11 @@ def _reconcile(project, events, local, by_session, all_seats=None, memberships=N
             done = False
         if not done:
             deferred("the journal of %s is not finished" % t["thread"])
+    for sid in marker_module().any_here():
+        if under_move(sid):
+            busy.add(sid)   # nothing of it is this pass's: its move's (sminos_home)
+        elif sid in joined and sid in local and sid not in busy:
+            out += home_module().rejoin(project, sid, joined[sid])
     out += older_writes(project, human, effect, joined, busy)
     out += older_hand_offs(project, human, effect, joined, busy)
     # The sessions of this machine's live human-opened records, not ended: when no process holds one, it is a
@@ -8191,8 +8276,10 @@ def projection_step(info, fold, e):
             r["unlisted"] = max(r["unlisted"], rev)
         return
     if kind in MEMBERSHIP or kind in ("renamed", "state", "titled"):
-        if not own or (kind in MEMBERSHIP and fold.add(sid, e) is None):
-            return
+        if not own or (kind in MEMBERSHIP and fold.add(sid, e) is None) \
+                or kind not in MEMBERSHIP and threads_module().home_of(e) < fold.home.get(sid, 0) \
+                and (kind == "state" or threads_module().home_of(r[kind]) > threads_module().home_of(e)):
+            return   # passed by, or an earlier home's word of a session that lives elsewhere since
         if kind in ("joined", "state"):
             r["policyRev"] = max(r["policyRev"], rev)
         if kind in ("joined", "renamed") and e.get("alias"):
@@ -8202,7 +8289,15 @@ def projection_step(info, fold, e):
         if kind in MEMBERSHIP:
             before = r["latest"]
             r["latest"], r["joined"] = fold.effect[sid], fold.joined.get(sid)
-            r["stated"] = None   # a membership event in effect ends the statement (Fold.add)
+            r["stated"] = fold.stated.get(sid)   # a membership event in effect ends the statement (Fold.add)
+            if r["state"] is not None and threads_module().home_of(r["state"]) < fold.home.get(sid, 0):
+                # Its word at the home it left: its new home says its own.
+                r["state"] = None
+                for marked in r["marked"].values():
+                    marked.pop("state", None)
+            if kind == "moved":
+                r["to"] = ""
+                return
             if kind == "joined":
                 episode_step(r["episodes"], e, before)
                 r["to"] = ""
@@ -8538,7 +8633,8 @@ def _member(sid, r, seat, peer, local, title=True, info=None, shadowed=None):
     others = thread_sessions(info, thread_mark, sid, former)
     j = (r or {}).get("joined") or {}
     machine = str(j.get("machine") or "")
-    local = local or bool(seat) or not machine or is_self(machine, sid)
+    local = (local or bool(seat) or not machine or is_self(machine, sid)) \
+        and sid not in marker_module().all_elsewhere()
     age = active = None
     # Here, the engine's record of the session decides whether it runs and
     # its word, for a seat as for a seat-less member, whatever directory the
@@ -8973,10 +9069,14 @@ def delivery_addressees(project, events):
     the CLI uses the original addressee's share of the same merged log."""
     to = addressees(events)
     extra = {}
-    for sid in {*_lineage_index(events)[0], *sibling_module("sminos_arrival").sessions()}:
+    home = home_module()
+    left = home.carrying()
+    for sid in {*_lineage_index(events)[0], *sibling_module("sminos_arrival").sessions(), *left}:
         record = delivered_load(project, sid)
         moved = carried_entries(record)
         if not moved:
+            if sid in left:
+                home.carried_out(sid)
             continue
         if hasattr(events, "for_delivery"):
             found = events.for_delivery(sid).owed(sid, record)
@@ -9095,7 +9195,8 @@ def push_words(project, session, e, gate, owed, thread=None):
 # started whose inbox does not answer yet, another wake in flight, the sweep's moment, an open entry, a record or
 # lane that cannot be read, the seat's lifecycle lock held by a verb. And `lane`: a session MAWS released to save
 # memory (sminos_release), which sminos never starts: MAWS does, once it reads that something is held for it.
-HOLD_PASSING = ("starting", "in flight", "sweep", "pending", "unknown", "busy")
+# `move`: the session is being moved to another machine, or lives there (sminos_marker.held).
+HOLD_PASSING = ("starting", "in flight", "sweep", "pending", "unknown", "busy", "move")
 HOLDS = ("config", "transcript", "cwd", "protected", "mode", "failed", "lane") + HOLD_PASSING
 
 
@@ -9549,6 +9650,15 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
         if picked is None:
             return result
         record, chosen = picked
+        if marker_module().held(session) or home_module().behind(project, session):
+            # Its move (D6): nothing settled, marked or handed over, an event for the live alone included, by this
+            # call or on what an earlier one noted: the comparison the move makes with its transcripts decides.
+            firsts = {}
+            for e in chosen:
+                firsts.setdefault(e["writer"], e)
+            result["outcomes"] = [(e, hold_outcome("move")) for e in firsts.values()]
+            result["pending"] = len(chosen)
+            return result
         hold = None   # asked at the first push, afresh (hold_for)
         streams = {}
         for e in chosen:
@@ -10325,7 +10435,8 @@ def _verdict_choice(project, member, event, owing, log, locks):
     on the same locked selection as an ordinary delivery. With them, whether
     nothing after it is one a wake is made for (holder_push's `last`)."""
     got = _delivery_choice(project, member, owing, log, locks)
-    if got is None or moving_to(owing.session if owing else member.session):
+    whom = owing.session if owing else member.session
+    if got is None or moving_to(whom) or marker_module().held(whom) or home_module().behind(project, whom):
         return None
     record, chosen = got
     e = next((e for e in chosen if e["writer"] == event["writer"]), None)
@@ -10596,6 +10707,10 @@ def reply_end(r):
     if at is None or doors.clock() - at > doors.KEPT:
         return "expired"
     session = r["session"]
+    move = marker_module().moving(session)
+    if move:   # it waits for the move's end (sminos_marker), or is passed on to the machine it went to
+        there = home_module().left_for(session)
+        return "" if there is None or there["project"] == r["project"] else "ended"
     if moving_to(session):
         return "ended"   # the press proof binds this session alone, not its successor (H6 G7)
     try:
@@ -10674,6 +10789,8 @@ def deliver_reply(key, word=None, asked=None):
         elif word == "refuse":
             daemon_log(REPLY_REFUSED_SAID % (key, project.name, session))
             outcome = sibling_module("sminos_outcomes").REFUSED_WORDS
+        elif home_module().left_for(session) is not None:
+            outcome = home_module().pass_on(project, r, word)
         elif (hold := hold_now(session)):
             outcome = hold_outcome(hold)
         else:
@@ -11902,7 +12019,9 @@ class WakeBusy(LockBusy):
     reconciliation (a LockBusy); a verb exits 1 saying so (main)."""
 
     def __init__(self, thread_id):
-        super().__init__("a wake of %s is in flight: nothing was changed; run it again" % thread_id[:8])
+        words = moving_words(thread_session(thread_id))
+        super().__init__("thread %s: %s; nothing was changed" % (thread_id[:8], words) if words else
+                         "a wake of %s is in flight: nothing was changed; run it again" % thread_id[:8])
         self.message = str(self)
 
 
@@ -11948,6 +12067,11 @@ def wake_lock_path(thread_id):
     return os.path.join(root(), thread_id + ".resume.lock")
 
 
+def thread_session(thread_id):
+    """The session the thread's record on this machine names as its current one; "" for none."""
+    return str((threads_module().get(thread_id) or {}).get("current") or "")
+
+
 def wake_held(thread_id):
     """The hold this thread of this process has on the thread's wake lock, or None."""
     hold = _WAKE_HOLDS.get((threading.get_ident(), thread_id))
@@ -11968,12 +12092,16 @@ def wake_lock(thread_id, until=None, holder=TRANSITION_HOLD, create=True):
     why) when it stays busy, `why` "in flight" when a launch holds it (its
     file names LAUNCH_HOLD's line twice, a poll apart) and else "sweep" (the
     sweep's moment or a transition's: a file that names no holder, or the
-    previous holder's for a moment, is one of those). The file is created
+    previous holder's for a moment, is one of those); "move" at once for a
+    thread whose session is being moved or lives elsewhere (under_move), but for
+    the move's own (sminos_home.at_work). The file is created
     when absent (`create`), whichever store the record is in, so the sweep
     and a first wake meet on one file."""
     held = wake_held(thread_id)
     if held is not None:
         return held, ""
+    if under_move(thread_session(thread_id)):
+        return None, "move"
     path = wake_lock_path(thread_id)
     try:
         f = open(path, "a+" if create else "r+")
@@ -13706,7 +13834,7 @@ def board_notice(session, project, text, live_only):
     return board_notice_event(session, project, text, live_only)[:2]
 
 
-def board_notice_event(session, project, text, live_only):
+def board_notice_event(session, project, text, live_only, agent=None, task=None):
     """The Task Board's notice (sminos_tasks.send; the plan docs/doperpowers/
     plans/2026-11-27-task-board-b1.md, §5): one `human` event of this
     machine's own writer marked `notice: "tasks"` (X8), appended in the
@@ -13730,7 +13858,9 @@ def board_notice_event(session, project, text, live_only):
     sending records it, and its readers join the event's receipt by it,
     notice_receipt). It prints nothing, never exits, and takes no lock of
     the store's; `cmd_say` is not its caller and nothing of say's
-    validation or output is here."""
+    validation or output is here. `agent`: the subagent of the session's it
+    is for; `task`: {"id", "kind"} of the act it tells (what a machine the
+    asker moved to reads: sminos_home.asked_elsewhere)."""
     writer = writer_id()
     if not notice_of({"kind": "human", "writer": writer, "notice": TASKS_NOTICE}):
         return "none", "no-writer", None
@@ -13743,11 +13873,14 @@ def board_notice_event(session, project, text, live_only):
         if member is None:
             return "none", "not-addressable", None
     recipients = [{"session": session, "alias": member.alias}] if member is not None else []
+    if agent and recipients:
+        recipients[0]["agent"], text = agent, "%s\n%s" % (agent_label(agent), text)
     au = audience_module()
+    extra = {"task": task} if task else {}
     try:
         live = bool(live_only and member)
         [(e, _)] = say_appends(dest, "", "human", recipients, text, None, "human", wake=live, notice=TASKS_NOTICE,
-                               extra={ADDRESSED: True} if live else None)
+                               extra={**extra, **({ADDRESSED: True} if live else {})} or None)
     except (au.Unreachable, au.StreamUnknown, OSError):
         return "none", "log-refused", None
     event = {"writer": e["writer"], "seq": e["seq"]} if e["seq"] is not None else None
@@ -15441,6 +15574,8 @@ def cmd_record(_a, payload=None):
     tpath, event = str(payload.get("transcript_path") or ""), str(payload.get("hook_event_name") or "")
     if not (UUID_RE.fullmatch(session) and cwd and tpath) or hook_spare(session):
         return   # a spare is no session anyone opened (engine_spare): nothing of it is written
+    if marker_module().silent(session):
+        return   # it is being moved, or lives elsewhere (sminos_marker): nothing of it is this machine's to record
     try:
         # Its engine's config dir, from its own environment, before anything
         # reads the files the engine keeps there; not recorded, the rest goes on.
@@ -17944,6 +18079,8 @@ def bound_peer(peer, session):
         raise SendFailed("before", "session %s runs in no process that answers now" % session[:8])
     if moving_to(session):
         raise PushHeld("session %s is going on in a background job" % session[:8])
+    if marker_module().held(session):
+        raise PushHeld("session %s is being moved to another machine" % session[:8], hold="move")
     if peer is not None and not one_peer(now, peer):
         raise PushHeld("session %s runs in another process than the one looked at: pushed at its next pass"
                        % session[:8])
@@ -20412,6 +20549,8 @@ def _wake_thread(tid, session, returns):
     go on, or (None, the result's `why`) for rows 3 to 6."""
     threads = threads_module()
     forget_caches()
+    if under_move(session):
+        return None, "move"
     try:
         if threads.unreadable(tid) or records_module().unreadable(session):
             return None, "unknown"                                       # row 3
@@ -20893,6 +21032,7 @@ WAKE_WORDS = {
     "lane": "its session is one MAWS reopens, which sminos never wakes",
     "ended": "it has ended",
     "failed": "waking it failed",
+    "move": "it is being moved to another machine",
     "config": "it runs under another config dir",
     "transcript": "no conversation of it is on this machine",
     "cwd": "its directory is gone",
@@ -21673,6 +21813,7 @@ def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None, guard=No
         die(legacy_codex_refusal(seat), EXIT_UNKNOWN)
     if not resolved_sid:
         die("thread %s has no session to halt" % ref, EXIT_UNKNOWN)
+    refuse_moving(resolved_sid, "halt %s" % ref)
     if opened_by_human(resolved_sid):
         die("halt stops a background thread spawned by sminos; %s is a human-opened session" % ref, EXIT_UNKNOWN)
     threads = threads_module()
@@ -21965,6 +22106,9 @@ class SendDelivery:
                       if e["writer"] == writer and e["seq"] <= event["seq"]]
         if moving_to(session) or fork_pending(record, session) or any(isinstance(e, CarriedEvent) for e in self.queue):
             self.held = "its delivery follows the conversation into the background job"
+            return
+        if marker_module().held(session) or home_module().behind(project, session):
+            self.held = "its session is being moved to another machine, and the daemon delivers it there"
             return
         # A send shares deliver_next's lock. Honor its writer's handoff
         # before routing anything, even if the agent's bridge has since gone.
@@ -22958,6 +23102,7 @@ def retire_member(project, m, purge, verb="retired", how=None, thread_id=None, k
     current. Returns the id of the thread that ended, None for a session
     no record tracks. `keyed` (retire_keyed): FV3's keyed retire, which
     ends under its entry's id in its project and stops nothing."""
+    refuse_moving(m.session, m.alias)
     threads = threads_module()
     thread = threads.thread_of(m.session) if thread_id is None else threads.get(thread_id)
     if thread_id is not None and (thread is None or thread["current"] != m.session):
@@ -23288,6 +23433,7 @@ def _retire_worktree_note(s, pre_thread=None):
 
 
 def _retire_one(s0, purge, session="", how=None, thread_id=None, keyed=None, guard=None):
+    refuse_moving(s0["current"], "%s/%s" % (s0["group"], s0["alias"]))
     asked = seat_owner_guard(s0, purge, how or OwnerAsk("%s/%s" % (s0["group"], s0["alias"]),
                                                         "purge" if purge else "retire"), thread_id=thread_id,
                              keyed=keyed is not None)
@@ -25342,7 +25488,7 @@ def _roster_statements(events, thread):
     threads, fold, named, last = threads_module(), threads_module().Fold(), {}, ("", ())
     for e in events:
         sid, kind = e.get("session"), e.get("kind")
-        if kind not in ("joined", "retired", "channels") or not isinstance(sid, str) or not sid \
+        if kind not in MEMBERSHIP + ("channels",) or not isinstance(sid, str) or not sid \
                 or writer_session(e.get("writer") or "") != sid:
             continue
         if kind != "channels":
@@ -26440,7 +26586,8 @@ def build_parser():
     sub = p.add_subparsers(dest="cmd")
     # Hidden compatibility verb: `send` stays parseable for MAWS's `send --session <uuid>` and `codex:` only,
     # omitted from public subcommand choices, usage, and help.
-    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread", "left-behind"))
+    sub.choices = sub._name_parser_map = _PublicChoices(("send", "thread-worker", "thread-ack", "registry", "env", "stop-thread", "left-behind",
+                                                               "move", "moves", "move-worker", "move-far"))
 
     sp = sub.add_parser("spawn", add_help=False)
     sp.__class__ = _SpawnParser
@@ -26880,6 +27027,35 @@ def build_parser():
     lb.add_argument("agent", nargs="?")
     lb.set_defaults(fn=lambda a: sibling_module("sminos_left_behind").cmd_left_behind(a))
 
+    # A session moved to another machine (sminos_move): its two verbs answer only where main's PREVIEW look lets them.
+    mv = sub.add_parser("move", add_help=False)
+    mv.add_argument("thread", nargs="?")
+    mv.add_argument("--to")
+    mv.add_argument("--check", action="store_true")
+    mv.add_argument("--limit", default="10m")
+    mv.add_argument("--ssh")
+    mv.add_argument("--ssh-back", dest="ssh_back")
+    mv.add_argument("--with", dest="include", action="append", default=[])
+    mv.add_argument("--without", dest="exclude", action="append", default=[])
+    mv.add_argument("--wait", action="store_true")
+    mv.add_argument("--json", action="store_true")
+    mv.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_move(a))
+
+    ms = sub.add_parser("moves", add_help=False)
+    ms.add_argument("moves_op", nargs="?", choices=("cancel", "clean"))
+    ms.add_argument("op", nargs="?")
+    ms.add_argument("--json", action="store_true")
+    ms.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_moves(a))
+
+    mw = sub.add_parser("move-worker", add_help=False)
+    mw.add_argument("op")
+    mw.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_worker(a))
+
+    mf = sub.add_parser("move-far", add_help=False)
+    mf.add_argument("verb")
+    mf.add_argument("args", nargs="*")
+    mf.set_defaults(fn=lambda a: sibling_module("sminos_move").cmd_far(a))
+
     ev = sub.add_parser("env", add_help=False)
     ev.add_argument("--include-retired", dest="include_retired", action="store_true")
     ev.add_argument("--json", action="store_true")
@@ -26943,7 +27119,8 @@ def main(argv=None):
         return
     parser = _PARSER[0] if _PARSER else build_parser()
     verbs = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction)).choices
-    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs):
+    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs) \
+            or argv[0] in ("move", "moves") and os.environ.get("SMINOS_MOVE_PREVIEW") != "1":
         # argparse would print every public verb; say what was meant instead (a private verb still runs).
         print(unknown_verb(argv[0], list(verbs)), file=sys.stderr)
         sys.exit(EXIT_USAGE)
@@ -26994,6 +27171,10 @@ def main(argv=None):
         return
     if a.cmd in ("registry", "env") or (a.cmd == "find" and getattr(a, "read_only", False)):
         # Read-only discovery never imports or rewrites the registry.
+        a.fn(a)
+        return
+    if a.cmd in ("moves", "move-worker", "move-far"):
+        # The move's journals and its process's: nothing of the registry's records is read or migrated.
         a.fn(a)
         return
     if a.cmd == "thread-ack":
