@@ -135,12 +135,15 @@ def compose(session, op, plan, here):
                        "text": "\n\n".join(t for t in (theirs_head, *facts(i), _given(unread.get(i, [])), last) if t), "reportWait": run("report-" + i)})
         orders["report-" + i] = {"kind": "report", "task": "report-" + i, "agent": i, "description": x.get("description") or ""}
     m, mine = loops[MAIN], unread.get(MAIN, [])
-    goes = m["state"] != "idle" or bool(mine)
+    # What it waits for and ended with the process would never wake it: it is told in a turn, not in a note.
+    ended = bool(rest.get("workflows")) or any(x["loop"] not in going for x in rest.get("monitors") or [])
+    goes = m["state"] != "idle" or bool(mine) or ended
     more = ["%d subagent%s of this session at work or waiting then go%s on here too: %s report comes to whoever waits for it. Nobody need be started again." % (
         len(going), *(("", "es", "its") if len(going) == 1 else ("s", "", "each one's")))] if going else []
     text = "\n\n".join(t for t in (head, *facts(MAIN), *more, *(plan.get("main") or []), _given(mine),
                                    "You were in the middle of a turn: go on with it. A call you made last says in its answer whether it was run."
-                                   if m["state"] != "idle" else "") if t)
+                                   if m["state"] != "idle" else "What ended with the old process will not wake you: start again now what is still wanted of it, then wait for it as before."
+                                   if ended else "") if t)
     finished = sorted((set(rest.get("finished") or []) | {i for i in loops if i != MAIN and i not in going}) - set(going))
     gate = {"v": 1, "op": op, "session": session, "main": {"go": goes, "text": text}, "agents": agents, "commands": commands,
             "finished": {"ids": finished, "text": "\n\n".join([theirs_head, *facts("")])},
