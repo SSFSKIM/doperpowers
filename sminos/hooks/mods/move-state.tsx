@@ -59,9 +59,11 @@ export type Rest = {
   /** The lease: a hold nobody renews past this lets go. */
   until: number
   leaseMs: number
-  /** When a call that has begun is ended. */
+  /** When a call that has begun is ended, as the mover asked; earlier where a held subagent would be ended as stalled (limitOf). */
   limitAt: number
-  /** Until when the hold stands whatever the lease says: a stop is under way (D3). */
+  /** How long the engine lets a subagent stand still. */
+  stallMs: number
+  /** Until when the hold stands whatever the lease says, and no request goes, not even one that reads: a stop is under way (D3). 0: not sealed. */
   sealedUntil: number
   since: number
   caught: Caught[]
@@ -83,6 +85,24 @@ export type MoveState = {
 const fresh = (): MoveState => ({ loops: new Map(), noticed: new Set() })
 
 export let moving: MoveState = fresh()
+
+/**
+ * The process goes on with another session (a /clear, a /resume in it): what was known of the last one's conversation is
+ * not this one's. A subagent still in a turn keeps its place, so that no session comes to rest over it.
+ */
+export function anotherSession() {
+  const old = moving
+  old.timer?.cancel()
+  moving = fresh()
+  for (const loop of old.loops.values()) {
+    if (loop.id !== MAIN && loop.phase !== 'idle') {
+      moving.loops.set(loop.id, loop)
+    }
+  }
+  for (const loop of old.loops.values()) {
+    wakeLoop(loop)
+  }
+}
 
 /** Forgets everything (tests, which share this module). */
 export function resetMoving() {
@@ -123,6 +143,23 @@ export async function homeOf($: EngineInterface): Promise<string> {
   return own || `${(await $.env.get('HOME')) ?? ''}/.claude/sminos`
 }
 
+let written = 0
+/** A file written whole or not at all: another process reads it at any moment. */
+export async function writeWhole($: EngineInterface, path: string, text: string) {
+  const tmp = `${path}.${++written}.tmp`
+  await $.fs.write(tmp, text)
+  await $.fs.rename(tmp, path)
+}
+
+/** A list that only grows, kept in a file: written again where it grew meanwhile, so that of two at once the longer stands. */
+export async function writeList($: EngineInterface, path: string, list: readonly unknown[]) {
+  let n: number
+  do {
+    n = list.length
+    await writeWhole($, path, JSON.stringify(list))
+  } while (list.length !== n)
+}
+
 /** Where what is caught while the session is held is kept beside the module's memory. */
 export const caughtFile = (home: string, op: string) => `${home}/moves/${op}/rest/caught.json`
 
@@ -130,27 +167,31 @@ export const caughtFile = (home: string, op: string) => `${home}/moves/${op}/res
  * Waits, for 20 seconds at most, until something may have changed for the loop. A hook's own time stands still only while
  * one of its `$` calls is in flight (HookBudget), a clock wait excepted, and a hook out of time is skipped, which would let
  * the request go: so the wait is on a process that sleeps, which needs nothing else to be alive (not the bridge's child,
- * which may be starting again), and the loop is woken beside it.
+ * which may be starting again), and the loop is woken beside it. False where no process can be started: the caller has
+ * only the hook's own time left (10 s), and must decide rather than wait on.
  */
-export async function waitForWord($: EngineInterface, loop: Loop, signal: AbortSignal | undefined): Promise<void> {
+export async function waitForWord($: EngineInterface, loop: Loop, signal: AbortSignal | undefined, seconds = 20): Promise<boolean> {
   const woken = new Promise<void>((resolve) => {
     loop.wake = resolve
     signal?.addEventListener('abort', () => resolve(), { once: true })
   })
-  const slept = $.process.run(['/bin/sleep', '20'], { cwd: '/', timeoutMs: 60_000 }).then(
-    () => undefined,
-    () => $.clock.sleep(500),
+  const slept = $.process.run(['/bin/sleep', String(seconds)], { cwd: '/', timeoutMs: 60_000 }).then(
+    () => true,
+    () => false,
   )
-  await Promise.race([woken, slept])
+  const isSo = await Promise.race([woken.then(() => true), slept])
   loop.wake = undefined
+  return isSo
 }
 
-/** The text blocks of a row or a result, joined. */
-export function textOf(content: unknown): string {
+/** The text blocks of a row, joined; `isDeep`, those inside its tool results too. */
+export function textOf(content: unknown, isDeep = false): string {
   if (typeof content === 'string') {
     return content
   }
   return Array.isArray(content)
-    ? content.flatMap((b: { type?: unknown; text?: unknown }) => (b?.type === 'text' && typeof b.text === 'string' ? [b.text] : [])).join('\n')
+    ? content
+        .flatMap((b: { type?: unknown; text?: unknown; content?: unknown }) => (b?.type === 'text' && typeof b.text === 'string' ? [b.text] : isDeep && b?.type === 'tool_result' ? [textOf(b.content)] : []))
+        .join('\n')
     : ''
 }

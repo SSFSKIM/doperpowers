@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { MAIN, errorText, homeOf, loopOf, moving, wakeAll, wakeLoop } from './move-state'
-import { NOT_REPORTED } from './move-rest'
+import { MAIN, anotherSession, errorText, homeOf, loopOf, moving, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
+import { NOT_REPORTED, letGo } from './move-rest'
 import { runCli } from './run'
 
 /**
@@ -12,7 +12,8 @@ import { runCli } from './run'
  * The mover writes `$SMINOS_HOME/gate/<session>/` before it starts the process (sminos_move_gate.py): `gate.json`, the
  * plan below, and `closed`, a file whose being there is the gate. While it is there no model request goes, no tool runs,
  * nothing is delivered and no agent is started; the mover opens the gate by removing it, and says so over the bridge,
- * which only makes the module look at once. A directory that cannot be read holds, as a closed gate does.
+ * which only makes the module look at once. A marker or a gate that is there and cannot be read holds, as a closed gate
+ * does; where not even that can be told, a session is after READ_TRIES tries one that never moved, which nearly every one is.
  *
  * Opened, the tree comes first (`revive`): the engine restarts only main's direct children, and only some, and a message
  * to a nested agent makes its report go to main. So its own restarts are refused, and every agent that was at work is
@@ -64,10 +65,11 @@ export type Revival = {
   agents: Record<string, AgentFate>
   /** Each command's stand-in: the engine's id for it, or why there is none. */
   commands: Record<string, { loop: string; id?: string; why?: string }>
-  main: 'held' | 'prompted' | 'noted' | 'failed'
+  /** `prompting`: its word to go on is submitted, and no turn of it has begun yet. */
+  main: 'held' | 'prompting' | 'prompted' | 'noted' | 'failed'
   told: string[]
-  /** What was caught is given. */
-  isCaughtGiven?: boolean
+  /** How many of what was caught, the plan's first, then the gate's, are given. */
+  caughtGiven?: number
 }
 
 type Gate =
@@ -87,10 +89,11 @@ type GateState = {
   /** Agents whose report goes to a parent the engine cannot name: by id, the parent. */
   detours: Map<string, string>
   isReviving: boolean
-  /** What reached the engine while the gate was closed. */
-  caught: { text: string; origin: string }[]
+  /** What reached the engine while the gate was closed, by this process or one before it: `caught.json` beside the gate. */
+  caught?: { text: string; origin: string }[]
+  failures: number
 }
-const fresh = (): GateState => ({ parked: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), isReviving: false, caught: [] })
+const fresh = (): GateState => ({ parked: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), isReviving: false, failures: 0 })
 export let gating: GateState = fresh()
 export function resetGate() {
   gating = fresh()
@@ -152,22 +155,33 @@ async function readGate($: EngineInterface): Promise<Gate> {
   const session = await $.session.id()
   const home = await homeOf($)
   const markerPath = `${home}/moved/${session}.json`
-  // Written whole by sminos (sminos_marker.py): one that is there and cannot be read holds, as a throw here does.
-  const marker = (await $.fs.exists(markerPath)) ? (JSON.parse(await $.fs.read(markerPath)) as { state?: unknown; cut?: unknown }) : undefined
+  const dir = `${home}/gate/${session}`
+  let marker: { state?: unknown; cut?: unknown; op?: unknown } | undefined
+  if (await $.fs.exists(markerPath)) {
+    try {
+      marker = JSON.parse(await $.fs.read(markerPath)) as typeof marker
+    } catch (error) {
+      return { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: `where this session lives cannot be read: ${errorText(error)}` }
+    }
+  }
   if (marker?.state === 'away') {
     return { kind: 'away', session, words: awayWords(marker) }
   }
-  // Its home is elsewhere until the move is decided: a process started without a gate of the mover's is held all the same.
-  const isGuest = marker?.state === 'gated' || (marker?.state === 'moving' && marker.cut !== undefined)
-  const dir = `${home}/gate/${session}`
+  // Until the move is decided, only the process the mover brings to rest and the one it starts behind its gate are the
+  // session's: one somebody started meanwhile is held until the marker says that it lives here.
+  const isGuest = marker?.state === 'gated' || (marker?.state === 'moving' && (marker.cut !== undefined || !(await wasLive($, session))))
   if (!(await $.fs.exists(dir))) {
-    return isGuest ? { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: 'a move of it is under way and wrote no gate' } : { kind: 'none', session }
+    return isGuest ? { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: UNGATED } : { kind: 'none', session }
   }
   const isClosed = await $.fs.exists(`${dir}/closed`)
   const plan = await $.fs.read(`${dir}/gate.json`).then((t) => JSON.parse(t) as Plan, () => undefined)
   if (plan === undefined) {
     // A gate with no plan stays closed; a directory with neither is no gate.
     return isClosed || isGuest ? { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: 'its plan cannot be read' } : { kind: 'none', session }
+  }
+  if (isGuest && marker?.op !== undefined && marker.op !== plan.op) {
+    // What an earlier move of it left, open since.
+    return { kind: 'gated', session, dir, phase: 'closed', revival: emptyRevival(''), why: UNGATED }
   }
   const kept = await $.fs.read(`${dir}/revival.json`).then((t) => JSON.parse(t) as Revival, () => undefined)
   const revival = kept?.op === plan.op ? kept : emptyRevival(plan.op)
@@ -177,6 +191,15 @@ async function readGate($: EngineInterface): Promise<Gate> {
   return { kind: 'gated', session, dir, phase: revival.done ? 'live' : 'reviving', plan, revival }
 }
 
+const UNGATED = 'a move of it is under way and wrote no gate for this process'
+/** The session this process was last found to be free to act for: a reload of the module in the middle of its move finds it so again, a process started then does not. */
+const LIVE = { plugin: 'sminos', key: 'moveLive' } as const
+function wasLive($: EngineInterface, session: string): Promise<boolean> {
+  return $.state.get(LIVE).then((r) => r.value === session, () => false)
+}
+
+export const READ_TRIES = 10
+
 /** The gate, known before anything passes: read by the first hook that needs it, tried again while it cannot be. */
 export async function knowGate($: EngineInterface): Promise<void> {
   if (gating.gate !== undefined) {
@@ -184,17 +207,34 @@ export async function knowGate($: EngineInterface): Promise<void> {
   }
   const mine = gating
   mine.reading ??= readGate($)
-    .then((gate) => {
+    .then(async (gate) => {
+      if (isFree(gate)) {
+        await $.state.set(LIVE, gate.session).catch(() => undefined)
+      }
       mine.gate = gate
     })
+    .catch(async (error: unknown) => {
+      if (++mine.failures < READ_TRIES) {
+        $.ui.log(`move: whether this session is gated was not read: ${errorText(error)}`, { to: 'debug' })
+        return
+      }
+      $.ui.log(`sminos could not read whether this session is being moved, and takes it that it is not: ${errorText(error)}`)
+      mine.gate = { kind: 'none', session: await $.session.id() }
+    })
     .finally(() => (mine.reading = undefined))
-  await mine.reading.catch((error: unknown) => $.ui.log(`move: whether this session is gated was not read: ${errorText(error)}`, { to: 'debug' }))
+  await mine.reading.catch(() => undefined)
 }
 
+const isFree = (gate: Gate) => gate.kind === 'none' || (gate.kind === 'gated' && gate.phase !== 'closed')
+
 /** The process went to another session (a /clear, a /resume in it): what this machine says of that one is read. */
-export function sessionIs(session: string) {
+export function sessionIs($: EngineInterface, session: string) {
   if (gating.gate !== undefined && gating.gate.session !== session) {
+    if (moving.rest !== undefined) {
+      letGo($)
+    }
     resetGate()
+    anotherSession()
   }
 }
 
@@ -207,10 +247,23 @@ export async function lookAtGate($: EngineInterface): Promise<void> {
   }
   if (gate.phase === 'closed') {
     const read = await readGate($)
-    if (read.kind !== 'gated' || read.phase === 'closed' || gating.gate !== gate) {
+    if ((read.kind === 'gated' && read.phase === 'closed') || gating.gate !== gate) {
       return
     }
     gating.gate = read
+    if (isFree(read)) {
+      await $.state.set(LIVE, read.session).catch(() => undefined)
+    }
+    if (read.kind !== 'gated') {
+      // No plan was ever this process's: the move was given up, or decided without it.
+      wakeAll()
+      if (read.kind === 'away') {
+        $.ui.toast(read.words)
+      } else {
+        await giveCaught($, read.session)
+      }
+      return
+    }
   }
   const open = gating.gate
   if (open?.kind === 'gated' && open.phase === 'reviving' && !gating.isReviving) {
@@ -219,14 +272,20 @@ export async function lookAtGate($: EngineInterface): Promise<void> {
   }
 }
 
+/** What an earlier process of the session was to be given after its move, and ended before it was. */
+export async function giveLeft($: EngineInterface): Promise<void> {
+  const gate = gating.gate
+  if (gate?.kind === 'gated' && gate.phase === 'live' && gate.plan !== undefined) {
+    await giveCaught($, gate.session, gate)
+  }
+}
+
 type Gated = Extract<Gate, { kind: 'gated' }>
 
 /** `revival.json`, whole or not at all: the mover reads it while this writes. */
 async function keep($: EngineInterface, gate: Gated) {
-  const tmp = `${gate.dir}/.revival.tmp`
   try {
-    await $.fs.write(tmp, JSON.stringify(gate.revival, null, 1))
-    await $.fs.rename(tmp, `${gate.dir}/revival.json`)
+    await writeWhole($, `${gate.dir}/revival.json`, JSON.stringify(gate.revival, null, 1))
   } catch (error) {
     $.ui.log(`move: what became of the agents was not written: ${errorText(error)}`, { to: 'debug' })
   }
@@ -322,7 +381,10 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
       revival.commands[c.task] = { loop: c.loop, why: 'its agent did not go on' }
       continue
     }
-    const made = await standIn($, c.loop, c.run, c.description)
+    let made = await standIn($, c.loop, c.run, c.description)
+    if (!('id' in made)) {
+      made = await standIn($, c.loop, c.run, c.description)
+    }
     revival.commands[c.task] = { loop: c.loop, ...made }
     if ('id' in made) {
       gating.standIns.set(made.id, { task: c.task })
@@ -342,7 +404,16 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
     ;(revival.agents[agent.id] as AgentFate).state = 'parked'
   }
 
-  await $.fs.write(`${gate.dir}/live`, '').catch((error: unknown) => $.ui.log(`move: the stand-ins were not told that the tree is live: ${errorText(error)}`, { to: 'debug' }))
+  for (let tries = 0; !(await $.fs.write(`${gate.dir}/live`, '').then(() => true, () => false)); tries++) {
+    if (tries === 5) {
+      // They would follow for ever and end for nobody: said as if none had started.
+      for (const c of Object.values(revival.commands)) {
+        c.why ??= 'it could not be told that the session goes on'
+      }
+      break
+    }
+    await $.clock.sleep(200)
+  }
   for (const agent of agents) {
     const fate = revival.agents[agent.id] as AgentFate
     if (fate.state === 'held') {
@@ -355,11 +426,25 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   gate.phase = 'live'
   revival.tree = true
   await startWords($, gate)
-  await goMain($, plan, revival)
+  const unfollowed = commands.filter((c) => revival.commands[c.task]?.why !== undefined && (c.loop === MAIN || isUp(c.loop)))
+  tellUnfollowed($, plan, revival, unfollowed)
+  await goMain($, gate, plan, revival)
   wakeAll()
-  giveCaught($, plan, revival)
   await keep($, gate)
   void watch($, gate, agents)
+  await giveCaught($, gate.session, gate)
+}
+
+/** A command nothing follows here would leave its loop waiting for ever, against what its notice says: told, with what follows it. */
+function tellUnfollowed($: EngineInterface, plan: Plan, revival: Revival, commands: PlanCommand[]) {
+  for (const c of commands) {
+    const text = `sminos: ${c.description} is not followed here, against what the word of the move says: ${revival.commands[c.task]?.why ?? 'no reason known'}. Nothing will tell you of its end. To follow it, run this with run_in_background: ${c.run}`
+    if (c.loop === MAIN) {
+      plan.main = { go: true, text: [plan.main.text, text].filter((t) => t !== '').join('\n\n') }
+    } else {
+      void $.session.send({ to: { agentId: c.loop }, text }).catch((error: unknown) => $.ui.log(`move: ${c.loop} was not told that nothing follows its command: ${errorText(error)}`, { to: 'debug' }))
+    }
+  }
 }
 
 /** What the session's start hooks would have said and written (hooks/smns-*.sh keep the start's payload while the gate is closed). */
@@ -386,21 +471,34 @@ async function startWords($: EngineInterface, gate: Gated) {
 }
 
 /** Main told: a prompt where it has something to go on with, else a note its next request carries. */
-async function goMain($: EngineInterface, plan: Plan, revival: Revival) {
+async function goMain($: EngineInterface, gate: Gated, plan: Plan, revival: Revival) {
   if (revival.main === 'prompted' || revival.main === 'noted' || plan.main.text === '') {
     return
   }
   try {
     if (plan.main.go) {
-      revival.main = 'prompted'
-      // Resolves once the turn starts: not waited for.
-      void $.prompt.submit({ text: plan.main.text, wait: false }).then(
-        (r) => (r.drop === undefined ? undefined : $.ui.log(`move: main's word to go on was dropped: ${r.drop}`, { to: 'debug' })),
-        (error: unknown) => {
-          revival.main = 'failed'
-          $.ui.log(`move: main was not told to go on: ${errorText(error)}`, { to: 'debug' })
-        },
-      )
+      revival.main = 'prompting'
+      // Resolves once the turn starts: not waited for here, but by `watch`.
+      const given = (tries: number): void => {
+        void $.prompt
+          .submit({ text: plan.main.text, wait: false })
+          .then((r) => r.drop, (error: unknown) => errorText(error))
+          .then(async (why) => {
+            if (why === undefined) {
+              revival.main = 'prompted'
+            } else if (tries > 0) {
+              await $.clock.sleep(2_000)
+              given(tries - 1)
+              return
+            } else {
+              revival.main = 'failed'
+              $.ui.log(`sminos: this session goes on after its move, but its word to do so was not taken in: ${why}`)
+            }
+            await keep($, gate)
+          })
+          .catch(() => undefined)
+      }
+      given(2)
     } else {
       const r = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: plan.main.text }] } })
       revival.main = r.deny === undefined ? 'noted' : 'failed'
@@ -411,12 +509,46 @@ async function goMain($: EngineInterface, plan: Plan, revival: Revival) {
   }
 }
 
-/** What was meant for the session while it could not take it in, each as a prompt of its own, after main's word to go on. */
-function giveCaught($: EngineInterface, plan: Plan, revival: Revival) {
-  const due = [...(revival.isCaughtGiven === true ? [] : (plan.caught ?? [])), ...gating.caught.splice(0)]
-  revival.isCaughtGiven = true
-  for (const c of due) {
-    void $.prompt.submit({ text: c.text }).catch((error: unknown) => $.ui.log(`move: what came during the move was not given: ${errorText(error)}`, { to: 'debug' }))
+async function gateCaught($: EngineInterface, session: string): Promise<string> {
+  return `${await homeOf($)}/gate/${session}/caught.json`
+}
+
+/** What reached the engine here while the gate was closed, kept for when it opens, in this process or the next. */
+async function caughtHere($: EngineInterface, session: string): Promise<{ text: string; origin: string }[]> {
+  if (gating.caught === undefined) {
+    const kept = await $.fs.read(await gateCaught($, session)).then((t) => JSON.parse(t) as unknown, () => undefined)
+    gating.caught ??= Array.isArray(kept) ? (kept as { text: string; origin: string }[]) : []
+  }
+  return gating.caught
+}
+
+export async function keepCaught($: EngineInterface, item: { text: string; origin: string }) {
+  if (gating.gate?.kind !== 'gated') {
+    return
+  }
+  const { session } = gating.gate
+  const list = await caughtHere($, session)
+  list.push(item)
+  await writeList($, await gateCaught($, session), list).catch((error: unknown) => $.ui.log(`move: what came behind the gate is kept in memory alone: ${errorText(error)}`, { to: 'debug' }))
+}
+
+/** What was meant for the session while it could not take it in, each as a prompt of its own, after main's word to go on; each noted as it is taken in, so that a process that ends meanwhile leaves the rest to the next. */
+async function giveCaught($: EngineInterface, session: string, gate?: Gated) {
+  const due = [...(gate?.plan?.caught ?? []), ...(await caughtHere($, session))]
+  for (let i = gate?.revival.caughtGiven ?? 0; i < due.length; i++) {
+    const { text } = due[i] as { text: string }
+    const why = await $.prompt.submit({ text, wait: false }).then((r) => r.drop, (error: unknown) => errorText(error))
+    if (why !== undefined) {
+      $.ui.log(`sminos: what came for this session during its move was not taken in (${why}): ${text}`)
+    }
+    if (gate !== undefined) {
+      gate.revival.caughtGiven = i + 1
+      await keep($, gate)
+    }
+  }
+  if (gate === undefined && due.length > 0) {
+    await $.fs.remove(await gateCaught($, session)).catch(() => undefined)
+    gating.caught = []
   }
 }
 
@@ -435,7 +567,7 @@ async function watch($: EngineInterface, gate: Gated, agents: PlanAgent[]) {
     // until the child's report starts it again (2.1.358).
     const isWaiting = (agent: PlanAgent): boolean =>
       listed.some((a) => a.id === agent.id && a.status === 'waiting') ||
-      agents.some((b) => b.parent === agent.id && !gating.detours.has(b.id) && ['on', 'waiting'].includes(gate.revival.agents[b.id]?.state ?? ''))
+      agents.some((b) => b.parent === agent.id && ['on', 'waiting'].includes(gate.revival.agents[b.id]?.state ?? ''))
     let isChanged = false
     for (const agent of agents) {
       const fate = gate.revival.agents[agent.id] as AgentFate
@@ -464,14 +596,14 @@ async function watch($: EngineInterface, gate: Gated, agents: PlanAgent[]) {
       }
       quiet.delete(agent.id)
       isChanged = true
-      if (fate.tries < 3 && (await again($, agent, fate))) {
+      if (fate.tries < 3 && (await again($, gate, agent, fate))) {
         continue
       }
       fate.state = 'missing'
       fate.why ??= 'it was started again and showed no response'
     }
     const open = agents.filter((a) => ['released', 'parked'].includes((gate.revival.agents[a.id] as AgentFate).state))
-    if (open.length === 0) {
+    if (open.length === 0 && gate.revival.main !== 'prompting') {
       gate.revival.done = true
       await nameMissing($, plan, gate.revival)
       await keep($, gate)
@@ -484,11 +616,16 @@ async function watch($: EngineInterface, gate: Gated, agents: PlanAgent[]) {
 }
 
 /** An agent that shows nothing, sent the word once more: by main, since the gate is open and it may be any loop's. */
-async function again($: EngineInterface, agent: PlanAgent, fate: AgentFate): Promise<boolean> {
+async function again($: EngineInterface, gate: Gated, agent: PlanAgent, fate: AgentFate): Promise<boolean> {
   fate.tries = 3
   fate.state = 'released'
   const parent = agent.parent !== null && isLive(agent.parent) ? agent.parent : undefined
   const text = agent.text
+  if (parent === undefined && agent.parent !== null && gate.revival.agents[agent.parent] !== undefined) {
+    // Sent by main while its parent waits with its turn over: the report is taken to the parent as it comes (takeReport).
+    fate.detour = agent.parent
+    gating.detours.set(agent.id, agent.parent)
+  }
   const r = parent !== undefined && !gating.detours.has(agent.id)
     ? await $.agent.call({ tool: 'SendMessage', agentId: parent, input: { to: agent.id, summary: 'the session was moved', message: text } }).then((x) => x.deny === undefined, () => false)
     : await $.session.send({ to: { agentId: agent.id }, text }).then((x) => x.isDelivered, () => false)
@@ -564,7 +701,7 @@ export async function takeReport($: EngineInterface, agentId: string, status: st
   const about = gate.plan?.agents.find((a) => a.id === agentId)
   const report = { status, task: agentId, summary: `Agent "${about?.description ?? agentId}" ${status === 'completed' ? 'finished' : status}`, result: text }
   if (gate.revival.commands[`report-${agentId}`]?.id !== undefined) {
-    await $.fs.write(`${gate.dir}/reports/${agentId}.json`, JSON.stringify(report))
+    await writeWhole($, `${gate.dir}/reports/${agentId}.json`, JSON.stringify(report))
   } else {
     const r = await $.session.send({ to: { agentId: parent }, text: `${report.summary}. Its report:\n${text}` })
     if (!r.isDelivered) {

@@ -45,8 +45,7 @@ export function hold($: EngineInterface, now: number, ask: { op: string; to: str
     held.leaseMs = ask.leaseMs
     return held
   }
-  const limit = Math.min(ask.limitMs, Math.max(0, ask.stallMs - STALL_MARGIN_MS))
-  const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + limit, sealedUntil: 0, since: now, caught: [] }
+  const rest: Rest = { op: ask.op, to: ask.to, until: now + ask.leaseMs, leaseMs: ask.leaseMs, limitAt: now + ask.limitMs, stallMs: ask.stallMs, sealedUntil: 0, since: now, caught: [] }
   moving.rest = rest
   for (const loop of moving.loops.values()) {
     for (const call of loop.calls) {
@@ -58,6 +57,18 @@ export function hold($: EngineInterface, now: number, ask: { op: string; to: str
   moving.timer?.cancel()
   moving.timer = $.clock.every(REST_TICK_MS, () => void tick($))
   return rest
+}
+
+/** When the first subagent held was, or undefined where none is. */
+export function firstHeld(): number | undefined {
+  const at = [...moving.loops.values()].filter((l) => l.id !== MAIN && l.heldAt !== undefined).map((l) => l.heldAt as number)
+  return at.length > 0 ? Math.min(...at) : undefined
+}
+
+/** When the calls that run on are ended: at the mover's limit, or before the engine ends a subagent held for them as stalled. */
+export function limitOf(rest: Rest): number {
+  const held = firstHeld()
+  return held === undefined ? rest.limitAt : Math.min(rest.limitAt, held + Math.max(0, rest.stallMs - STALL_MARGIN_MS))
 }
 
 function cutCall(call: MoveCall, how: 'not-run' | 'ended', words: string) {
@@ -82,7 +93,12 @@ async function tick($: EngineInterface) {
     letGo($)
     return
   }
-  if (now >= rest.limitAt) {
+  if (rest.sealedUntil !== 0 && now > rest.sealedUntil) {
+    // No stop came of it: what a loop is still to read, it may read again.
+    rest.sealedUntil = 0
+    wakeAll()
+  }
+  if (now >= limitOf(rest)) {
     for (const loop of moving.loops.values()) {
       for (const call of loop.calls) {
         if (!isHand(call.tool)) {
@@ -112,8 +128,15 @@ export function letGo($: EngineInterface) {
   }
 }
 
-/** Whether a held loop must make one more request, for something its request does not carry; counted as it is let go. */
+/**
+ * Whether a held loop must make one more request, for something its request does not carry; counted as it is let go. None
+ * goes under a seal: the stop may come at any moment, and what comes that late ends elsewhere (the end of a command the
+ * answer names as running).
+ */
 export function mustRead(loop: Loop): boolean {
+  if (moving.rest !== undefined && moving.rest.sealedUntil !== 0) {
+    return false
+  }
   const due = loop.owed.filter((o) => o.steps < EXTRA_STEPS)
   for (const o of due) {
     o.steps++
@@ -132,11 +155,20 @@ export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
   }
 }
 
-/** A row a loop's conversation keeps: what it shows is owed no more. */
-export function rowShows(loop: Loop, text: string) {
-  if (loop.owed.length > 0 && text !== '') {
-    loop.owed = loop.owed.filter((o) => !text.includes(o.mark))
+/** A prompt shorter than this is known by its whole row: its words stand in other rows too. */
+const SHORT = 40
+
+/** A row a loop was given (never one of its own responses): what it shows is owed no more, one thing for each time it is there. */
+export function rowShows(loop: Loop, door: string, text: string) {
+  if (loop.owed.length === 0 || text === '' || door === 'response') {
+    return
   }
+  const left = new Map<string, number>()
+  loop.owed = loop.owed.filter((o) => {
+    const n = left.get(o.mark) ?? (o.kind === 'prompt' && o.mark.length < SHORT && door === 'prompt' ? Number(text.trim() === o.mark.trim()) : text.split(o.mark).length - 1)
+    left.set(o.mark, n - 1)
+    return n <= 0
+  })
 }
 
 /** What an answer says of one loop. */
