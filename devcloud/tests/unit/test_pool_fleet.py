@@ -330,15 +330,56 @@ class Life(Fleet):
         self.store.append(name, g["job"], 1, 0, b"first\n")
         self.cloud.machines[name].power = "off"
         self.go(70, up=False)
-        whole = self.store.log(g["job"], 0)[1]
-        self.assertRegex(whole, rb"^first\n\n\[devcloud: .* went down; the job runs again\]\n$")
+        self.assertEqual(self.store.log(g["job"], 0)[1], b"first\n")          # its real end may still come: said once it does run again
+        self.store.append(name, g["job"], 1, 6, b"late\n")
         self.go(80, incarnation="boot2/store")
         [h] = self.wait(name, "boot2/store")["grants"]
+        self.store.append(name, g["job"], 1, 11, b"too late\n")
+        whole = self.store.log(g["job"], 0)[1]
+        self.assertRegex(whole, rb"^first\nlate\n\n\[devcloud: .* went down; the job runs again\]\n$")
         self.report(attempt(h), machine=name, facts=UP, incarnation="boot2/store")
         self.store.append(name, h["job"], 2, 0, b"second\n")
         for start in range(len(whole) + 8):
             _, data, total = self.store.log(g["job"], start)
             self.assertEqual((data, total), ((whole + b"second\n")[start:], len(whole) + 7))
+        self.report(ended(h, log_bytes=12), machine=name, facts=UP, incarnation="boot2/store")
+        self.assertEqual(self.store.log(g["job"], 0)[2], len(whole) + 12)     # five are still to come
+        (self.store.logs / f"{g['job']}-1").unlink()                          # as after a restore
+        self.assertRegex(self.store.log(g["job"], 0)[1], rb"^\n\[devcloud: .* went down and 11 bytes of its log are lost; the job runs again\]\nsecond\n$")
+
+    def test_a_yes_does_not_outlive_the_work_that_came_after_it(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        leave = self.wait(name)["leave"]
+        self.report(machine=name, facts=UP, leaving=dict(change=leave["change"], ok=True))
+        job = self.submit(needs=dict(cores=8, gb=8), on=None)       # before the cloud was asked
+        self.store.shape()
+        self.go(10)
+        self.assertEqual(self.states(job), ["granted"])
+        self.cloud.machines[name].power = "off"
+        self.go(60, up=False)
+        self.assertIn(self.machine()["power"]["is"], ("off", "starting"))
+        self.assertIsNone(self.machine()["power"]["consent"])
+
+    def test_a_kind_that_comes_up_without_its_card_is_not_made_again_and_again(self):
+        self.manage(gpus=[dict(name="L4", gb=24)], most=None)
+        self.submit(needs=dict(cores=1, gb=1, gpu_gb=8), on=None)
+        self.go(900)
+        self.assertLessEqual(len([a for a in self.cloud.asked if a[0] == "create"]), 3)
+        self.assertIn("without its GPU", self.store.top()["kinds"][0]["error"])
+
+    def test_what_can_not_be_switched_off_again_is_not_started_for_its_disk(self):
+        for state, may in (("open", dict(start=True, stop=False, delete=True)), ("out", dict(start=True, stop=True, delete=True))):
+            with self.subTest(state):
+                self.cloud.asked.clear()
+                self.cloud.machines["theirs-" + state] = Seen("theirs-" + state, "here", "off", {}, 5, 5, False, "t", None)
+                self.store.machine(dict(name="mine-" + state, state=state, projects="all", permissions=may,
+                                        cloud=dict(account="a", place="here", name="theirs-" + state)))
+                self.go(40, up=False)
+                self.now += 90_000
+                self.go(40, up=False)
+                self.assertEqual(self.cloud.asked, [])
 
     def test_by_hand(self):
         m = self.store.by_hand("kind", "big", dict(by="me"))
@@ -412,6 +453,45 @@ class Restored(Fleet):
         self.restore(copy)
         self.clouds.step("a")
         self.assertEqual(self.machine()["cloud"]["place"], "there")
+
+    def test_a_create_that_went_on_and_reported_before_the_list_came(self):
+        self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.cloud.no = {("here", True)}
+        self.store.shape()
+        copy = self.store.backup()
+        self.go(20)
+        self.now += 60
+        self.restore(copy)
+        self.report(machine=self.machine()["name"], facts=UP)
+        self.clouds.step("a")
+        self.assertEqual((self.machine()["cloud"]["place"], self.store.top()["recover"]), ("there", None))
+
+    def test_one_wrong_list_after_a_restore_ends_no_job(self):
+        name, g = self.brought_up()
+        self.go(10, attempt(g))
+        self.restore(self.store.backup())
+        there = self.cloud.machines.pop(name)
+        self.clouds.step("a")
+        self.cloud.machines[name] = there
+        for _ in range(4):
+            self.now += 20
+            self.clouds.step("a")
+        self.assertEqual(self.store.top()["recover"], {"waiting_for": [name]})
+        self.report(attempt(g), machine=name, facts=UP)
+        self.assertEqual(self.states(g["job"]), ["running"])
+
+    def test_a_start_the_cloud_never_heard_of_does_not_hold_up_recovery(self):
+        self.cloud.machines["theirs"] = Seen("theirs", "here", "off", {}, 5, 5, False, "t", None)
+        self.store.machine(dict(name="mine", projects="all", cloud=dict(account="a", place="here", name="theirs"),
+                                permissions=dict(start=True, stop=True, delete=False)))
+        self.go(40, up=False)
+        self.store.by_hand("up", "mine", {})
+        self.restore(self.store.backup())
+        for _ in range(5):
+            self.now += 20
+            self.clouds.step("a")
+        self.assertIsNone(self.store.top()["recover"])
+        self.assertEqual(self.machine()["power"]["is"], "off")
 
     def test_a_stopped_machine_added_by_hand_does_not_hold_up_recovery(self):
         self.cloud.machines["theirs"] = Seen("theirs", "here", "off", {}, 5, 5, False, "t", None)
@@ -512,6 +592,27 @@ class Outputs(Fleet):
         self.assertEqual(self.store.ticket(g["job"], "tree"), "starting")
         self.go(80, end, incarnation="boot2/store")
         self.assertEqual(self.store.ticket(g["job"], "tree")["machine"], name)
+
+    def test_a_disk_stays_while_a_job_waits_for_what_is_on_it(self):
+        name, g = self.brought_up()
+        end = ended(g, outputs=["tree"])
+        self.go(10, end)
+        self.go(620, end)
+        leave = self.wait(name)["leave"]
+        self.go(5, end, leaving=dict(change=leave["change"], ok=True, kept_until=self.now + 100))
+        self.go(40, end)
+        self.assertEqual(self.machine()["power"]["is"], "off")
+        job = self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1), on=None, background=True)
+        self.now += 200
+        with self.assertRaisesRegex(wire.WireError, f"job {job} waits for an output"):
+            self.store.by_hand("down", name, dict(how="delete"))
+        self.go(7300, end, incarnation="boot2/store")               # its day unused is over: it is started, and the job gets it
+        self.assertNotIn(("delete", name), self.cloud.asked)
+        self.assertEqual(self.states(job), ["granted"])
+
+    def test_machines_left_by_a_profile_without_kinds_still_join(self):
+        self.clouds.set(dict(ssh_keys=[], tailnet="", accounts=[dict(name="a", provider="p", secret="hidden")], kinds=[]))
+        self.assertEqual(self.clouds.profile["tailnet"], "s")
 
     def test_what_the_profile_holds_back(self):
         client = self.store.token("client", "mac")

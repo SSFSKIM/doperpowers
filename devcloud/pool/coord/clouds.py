@@ -46,7 +46,9 @@ class Clouds:
                                         "profile until they are gone (devcloud down <machine> --delete).")
         for a in body["accounts"]:
             self.open(a["provider"], a["secret"], a.get("vars") or {}, self.store.path / "clouds" / a["name"])
-        wire.write_durably(self.path, {k: body[k] for k in ("ssh_keys", "tailnet", "accounts")})
+        # The machines left behind by a profile without kinds still join the tailnet when they are started.
+        tailnet = body["tailnet"] or names and self.profile.get("tailnet") or ""
+        wire.write_durably(self.path, dict(ssh_keys=body["ssh_keys"], tailnet=tailnet, accounts=body["accounts"]))
         self.path.chmod(0o600)
         self.store.profile(body["kinds"])
         self.load()
@@ -104,9 +106,9 @@ class Clouds:
             if not self.store.sending(change, c["place"]):
                 return
             made_here = name.startswith("dcp-")
-            join = {"devcloud-join": self.join_key(self.profile.get("tailnet"))} if made_here else None
+            join = {"devcloud-join": self.join_key(self.profile.get("tailnet"))} if made_here and (what == "create" or cloud.METADATA) else None
             if what == "start":
-                cloud.start(name, c["place"], join if cloud.METADATA else None)
+                cloud.start(name, c["place"], join)
                 return self.store.answered(change)
             place, spot = change["step"]["offers"][change["step"]["at"]]
             spec = self.store.spec(c["kind"])

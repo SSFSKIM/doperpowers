@@ -48,7 +48,7 @@ def _profile(path=None):
             if "setup" in kind:
                 kind["setup"] = (path.parent / kind["setup"]).read_text()
             kinds.append(kind)
-        return {"ssh_keys": said.get("ssh_keys", []), "tailnet": secret(said["tailnet_secret"]) if kinds else "", "accounts": accounts,
+        return {"ssh_keys": said.get("ssh_keys", []), "tailnet": secret(said["tailnet_secret"]) if kinds or "tailnet_secret" in said else "", "accounts": accounts,
                 "kinds": kinds}
     except FileNotFoundError as error:
         raise ClientError(REFUSED, f"there is no {error.filename}. It says which machines the pool may make; the protocol document "

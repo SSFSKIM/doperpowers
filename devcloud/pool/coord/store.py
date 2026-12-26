@@ -597,6 +597,8 @@ class Store(fleet.Fleet):
         self._run("INSERT INTO attempts(job,attempt,machine,incarnation,generation,granted,grant_body,state) "
                   "VALUES(?,?,?,?,?,?,?,'granted')", job, n, machine, grant["incarnation"], grant["generation"],
                   grant["granted"], encode(grant))
+        if (before := self._row(job)["before"]) and before[-1][1] is None:      # what comes of that log from now on is not shown
+            self._run("UPDATE jobs SET before=? WHERE id=?", encode([*before[:-1], [before[-1][0], self._size(job, before[-1][0]), before[-1][2]]]), job)
         # A signed result may arrive after the machine was declared lost.
         self._run("UPDATE jobs SET state=CASE WHEN ended IS NULL THEN 'granted' ELSE state END,"
                   "attempt=?,reason=NULL,estimate=NULL WHERE id=? AND attempt<?", n, job, n)
@@ -1082,20 +1084,24 @@ class Store(fleet.Fleet):
             return {"at": size + len(data)}
 
     def log(self, job, start):
-        """(the job, its bytes from `start` on, how many there are in all): what earlier attempts printed before their machine went down comes first."""
+        """(the job, its bytes from `start` on, how many there are or will be in all): what earlier attempts printed before their machine
+        went down comes first."""
         with self._tx(False):
             row = self._row(job)
             view = self._job(job)
             parts = []
             for n, size, why in row["before"] or []:
-                parts += [(n, size), f"\n[devcloud: {why}; the job runs again]\n".encode()]
-            if row["state"] != "queued":
-                parts.append((view["attempt"], None))
+                if n < row["attempt"]:
+                    there = min(size, self._size(view["id"], n))        # a restored record has no logs
+                    lost = f" and {size - there} bytes of its log are lost" if there < size else ""
+                    parts += [(n, there), f"\n[devcloud: {why}{lost}; the job runs again]\n".encode()]
+            if row["attempt"]:
+                parts.append((row["attempt"], self._size(view["id"], row["attempt"])))
             data, total = b"", 0
             for part in parts:
                 if isinstance(part, tuple):
-                    size = self._size(view["id"], part[0]) if part[1] is None else part[1]
-                    if start < total + size and len(data) < LOG_PIECE:
+                    size = part[1]
+                    if size and start < total + size and len(data) < LOG_PIECE:
                         with open(self.logs / f"{view['id']}-{part[0]}", "rb") as f:
                             f.seek(max(0, start - total))
                             data += f.read(min(LOG_PIECE - len(data), total + size - max(start, total)))
@@ -1104,4 +1110,6 @@ class Store(fleet.Fleet):
                     if len(data) < LOG_PIECE and (data or start < total + size) and start + len(data) == max(start, total):
                         data += part[max(0, start - total):]
                 total += size
+            if view["state"] in wire.FINAL and view["end"] and parts:       # its runner may still be sending the last of it
+                total += max(0, view["end"].get("log_bytes", 0) - parts[-1][1])
             return view, data, total
