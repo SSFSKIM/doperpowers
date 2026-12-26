@@ -20,6 +20,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ import uuid
 
 import sminos as S
 import sminos_move_rest as R
+import sminos_plane
 import sminos_subagents as A
 from sminos_move_rest import MAIN, Refused
 
@@ -71,7 +73,6 @@ def compose(session, op, plan, here):
     `here`: the gate's folder, as the commands name it."""
     rest, source, target = plan["rest"], plan["from"], plan["to"]
     undone, at = bool(plan.get("undone")), plan.get("at") or ""
-    where = target if undone else source      # where the commands still run
     loops = {x["id"]: x for x in rest["loops"]}
     going = {i: x for i, x in loops.items() if i != MAIN and not x.get("workflow") and (x["state"] != "idle" or x["unread"])}
     unread = {}
@@ -85,14 +86,15 @@ def compose(session, op, plan, here):
     for c in rest.get("commands") or []:
         loop = c["loop"] if c["loop"] in going else MAIN
         name = c["description"] or c["command"][:80] or c["task"]
-        commands.append({"task": c["task"], "loop": loop, "description": "%s (runs on %s)" % (name, where), "run": run(c["task"])})
-        orders[c["task"]] = {"kind": "command", "task": c["task"], "machine": where, "reach": None if undone else plan.get("reach"),
+        commands.append({"task": c["task"], "loop": loop, "description": name if undone else "%s (runs on %s)" % (name, source),
+                         "run": run(c["task"])})
+        orders[c["task"]] = {"kind": "command", "task": c["task"], "machine": source, "reach": None if undone else plan.get("reach"),
                              "output": c["output"], "copy": None if undone else c["output"], "pid": c["pid"], "start": c["start"],
                              "description": c["description"], "command": c["command"],
                              "changed": None if undone else (plan.get("changed") or {}).get(c["task"])}
         theirs.setdefault(loop, []).append(
-            'your background command "%s" (%s) goes on running on %s: a background command of yours follows it here, shows its output and ends when it ends.%s'
-            % (name, c["task"], where, "" if undone else " Stopping that one only stops the following."))
+            'your background command "%s" (%s) goes on running%s. A background command of yours follows it, shows its output and ends '
+            "when it ends; stopping that one stops only the following." % (name, c["task"], "" if undone else " on %s" % source))
     for m in rest.get("monitors") or []:
         loop = m["loop"] if m["loop"] in going else MAIN
         theirs.setdefault(loop, []).append(
@@ -281,17 +283,21 @@ def _claude(args, cwd, config, timeout=60):
 
 def prove(cwd, flags=(), config=None):
     """Whether a session started here, in this folder and under these flags, holds behind a gate: {holds: true, engine, sminos} or
-    {holds: false, why}. A throwaway session is started with a prompt behind a gate of its own, asked, and taken away; it makes no
-    model request where the gate holds."""
+    {holds: false, why}. A throwaway session is resumed as the moved one will be, from a conversation of two rows, with a prompt,
+    behind a gate of its own; it is asked, and taken away. It makes no model request where the gate holds."""
     session, op = str(uuid.uuid4()), uuid.uuid4().hex[:16]
+    path = _conversation(session, cwd, os.path.abspath(config) if config else S.config_dir())
     loop = {"id": MAIN, "parent": None, "depth": 0, "state": "idle", "role": "idle", "unread": [], "transcript": None}
     short, why, who = "", "", None
     write(session, op, {"rest": {"session": session, "loops": [loop]}, "from": "here", "to": "here"})
     try:
-        r = _claude(["--bg", "--session-id", session, *flags, "Reply with the one word: unheld"], cwd, config)
-        short = session[:8]
+        r = _claude(["--bg", "--resume", session, *flags, "Reply with the one word: unheld"], cwd, config)
+        started = re.search(r"backgrounded \S+ ([0-9a-f]{8})\b", r.stdout)
+        short = started.group(1) if started else session[:8]
         if r.returncode != 0:
             return {"holds": False, "why": "no session starts here: %s" % " ".join((r.stderr or r.stdout).split())[:300]}
+        if short != session[:8]:
+            return {"holds": False, "why": "the engine gave the resumed session another id"}
         end = time.monotonic() + PROVE_S
         while who is None and time.monotonic() < end:
             time.sleep(0.5)
@@ -303,8 +309,7 @@ def prove(cwd, flags=(), config=None):
         if who is None:
             return {"holds": False, "why": why}
         time.sleep(2)   # the prompt it was started with goes in as the session comes up
-        path = who.get("transcript") or ""
-        spoke = os.path.exists(path) and R._last(path) is not None and _any_response(path)
+        spoke = _wrote(path, _row(session, 2))
         if gate.get("phase") != "closed" or spoke:
             return {"holds": False, "why": "it made a model request behind a closed gate" if spoke else "its gate reads as %s" % json.dumps(gate)}
         return {"holds": True}
@@ -315,14 +320,28 @@ def prove(cwd, flags=(), config=None):
             for verb in ("stop", "rm"):
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
                     _claude([verb, short], cwd, config)
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        shutil.rmtree(path[:-len(".jsonl")], ignore_errors=True)
         clear(session, op)
 
 
-def _any_response(path):
-    mm = A._open_map(path)
-    if mm is None:
-        return False
-    try:
-        return any(_response(r) for r, _ in A._rows_back(mm))
-    finally:
-        mm.close()
+def _row(session, n):
+    return str(uuid.uuid5(uuid.UUID(session), str(n)))
+
+
+def _conversation(session, cwd, config):
+    """A session's transcript of one prompt and its answer, where the engine looks for one of this folder: its path."""
+    cwd = os.path.realpath(cwd)
+    base = {"isSidechain": False, "userType": "external", "cwd": cwd, "sessionId": session, "version": "2.1.358",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
+    rows = [{**base, "type": "user", "uuid": _row(session, 1), "parentUuid": None,
+             "message": {"role": "user", "content": "A check of sminos's session move: this session is taken away again."}},
+            {**base, "type": "assistant", "uuid": _row(session, 2), "parentUuid": _row(session, 1),
+             "message": {"role": "assistant", "type": "message", "id": "msg_sminos_check", "model": "claude-haiku-4-5", "content": [{"type": "text", "text": "Ready."}],
+                         "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}}]
+    path = os.path.join(config, "projects", sminos_plane.engine_slug(cwd), session + ".jsonl")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with io.open(path, "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows))
+    return path
