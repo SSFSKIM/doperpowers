@@ -1,12 +1,13 @@
 """One run whole: a subject brought to its state, written to, something done to it, then judged (README.md).
 
     run.py <scenario> --on <a|b> --do <none|restart|move> [--to b[,a…]] [--between S] [--writers] [--write-for 60] [--scale S] [--limit SECONDS]
-           [--after SECONDS] [--fault cut-ssh|cut-log|disk|kill-mover:<state>] [--model M] [--keep]
+           [--after SECONDS] [--fault cut-log|cut-ssh:<state>[:<S>]|disk:<state>[:<S>]|fault:<point>:<kill|raise|pause=S>] [--model M] [--keep]
 
 `restart` stops the session's process and starts it again on the same machine, as the engine does it: what a judge says
 of that is what a move must not leave behind. `move` is `sminos move <session> --to <machine>`; everything it printed and
 its journals from both ends go to live/out/<run>/. Exit 0 when every judge is content."""
 import argparse
+import json
 import os
 import sys
 import threading
@@ -52,6 +53,28 @@ def settled(d):
     return ask
 
 
+def breaks(sid, src, dst, fault, say):
+    """`cut-ssh:<state>[:<seconds>]`, `disk:<state>[:<seconds>]`: once the move's journal says that state, for so long."""
+    what, state, secs = (fault.split(":") + ["60"])[:3]
+
+    def there():
+        out = src.sh("cat %s/s/moves/*.json 2>/dev/null; true" % src.root)
+        return any(r["session"] == sid and r["side"] == "source" and state in r["at"] and "done" not in r["at"]
+                   for r in map(json.loads, out.splitlines()))
+    if not C.until(there, 600, 0.2):
+        return say("the state %s never came" % state)
+    say("%s, at %s" % (what, state))
+    if what == "disk":
+        dst.local("disk-fill", 20)
+        time.sleep(float(secs))
+        dst.local("disk-free")
+    else:
+        rig.cut("ssh", [], True)
+        time.sleep(float(secs))
+        rig.cut("ssh", [], False)
+    say("%s over" % what)
+
+
 def move(d, to, limit, fault, say):
     """The session moved from where it lives (d["home"]) to `to`: (when it was asked for, the verb's exit)."""
     ms = C.machines()
@@ -59,22 +82,23 @@ def move(d, to, limit, fault, say):
     at = time.time()
     if fault == "cut-log":
         rig.cut("log", [], True)
-    if fault == "disk":
-        dst.local("disk-fill", 40)
-    env = {}
-    if (fault or "").startswith("kill-mover:"):
-        env["SMINOS_MOVE_FAULT"] = fault.split(":", 1)[1] + ":kill"
-    argv = ["/usr/bin/env"] + ["%s=%s" % kv for kv in env.items()] if env else []
-    code, out = src.run(argv + ["sminos", "move", d["session"], "--to", dst.name, "--wait", "--json"] +
+    broken = threading.Thread(target=breaks, args=(d["session"], src, dst, fault, say), daemon=True) \
+        if (fault or "").startswith(("cut-ssh:", "disk:")) else None
+    if broken:
+        broken.start()
+    point = fault.split(":", 1)[1] if (fault or "").startswith("fault:") else ""
+    if point:       # at the side its name says; the worker that meets it is started by that machine's daemon
+        (src if point.startswith("a.") else dst).local("fault", point)
+    code, out = src.run(["sminos", "move", d["session"], "--to", dst.name, "--wait", "--json"] +
                         (["--limit", "%ds" % limit] if limit else []) +
                         (["--with", d["with"]] if d.get("with") and not d.get("moves") else []), timeout=1800)
     if fault == "cut-log":
         time.sleep(30)
         rig.cut("log", [], False)
-    if fault == "cut-ssh":
-        rig.cut("ssh", [], False)
-    if fault == "disk":
-        dst.local("disk-free")
+    if broken:
+        broken.join()
+    if point:
+        say("the fault at %s: %s" % (point, (src if point.startswith("a.") else dst).local("fault")))
     say("move: exit %d after %.0f s: %s" % (code, time.time() - at, out.strip()[-600:]))
     where = os.path.join(C.LIVE, "out", d["run"] + "-move" + (str(d["moves"] + 1) if d.get("moves") else ""))
     if code == 0:

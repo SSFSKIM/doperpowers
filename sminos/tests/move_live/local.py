@@ -173,6 +173,19 @@ def start():
     return status()
 
 
+def fault(point):
+    """`daemon run` started again with a fault of the mover's set (sminos_move_journal's `SMINOS_MOVE_FAULT`), which acts
+    once; "" for none. The workers it starts have it."""
+    C.stop(ROOT, "daemon")
+    fired = os.path.join(ROOT, "s", "moves", ".fault-fired")
+    was = os.path.exists(fired)
+    if was:
+        os.unlink(fired)
+    C.spawn(ROOT, "daemon", [os.path.join(ROOT, "bin", "sminos"), "daemon", "run", "--interval", "1"],
+            C.environment(ROOT, **({"SMINOS_MOVE_FAULT": point} if point else {})))
+    return {"fired": was}
+
+
 def status():
     out = {"machine": C.me(ROOT).get("name"), **free(), "cut_ssh": os.path.exists(os.path.join(ROOT, "cut-ssh"))}
     for name in ("endpoint", "daemon", "surface", "sampler"):
@@ -314,6 +327,7 @@ def main():
         sample()
     out = {"disk": lambda: disk(args[0]), "disk-fill": lambda: disk_fill(args[0]), "disk-free": disk_free,
            "undisk": undisk, "init": init, "plugin": plugin, "start": start, "stop": stop, "status": status,
+           "fault": lambda: fault(args[0] if args else ""),
            "exec": lambda: run(json.loads(args[0])), "sampler": sampler,
            "trees": lambda: __import__("trees").main(ROOT, args),
            "big": lambda: __import__("big").main(ROOT, args),

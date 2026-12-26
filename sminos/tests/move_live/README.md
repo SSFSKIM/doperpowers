@@ -51,9 +51,9 @@ mover needs no switch to be tested: git, rsync and `ssh` go the way they go for 
 | A4 | `run.py trees --do move`; `refusals.py` for what the check refuses |
 | A5 | `run.py mixed --writers --do move --scale 2`, `run.py asks --do move` |
 | A6 | `run.py big --do move`; `--scale` below 1 makes it smaller |
-| A7, live part | `--fault cut-ssh`, `cut-log`, `disk`, `kill-mover:<fault point>` with any of them |
+| A7, live part | `--fault cut-ssh:<state>:<seconds>`, `disk:<state>:<seconds>`, `cut-log`, `fault:<point>:<kill\|pause=45>` (sminos_move_journal's points) with any of them |
 | A8 | `run.py mixed --writers --do move --to b,a,b --scale 2`, `run.py trees --do move --to b,a`; `refusals.py` for the worktree changed meanwhile |
-| A9, A10 | `--keep`, then `rig.py sh a 'claude --resume …'`; `judge.py <run> --only views` |
+| A9, A10 | `run.py plain --scale 8 --do move --keep &`, once it moved `left.py <run>`; `judge.py <run> --only views` |
 | A11 | the `cache` judge of any moved run |
 
 `run.py … --do none` is the measure of a session left alone, `--do restart` of one the engine itself stopped and started:
