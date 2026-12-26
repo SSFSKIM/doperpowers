@@ -256,6 +256,15 @@ class Work(Thin):
             self.assertEqual(B.work_done(sid, {"op": "export", "cwd": self.root, "records": [span("e1", "one")]}), 0)
         self.assertEqual(self.exported(), ["one"])
 
+    def test_a_frame_names_its_sender_and_else_the_bridge(self):
+        import sminos
+        for order, sender in (({}, B.WAKE_SENDER), ({"sender": "subagent"}, "subagent")):
+            with mock.patch.object(sminos, "peer_for_session", return_value={"pid": 1}), \
+                    mock.patch.object(sminos, "socket_path_of", return_value="/s"), \
+                    mock.patch.object(sminos, "send_frame") as sent:
+                self.assertEqual(B.work("a" * 8, {"v": B.WORK_V, "op": "inbox", "text": "t", **order}), 0)
+            sent.assert_called_once_with("/s", "t", sender)
+
     def test_a_child_of_another_version_is_served(self):
         """A session keeps its child across the daemon's updates: the executor takes its work whatever its scripts,
         and refuses the same copy's CLI verbs, as ever."""

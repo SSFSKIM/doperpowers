@@ -1245,6 +1245,8 @@ A push is settled at the hand-over to a session's inbox, and the engine says not
 - A replay of the module over 38,782 messages of eight days' transcripts finds 41 lost and calls none lost that arrived. 35 are the known full queues of 22 and 26 December, 6 had no notice; the ones looked at were waiting when their session's process was replaced.
 - A message waited 15 minutes or more in 57 stretches over the last eight days, 40 of them while a single step ran.
 
+**The engine takes a message up late (1.145.1).** It closes the connection at once and queues the message, or drops it, afterwards: within 2 s as a rule, and up to seven minutes later in a session that stood still on 26 December. The first version asked for a queue row within 15 s before it counted a message as unread; three in four had none, so it counted 13 of 45, and the queue ran full. It also took a missing row for a drop. Now a message counts as unread from its hand-over until it arrives, 30 unread of any origin hold sminos back too, and a drop is told by the sender the engine's notice names. The order holds however late the engine is: of 28,621 arrivals, none came before one handed over 5 s or more earlier.
+
 **Choices.** 20 unread at most (a session's own subagents share the 50); 25 pushes at once and one each 2 s after, under the engine's 30; three resends; the owner's task after 15 minutes and three model steps without a read, or after an hour (1.144.2; at first after 15 minutes alone, which one long step meets). Nothing is owed again for a session that has no process: a loss wakes nobody. A person's words, which go through the bridge, and messages for a subagent are not watched.
 
 Retrospective: pending, at the initiative's end.

@@ -1,0 +1,121 @@
+"""Run, install, or administer this coordinator. The administrative commands use its record directly."""
+
+import argparse
+import fcntl
+import os
+import pathlib
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+
+from .. import wire
+from .server import Server
+from .store import Store
+
+
+def admin(argv):
+    parser = argparse.ArgumentParser(prog="pool.coord admin")
+    parser.add_argument("--dir", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    token = commands.add_parser("token")
+    token.add_argument("role", choices=["client", "runner"])
+    token.add_argument("name")
+    commands.add_parser("lost").add_argument("machine")
+    commands.add_parser("recover")
+    a = parser.parse_args(argv)
+    with closing(Store(a.dir)) as store:
+        if a.command == "token":
+            print(store.token(a.role, a.name))
+        elif a.command == "lost":
+            store.lost(a.machine)
+        else:
+            store.recover()
+
+
+def serve(path, address):
+    with open(path / "service.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with closing(Store(path)) as store, Server(address, store) as server:
+            if "POOL_SERVICE" not in os.environ:
+                server.serve_forever()
+                return
+            # No process-name lookup or stale pid file. The installer replaces this instance's mark.
+            mark = os.environ["POOL_SERVICE"]
+            wire.write_durably(path / "ready", mark)
+            server.timeout = .5
+            while (path / "instance").read_text() == mark:
+                server.handle_request()
+                server.service_actions()
+
+
+def unit_word(value):
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+
+
+def install(path, listen):
+    app = pathlib.Path.cwd()
+    args = [sys.executable, "-m", "pool.coord", "--dir", str(path), "--listen", listen]
+    if any("\n" in word or "\r" in word for word in [*args, str(app)]):
+        raise ValueError("invalid service path or address")
+    if shutil.which("systemctl") and subprocess.run(
+            ["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0:
+        unit = pathlib.Path.home() / ".config/systemd/user/devcloud-coord.service"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        wire.write_durably(unit, "[Unit]\nDescription=devcloud pool coordinator\n"
+                          f"[Service]\nWorkingDirectory={str(app).replace('%', '%%')}\n"
+                          f"ExecStart={' '.join(map(unit_word, args))}\nRestart=always\nRestartSec=3\n"
+                          "[Install]\nWantedBy=default.target\n")
+        subprocess.run(["loginctl", "enable-linger"], check=True)
+        for command in (["daemon-reload"], ["enable", unit.name], ["restart", unit.name]):
+            subprocess.run(["systemctl", "--user", *command], check=True)
+        return
+    mark = wire.token()
+    wire.write_durably(path / "instance", mark)
+    deadline = time.monotonic() + 10
+    with open(path / "service.lock", "a") as lock:
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(.1)
+        else:
+            raise ValueError("the old coordinator is still running")
+    with open(path / "service.log", "ab") as log:
+        child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                 env=dict(os.environ, POOL_SERVICE=mark))
+    ready = path / "ready"
+    while child.poll() is None and time.monotonic() < deadline:
+        if ready.exists() and ready.read_text() == mark:
+            return
+        time.sleep(.1)
+    raise ValueError(f"the coordinator did not start; see {path / 'service.log'}")
+
+
+def main(argv):
+    if argv[:1] == ["admin"]:
+        return admin(argv[1:])
+    parser = argparse.ArgumentParser(prog="pool.coord")
+    parser.add_argument("install", nargs="?", choices=["install"])
+    parser.add_argument("--dir", type=pathlib.Path, required=True)
+    parser.add_argument("--listen", required=True)
+    a = parser.parse_args(argv)
+    host, port = a.listen.rsplit(":", 1)
+    address = host.strip("[]"), int(port)
+    path = a.dir.resolve()
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if a.install:
+        install(path, a.listen)
+    else:
+        serve(path, address)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main(sys.argv[1:])
+    except (ValueError, OSError, wire.WireError, sqlite3.Error, subprocess.SubprocessError) as e:
+        sys.exit(f"pool.coord: {e}")

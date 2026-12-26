@@ -655,7 +655,9 @@ def relay_controller(session, lane):
 # answers one it does not know with WORK_UNKNOWN, having done nothing.
 #
 #     {"v": 1, "op": "export", "cwd": the session's directory, "records": [transcript rows]}   sminos.export_live
-#     {"v": 1, "op": "inbox", "text": ...}               a wake, as a frame on the session's own inbox socket
+#     {"v": 1, "op": "inbox", "text": ..., "sender"?: ...}   a frame on the session's own inbox socket: the bridge's
+#                                                        wake, or what `sender` names (a subagent's message after a
+#                                                        Stop, hooks/mods/stopped.tsx); an older reader names the bridge
 #     {"v": 1, "op": "controller", "lane": "A" | "B"}    the lane on the session's record; 1 while it has none
 WORK_V = 1
 WORK_UNKNOWN = 64
@@ -700,7 +702,7 @@ def work(session, order):
             sys.stderr.write("sminos bridge: no inbox socket of the session answers: the wake did not go\n")
             return 1
         try:
-            sminos.send_frame(sminos.socket_path_of(peer), order["text"], WAKE_SENDER)
+            sminos.send_frame(sminos.socket_path_of(peer), order["text"], order.get("sender") or WAKE_SENDER)
         except sminos.SendFailed as err:
             sys.stderr.write("sminos bridge: the wake %s: %s\n" % (
                 "may not have arrived" if err.phase == "after" else "did not go", err))
