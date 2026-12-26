@@ -43,6 +43,11 @@ machine, there is none for you to use; run the work as you did before.
 - What a job leaves outside its outputs may be gone: name what you need with
   `--out <path>` and fetch it with `devcloud get <id>`.
 
+**Timings** compare only on a machine with nothing beside them: `--alone --on
+<machine or kind>` for one command, or `devcloud hold <machine>`, which returns
+once the machine is yours, for a series you run over `devcloud ssh`. It ends by
+itself when unused; `devcloud cancel <id>` gives it back at once.
+
 By hand: `devcloud machines` lists the machines you may use and
 `devcloud ssh <name>` opens one, for looking and small things. Heavy work by
 hand takes room the queue can't see, so send it through `run`. A machine that

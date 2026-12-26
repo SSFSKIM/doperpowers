@@ -231,7 +231,8 @@ def _kept(args, command):
     return record
 
 
-def run(args, command):
+def submitted(args, command):
+    """(the open link, the job), the id alone where the coordinator answers no more."""
     interruptible()
     try:
         kept = _kept(args, command)
@@ -239,18 +240,23 @@ def run(args, command):
             raise ClientError(REFUSED, "no command. Write it after --, as one shell line in quotes: "
                                        "devcloud run --cores 8 --gb 16 -- 'make && make test'")
         asked, where = kept["submission"] if kept else request(args, command), settings()
+        args.within = asked["in"]
         reading = None if kept else Reading()
         from .link import Link          # and what else is only loaded once git is at work
         link = Link(*where)
         link.open()
-        job = _again(link, kept) if kept else _submit(link, args, asked, reading)
+        return link, _again(link, kept) if kept else _submit(link, args, asked, reading)
     except Left:
         raise ClientError(REFUSED, "stopped before anything was submitted") from None
+
+
+def run(args, command):
+    link, job = submitted(args, command)
     with link:
         if "state" not in job:      # an answer with the id alone
             job = link.call("GET", f"/v1/jobs/{job['id']}")
-        if asked["in"] is not None:
-            say(f"in the tree of job {asked['in']} as that job left it: edits made here since are not in it")
+        if args.within is not None:
+            say(f"in the tree of job {args.within} as that job left it: edits made here since are not in it")
         if args.detach:
             print(json.dumps(job) if args.json else job["id"], flush=True)
             say(standing(job))
@@ -344,6 +350,7 @@ class Follow:
             self.out.flush()
         self.at = int(headers.get("X-Next") or self.at + len(data))
         self.state = headers.get("X-State") or self.state
+        self.machine = headers.get("X-Machine") or self.machine
         self.tell({"id": self.job, "state": self.state, "machine": headers.get("X-Machine"),
                    "reason": json.loads(headers.get("X-Reason") or "null")})
         if self.state not in OVER:
@@ -352,15 +359,15 @@ class Follow:
         whole = self.end.get("log_bytes")
         return not data if whole is None else self.at >= whole
 
-    def whole(self):
-        """Every byte until the job is over, whatever the connection does meanwhile."""
+    def whole(self, enough=lambda: False):
+        """Every byte until the job is over, or until it is `enough`, whatever the connection does meanwhile."""
         from .. import wire
         over = lost = None
         pause, told = 0.5, False
         while True:
             at = self.at
             try:
-                if self.once(0 if over else WAIT_S):
+                if self.once(0 if over else WAIT_S) or enough():
                     return
                 if told:
                     say("the coordinator answers again")
