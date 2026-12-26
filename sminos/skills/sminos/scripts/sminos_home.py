@@ -1187,7 +1187,11 @@ def moved_seen(session, op=None, wait=LOCK_WAIT):
                  "late": [h for h in m.get("late", ()) if h not in came]}
             m = _mark(session, {k: v for k, v in m.items() if v or k not in ("awaits", "cuts", "late")})
             if late and m["state"] == "here":
-                _state_again(project, session, m)
+                _state_again(project, session, m)   # its channels follow by the reconciliation (sminos._keep_sets)
+                said = next((e for e in reversed(S._own_events(project, session)) if e["kind"] == "state"), None)
+                if said is not None and S.threads_module().home_of(said) == m["home"]:
+                    S.lifecycle(project, session, "state", required=False, state=said.get("state"),
+                                machine=S.host_name())
             S.nudge_daemon(project.id)
         return {"seen": not m.get("awaits")}
 

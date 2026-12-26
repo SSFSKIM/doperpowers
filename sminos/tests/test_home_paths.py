@@ -494,14 +494,16 @@ class Hub(Two):
         self.up("mb")
         self.assertNotIn((self.p.id, "mb/" + self.sid), {k for k, v in self.hub.items() if v})
         self.at("mb")
+        S.lifecycle(self.p, self.sid, "state", state="idle", machine="mb")
         H.let_up(self.sid, OP)
         self.up("mb")
-        self.assertEqual([e["kind"] for e in self.hub[self.p.id, "mb/" + self.sid]], ["void"])
+        self.assertEqual([e["kind"] for e in self.hub[self.p.id, "mb/" + self.sid]], ["void", "void"])
         self.sync()
         self.at("mb")
         self.assertTrue(H.moved_seen(self.sid, OP)["seen"])
         self.up("mb")
-        self.assertEqual([e["kind"] for e in self.hub[self.p.id, "mb/" + self.sid]], ["void", "joined"])
+        self.assertEqual([(e["kind"], e.get("state")) for e in self.hub[self.p.id, "mb/" + self.sid]][2:],
+                         [("joined", None), ("state", "idle")])
 
     def test_the_uplink_keeps_the_sessions_own_events_until_the_moved_is_heard(self):
         self.begin()
