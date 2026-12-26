@@ -288,6 +288,18 @@ class Stop(Rig):
             self.assertFalse(R._runs_text(shell % "make", text), text)
 
 
+class Again(Rig):
+    def test_what_an_earlier_move_started_is_its_loops_and_goes_by_what_it_stands_for(self):
+        gate, order = os.path.join(S.root(), "gate", self.session), {"kind": "command", "task": "b0", "description": "the build", "command": "make", "machine": "ay"}
+        os.makedirs(os.path.join(gate, "commands"))
+        for kind in ("command", "report"):
+            self.write(os.path.join(gate, "revival.json"), {"commands": {"b0": {"loop": "a1", "id": "b1"}}})
+            self.write(os.path.join(gate, "commands", "b0.json"), {**order, "kind": kind})
+            got = R.state(self.session, self.op)["commands"]
+            self.assertEqual([(c["task"], c["loop"], c["description"], c["output"]) for c in got],
+                             [("b0", "a1", "the build", self.output)] if kind == "command" else [])
+
+
 class Quiet(Rig):
     """Commands that sent their output elsewhere: known by the shell the engine starts them in, and never ended."""
     extra = ("true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 62; echo \"done\"' && pwd -P >| /dev/null",

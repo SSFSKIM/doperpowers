@@ -92,15 +92,20 @@ def compose(session, op, plan, here):
     for c in rest.get("commands") or []:
         loop = c["loop"] if c["loop"] in going else MAIN
         name = c["description"] or c["command"][:80] or c["task"]
-        commands.append({"task": c["task"], "loop": loop, "description": name if undone else "%s (runs on %s)" % (name, source),
+        # One that an earlier move left running on this very machine is followed itself, not by way of its stand-in on the other.
+        stood = c.get("stands_for") or {}
+        home = stood.get("machine") == target and not undone
+        at_hand, on = undone or home, stood.get("machine") or source
+        x = stood if home else c
+        commands.append({"task": c["task"], "loop": loop, "description": name if at_hand else "%s (runs on %s)" % (name, on),
                          "run": run(c["task"])})
-        orders[c["task"]] = {"kind": "command", "task": c["task"], "machine": source, "reach": None if undone else plan.get("reach"),
-                             "output": c["output"], "copy": None if undone else c["output"] or None, "pid": c["pid"], "start": c["start"],
+        orders[c["task"]] = {"kind": "command", "task": c["task"], "machine": on if home else source, "end": None if home else stood.get("end"), "reach": None if at_hand else plan.get("reach"),
+                             "output": x["output"], "copy": None if at_hand else c["output"] or None, "pid": x["pid"], "start": x["start"],
                              "description": c["description"], "command": c["command"],
-                             "changed": None if undone else (plan.get("changed") or {}).get(c["task"])}
+                             "changed": None if at_hand else (plan.get("changed") or {}).get(c["task"])}
         theirs.setdefault(loop, []).append(
             'your background command "%s" (%s) goes on running%s. A background command of yours follows it, shows its output and ends '
-            "when it ends; stopping that one stops only the following." % (name, c["task"], "" if undone else " on %s" % source))
+            "when it ends; stopping that one stops only the following." % (name, c["task"], "" if undone else " on %s" % on))
     for m in rest.get("monitors") or []:
         loop = m["loop"] if m["loop"] in going else MAIN
         theirs.setdefault(loop, []).append(
@@ -139,7 +144,7 @@ def compose(session, op, plan, here):
         agents.append({"id": i, "parent": None if x["parent"] in (None, MAIN) else x["parent"], "depth": x["depth"],
                        "role": "work" if works else "wait", "description": x.get("description") or i,
                        "text": "\n\n".join(t for t in (theirs_head, *facts(i), _given(unread.get(i, [])), last) if t), "reportWait": run("report-" + i)})
-        orders["report-" + i] = {"kind": "report", "task": "report-" + i, "agent": i, "description": x.get("description") or ""}
+        orders["report-" + i] = {"kind": "report", "task": "report-" + i, "op": op, "agent": i, "description": x.get("description") or ""}
     m, mine = loops[MAIN], unread.get(MAIN, [])
     # What it waits for and ended with the process would never wake it: it is told in a turn, not in a note.
     ended = bool(rest.get("workflows")) or any(x["loop"] not in going for x in rest.get("monitors") or [])

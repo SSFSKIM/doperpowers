@@ -37,6 +37,18 @@ describe('coming to rest', () => {
     expect(running.outcome.result).toEqual({ deny: ended('bee') })
   })
 
+  test('a call the model makes in an agent the plugin started is held as any other; the plugin\'s own is not', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.turn(A, 'work')
+    const long = await h.call('Bash', { agentId: A, origin: 'sminos', input: { command: 'make' } })
+    expect((await h.op('move-rest', { ...REST, limitMs: 5_000 })).result?.waitsFor).toMatchObject([{ id: A }])
+    expect((await h.call('Bash', { agentId: A, origin: 'sminos' })).outcome.result).toEqual({ deny: notRun('bee') })
+    expect((await h.call('Bash', { agentId: A, origin: 'sminos', id: 'toolu_plugin_agent_1' })).isRunning()).toBe(true)
+    await h.pass(7_000)
+    expect(long.outcome.result).toEqual({ deny: ended('bee') })
+  })
+
   test('each loop holds before its next request, and every one of them is what rest means', async () => {
     const h = moveHarness()
     await h.start()
@@ -159,6 +171,9 @@ describe('coming to rest', () => {
     const result = (text: string) => h.raise('session.append', { door: 'tool-result', message: { type: 'user', content: [{ type: 'tool_result', content: [{ type: 'text', text }] }] }, uuid: 'r', origin: { kind: 'engine' } }, () => ({ uuid: 'r' }))
     await result(`agents: ${A} running`)
     expect(await owed()).toBe(1)
+    await result('  all is done')
+    await result(`all is done\nbut not the rest\nagentId: ${A}`)
+    expect(await owed()).toBe(1)
     await result(`all is done\nand so on\nagentId: ${A}`)
     expect(await owed()).toBe(0)
   })
@@ -174,6 +189,9 @@ describe('coming to rest', () => {
     await h.op('move-rest', { ...REST, limitMs: 0 })
     expect(((await h.op('move-state')).result?.caught as { text: string }[]).map((c) => c.text)).toEqual(['two'])
     expect(h.files.get(`${HOME}/moves/${OP}/rest/caught.json`)).not.toContain('one')
+    await h.op('move-release')
+    await h.pass(40_000, 1_000)
+    expect(h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)).toEqual(['one', 'two', 'two'])
   })
 
   test('where no process can be started to wait on, the hold is let go rather than outlasted', async () => {
@@ -230,6 +248,8 @@ describe('coming to rest', () => {
     expect((await h.submit('typed here')).drop).toContain('bee')
     expect((await h.submit('<task-notification>x', 'task-notification')).drop).toBeUndefined()
     expect(await h.raise('session.receive', { text: 'a peer writes', origin: { kind: 'peer' } }, () => ({}))).toEqual({ consumed: 'the session is being moved' })
+    await h.raise('agent.report', { agentId: A, status: 'completed' }, () => ({ text: 'A is done' }))
+    expect(await h.raise('session.receive', { text: `<agent-message from="${A}">A is done`, origin: { kind: 'peer' } }, () => ({ isTaken: true }))).toEqual({ isTaken: true })
     const kept = JSON.parse(h.files.get(`${HOME}/moves/${OP}/rest/caught.json`) as string) as { text: string }[]
     expect(kept.map((c) => c.text)).toEqual(['from the phone', 'a peer writes'])
     expect(((await h.op('move-state')).result?.caught as { text: string }[]).map((c) => c.text)).toEqual(['from the phone', 'a peer writes'])

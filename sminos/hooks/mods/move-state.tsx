@@ -84,6 +84,8 @@ export type MoveState = {
   noticed: Set<string>
   /** What was caught in a hold that was let go, and is not given yet. */
   due: Caught[]
+  /** The giving of those, over once it settles. */
+  giving?: Promise<void>
 }
 
 const fresh = (): MoveState => ({ loops: new Map(), noticed: new Set(), due: [] })
@@ -113,6 +115,13 @@ export function resetMoving() {
   moving.timer?.cancel()
   moving = fresh()
 }
+
+/**
+ * The loop whose call started a background task, by the task's id: noted from the call's result, and for the stand-ins of a
+ * move as they are made. One started before the module loaded is not here; the mover's look at the transcript finds what is
+ * unread of those (sminos_move_rest.py).
+ */
+export const owners = new Map<string, string>()
 
 export const loopName = (agentId: string | undefined | null) => agentId ?? MAIN
 

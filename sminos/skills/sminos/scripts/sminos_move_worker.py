@@ -196,26 +196,26 @@ class Lease(threading.Thread):
             raise Refused(self.lost + (" (%s)" % self.why if getattr(self, "why", "") else ""))
 
 
-class Asked:
-    """A question put aside of the work, its answer (or what it raised) taken later, and put again where it is older than
-    a proof may be."""
+class Aside:
+    """Something done beside the work, since the session stands still for either: `end` waits for it and raises what it
+    raised. `lasts`: it is done again where it began longer ago than that."""
 
     def __init__(self, fn):
         self.fn, self.at, self.failed = fn, None, None
-        self.thread = threading.Thread(target=self._ask, name="asked", daemon=True)
+        self.thread = threading.Thread(target=self._do, name="aside", daemon=True)
         self.thread.start()
 
-    def _ask(self):
+    def _do(self):
         self.at = time.monotonic()
         try:
             self.fn()
-        except (Exception, SystemExit) as e:  # noqa: BLE001 — raised where the answer is taken
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — raised where it is waited for
             self.failed = e
 
-    def answer(self):
+    def end(self, lasts=None):
         self.thread.join()
-        if self.failed is None and time.monotonic() - self.at > TIMES["proof_age"]:
-            self._ask()
+        if self.failed is None and lasts is not None and time.monotonic() - self.at > lasts:
+            self._do()
         if self.failed is not None:
             raise self.failed
 
@@ -416,9 +416,9 @@ class Source(Worker):
         j.to("copying")
         self.ahead()
         j.to("resting")
-        asked = Asked(self.again)   # beside the coming to rest: a busy B takes its time to answer, and the session stands still
+        asked = Aside(self.again)   # beside the coming to rest: a busy B takes its time to answer, and the session stands still
         self.rest()
-        asked.answer()
+        asked.end(TIMES["proof_age"])
         self.cancelled()
         launch, options = self.call("engine.launch", s), self.call("rest.options", s)
         self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
@@ -433,8 +433,9 @@ class Source(Worker):
         if self.P.engine.running(s):
             raise Refused("something started the session again while it was being moved")
         self.call("home.export", s, op, transcripts=moved)
+        sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
         self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off)
-        self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1)
+        sent.end()
         j.to("offered")
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
                                                     "account": self.P.account(j.rec)})
