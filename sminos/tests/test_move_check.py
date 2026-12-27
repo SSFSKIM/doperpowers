@@ -567,6 +567,18 @@ class Check(Stands):
         self.parts.home.check = lambda s, to, op: time.sleep(9)
         with mock.patch.object(check, "AGAIN_S", 0.5):
             self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)][0], "home")
+            self.parts.home.check = lambda s, to, op: {}
+            tries, link = [], Link(self.answers)
+            found = link.call
+
+            def gone(verb, body, left):
+                tries.append(left)
+                if len(tries) < 3:
+                    raise type("NoRoute", (Exception,), {})("lost for a moment")
+                return found(verb, body, left)
+            link.call = gone
+            with mock.patch.object(check, "AGAIN_S", 30), mock.patch.object(check.time, "sleep", lambda s: None):
+                self.assertEqual(check.again(self.sid, "0" * 16, link, self.parts), [])
             self.parts.home.check = lambda s, to, op: time.sleep(1) or {}
             for state, said in (("checking", []), ("resting", ["home"])):     # a slow machine: waited for while nothing stands still
                 with mock.patch.object(J, "read", return_value={"state": state, "peer": {"machine": "s"}}):

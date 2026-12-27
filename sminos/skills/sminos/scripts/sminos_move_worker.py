@@ -97,6 +97,7 @@ TIMES = {
     "settle": 3.0,           # a thawed process that is still there after this stays
     "offer_wait": 1800.0,    # B's time to place, start and prove
     "link_wait": 180.0,      # how long the link may be gone while B is asked
+    "ahead_wait": 3600.0,    # and while the session is copied and works on: a machine short of memory was seen to be gone for minutes
     "proof_age": 30.0,       # the oldest proof a commit rests on
     "proof_every": 5.0,      # B's proof looked at again while it waits
     "start_wait": 180.0,     # from the engine's start to the gate's word
@@ -567,28 +568,34 @@ class Source(Worker):
             with contextlib.suppress(OSError):
                 os.unlink(p)
 
-    def over(self, name, fn, *a, **k):
-        """Something that goes over the link, made again while the link is lost, for `link_wait` at most: each such step
-        can be, and the session may be standing still for it. A copy that was at it for longer than that before the
+    def over(self, name, fn, *a, wait="link_wait", **k):
+        """Something that goes over the link, made again while the link is lost, for `wait` at most: each such step
+        can be, and the session may be standing still for it. moves/<op>/lost.json says since when it is lost, for who looks on. A copy that was at it for longer than that before the
         link went, or sent much, got somewhere, and what it sent stands: the time begins anew. `name` is its fault point."""
-        lost = None
+        lost, p, pause = None, J.files(self.op, "lost.json"), TIMES["poll"]
         while True:
             began, self.gone = time.monotonic(), 0
             try:
                 with timed(name):
                     got = fn(*a, **k)
+                if lost is not None:
+                    with contextlib.suppress(OSError):
+                        os.unlink(p)
                 break
             except Exception as e:  # noqa: BLE001 — a lost link by either name; anything else goes on up
                 if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost":
                     raise
                 now = time.monotonic()
-                far = now - began > TIMES["link_wait"] or self.gone > PASS_BYTES
+                far = now - began > TIMES[wait] or self.gone > PASS_BYTES
                 lost = began if lost is None or far else lost
-                if now - lost > TIMES["link_wait"] and not far:
+                if now - lost > TIMES[wait] and not far:
                     raise
+                with contextlib.suppress(OSError):
+                    J.put(p, {"since": time.time() - (0 if far else now - lost)}, durable=False)
                 print("%s %s is made again: %s" % (time.strftime("%H:%M:%S"), name, words_of(e)), flush=True)
             self.cancelled()
-            time.sleep(TIMES["poll"])
+            time.sleep(pause)
+            pause = min(pause * 2, TIMES["again_max"] / 3) if wait == "ahead_wait" else pause
         J.fault("a.call.%s" % name)
         return got
 
@@ -649,7 +656,7 @@ class Source(Worker):
         def one():
             self.cancelled()
             got = self.over("cargo.copy", self.P.cargo.copy, self.s, self.op, self.link, self.called_off,
-                            self.rec.get("folders"), self.carried) or {}
+                            self.rec.get("folders"), self.carried, wait="ahead_wait") or {}
             return got.get("seconds") or 0, got.get("bytes") or 0
         for _ in range(PASSES):
             seconds, sent = one()

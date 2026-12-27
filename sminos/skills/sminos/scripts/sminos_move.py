@@ -246,6 +246,11 @@ def waits(rec):
     machine's answer."""
     if rec["side"] != J.SOURCE or J.final(rec):
         return []
+    lost = (J.get(J.files(rec["op"], "lost.json")) or {}).get("since")
+    if lost:
+        return calls(rec) + ["waits for %s, which was lost %s ago: it is tried again and again, and what was copied stays%s" % (
+            rec["peer"]["machine"], span(max(0, time.time() - lost)),
+            ". The session works on" if rec["state"] == "copying" else "")]
     since = (J.get(J.files(rec["op"], "asked.json")) or {}).get("since")
     silent = ["waits for %s to answer, asked %s ago: a busy machine can take over a minute%s" % (
         rec["peer"]["machine"], span(max(0, time.time() - since)),

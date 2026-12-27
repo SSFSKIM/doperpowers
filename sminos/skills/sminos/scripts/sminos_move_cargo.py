@@ -164,7 +164,7 @@ class Far:
                 if self.progress:
                     self.progress(self)
                 if time.monotonic() - self.heard > STALL and (self.waiting or self.held):
-                    self.exc = LinkLost("the other machine has not answered for %d s" % STALL)
+                    self.exc, self.stuck = LinkLost("the other machine has not answered for %d s" % STALL), True
                 writing = self.writing
                 if self.waited > STUCK and writing and time.monotonic() - writing > STUCK:
                     self.stuck = self.exc is None

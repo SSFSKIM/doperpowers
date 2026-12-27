@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import shlex
+import stat
 import subprocess
 import sys
 import tarfile
@@ -67,6 +68,18 @@ class Broken(Exception):
     """The other machine's answer is none."""
 
 
+def short():
+    """A folder for the sockets of a home whose path is too long for them, this user's alone; "" where that is not sure."""
+    d = "/tmp/sminos-move-%d" % os.getuid()
+    with contextlib.suppress(OSError):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(d, 0o700)
+        st = os.lstat(d)
+        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077:
+            return d
+    return ""
+
+
 class Link:
     def __init__(self, host, connect=CONNECT):
         if not host or host.startswith("-") or any(c.isspace() for c in host):
@@ -80,9 +93,9 @@ class Link:
             return [stand_in, self.host, command]
         options = ["BatchMode=yes", "ConnectTimeout=%d" % self.connect, "ServerAliveInterval=10",
                    "ServerAliveCountMax=6"]
-        socket = os.path.join(J.folder(), "cm-%C")
-        if len(socket) - 2 + 40 + 17 <= SOCKET_MAX:   # %C is 40 characters; ssh first binds a name 17 longer
-            options += ["ControlMaster=auto", "ControlPath=" + socket, "ControlPersist=600"]
+        folder = J.folder() if len(J.folder()) + 4 + 40 + 17 <= SOCKET_MAX else short()   # %C is 40 characters; ssh first binds a name 17 longer
+        if folder:
+            options += ["ControlMaster=auto", "ControlPath=" + os.path.join(folder, "cm-%C"), "ControlPersist=600"]
         return ["ssh"] + [x for o in options for x in ("-o", o)] + ["--", self.host, command]
 
     def afresh(self):

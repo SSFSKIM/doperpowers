@@ -45,11 +45,6 @@ def main(args):
     notes = os.path.join(root, "run", "ssh")
     os.makedirs(notes, exist_ok=True)
     C.write(os.path.join(notes, str(os.getpid())), {"pid": os.getpid(), "start": C.started(os.getpid())})
-    if "ServerAliveCountMax=6" in opts and not any(o.startswith("ControlPath=") for o in opts):
-        # The mover keeps one connection for all its calls, but under a person's home alone: the rig's paths are too long for
-        # a socket's name. Without it every question costs a new connection, 20 s and more to a machine at load 300.
-        opts = ["-o", "ControlMaster=auto", "-o", "ControlPersist=600", "-o",
-                "ControlPath=" + os.path.join(C.LIVE, "mx-%s-%s" % (os.path.basename(root), host))] + opts
     if command and "-O" not in opts:
         # ssh joins its words with spaces and gives the login shell the line: kept so, inside the rig's environment.
         r = shlex.quote(root)

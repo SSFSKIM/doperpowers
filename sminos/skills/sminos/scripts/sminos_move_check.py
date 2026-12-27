@@ -1402,6 +1402,17 @@ def cargo_of(plan):
             "seconds": plan.get("seconds") if isinstance(plan.get("seconds"), (int, float)) else None}
 
 
+def insisted(link, body, looks):
+    """The other machine's facts, asked for as long as the looks may take: a link that is gone for a moment is no answer."""
+    while True:
+        try:
+            return link.call("facts", body, looks.left())
+        except Exception as e:  # noqa: BLE001 — told by name: whose class it is depends on how this was loaded
+            if type(e).__name__ != "NoRoute" or looks.left() < 5:
+                raise
+        time.sleep(2)
+
+
 def again(session, op, link, parts):
     """What must be true once more at the cut, as refusals alone: the
     session's owners, access, lane and openness (home.check), and that the other
@@ -1418,7 +1429,7 @@ def again(session, op, link, parts):
 
     def home_there():
         facts = looks.value("home").get("facts")
-        got = link.call("facts", {"only": [], "takes": facts}, looks.left()) if facts else {"takes": {}}
+        got = insisted(link, {"only": [], "takes": facts}, looks) if facts else {"takes": {}}
         if not isinstance(got.get("takes"), dict):
             raise RuntimeError((got.get("unread") or {}).get("takes") or "no answer")
         if got["takes"].get("missing"):
@@ -1428,7 +1439,7 @@ def again(session, op, link, parts):
             raise RuntimeError("it is not the machine this move began with: its enrollment changed")
         return got["takes"]
     looks.start("home_there", home_there)
-    looks.start("there", lambda: link.call("facts", {"only": ["policy", "disk", "daemon"]}, looks.left()))
+    looks.start("there", lambda: insisted(link, {"only": ["policy", "disk", "daemon"]}, looks))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
     got = looks.settle()
     for name, state in got.items():

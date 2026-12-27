@@ -467,8 +467,11 @@ class Link(Home):
 
     def test_a_kept_connection_is_given_up(self):
         with mock.patch.dict(os.environ, {"SMINOS_MOVE_SSH": ""}), mock.patch.object(L.subprocess, "run") as ran:
-            with mock.patch.object(J, "folder", lambda: "/s/" + "x" * 90):   # no room for a socket's name: no connection is kept
-                L.Link("b").afresh()
+            with mock.patch.object(J, "folder", lambda: "/s/" + "x" * 90):   # no room for a socket's name
+                self.assertIn("ControlPath=/tmp/sminos-move-%d/cm-%%C" % os.getuid(), L.Link("b").argv("x"))
+                with mock.patch.object(L.os, "getuid", lambda: 0):           # nor a folder of its own: no connection is kept
+                    L.Link("b").afresh()
+                os.rmdir("/tmp/sminos-move-0")
             ran.assert_not_called()
             with mock.patch.object(J, "folder", lambda: "/s"):
                 L.Link("b").afresh()

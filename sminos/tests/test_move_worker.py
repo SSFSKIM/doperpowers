@@ -29,7 +29,7 @@ import unittest.mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
 TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
-         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "torn_wait": 0.3, "stall_left": 0.1, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
+         "offer_wait": 6, "link_wait": 1.5, "ahead_wait": 2.2, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "torn_wait": 0.3, "stall_left": 0.1, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2, "silence": 0.02,
          "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "far": 10}
 os.environ.update(SMINOS_MOVE_TIMES=json.dumps(TIMES), SMINOS_MOVE_NO_SYNC="1", PYTHONDONTWRITEBYTECODE="",
@@ -429,6 +429,7 @@ class SlowWord(unittest.TestCase):
 
     def carries(self, sends, lasts, fails):
         w, n = W.Source.__new__(W.Source), []
+        w.j = unittest.mock.Mock(op="0" * 16)
 
         def one():
             n.append(1)
@@ -437,7 +438,8 @@ class SlowWord(unittest.TestCase):
             if len(n) <= fails:
                 raise type("LinkLost", (Exception,), {})("gone")
         with unittest.mock.patch.dict(W.TIMES, {"poll": 0, "link_wait": 0.2, "silence": 9}), \
-                unittest.mock.patch.object(W.Source, "cancelled", lambda s: None), unittest.mock.patch("builtins.print"):
+                unittest.mock.patch.object(W.Source, "cancelled", lambda s: None), unittest.mock.patch("builtins.print"), \
+                unittest.mock.patch.object(J, "files", lambda *a: "/nowhere/at/all"):
             w.carried_at = time.monotonic()
             w.over("cargo.copy", one)
         return len(n)

@@ -600,6 +600,9 @@ class Verbs(Moves):
         J.put(J.files(op, "carried.json"), {"sent": 5, "read": 812e6, "seconds": 700, "at": time.time() + 9})
         J.put(J.files(op, "check.json"), {"cargo": {"bytes": 2.3e9}})
         self.assertIn("it is on its way, 812 MB in 12 min: the check counted 2.3 GB in all", self.run_verb("moves")[1])
+        J.put(J.files(op, "lost.json"), {"since": time.time() - 240})
+        self.assertIn("it waits for far, which was lost 4 min ago: it is tried again and again, and what was copied stays. The session works on",
+                      self.run_verb("moves")[1])
 
     def test_a_look_that_takes_long_is_said_to_be_going_on(self):
         with mock.patch.object(verbs, "SILENCE", 0.05), mock.patch.object(L, "back", lambda *a: time.sleep(0.2) or ""):
