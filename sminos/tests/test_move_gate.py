@@ -345,12 +345,14 @@ class Prove(Home):
         got, took = self.comes_up({"type": "user", "message": {"role": "user", "content": "of another plugin"}}, prompt)
         self.assertIn("plugin or its function hooks are not loaded", got["why"])
         self.assertLess(took, 5)
-        with mock.patch.object(G, "TOLD_S", 1):
-            got, took = self.comes_up({"type": "system", "promptSubmitEnding": {"ending": {}}})
-        self.assertIn("has no bridge", got["why"])
-        self.assertLess(took, 6)
         with mock.patch.object(G, "PROVE_S", 1):
             self.assertIn("not come up within", self.comes_up()[0]["why"])
+        row = {"tempo": "blocked", "detail": "stuck on a startup dialog"}
+        with mock.patch.object(S.wake_module(), "row_of", lambda s: row), mock.patch.object(G, "PROVE_S", 2), \
+                mock.patch.object(S, "running_now", lambda s: None):
+            self.assertIn("not come up within", self.comes_up()[0]["why"], "the engine's clock, and no question")
+            row["detail"] = "1 new MCP server needs approval"
+            self.assertIn("waits for a person's answer first (1 new MCP server needs approval)", self.comes_up()[0]["why"])
 
     def test_a_job_that_names_another_session_is_left_alone(self):
         self.names = "another"

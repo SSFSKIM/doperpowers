@@ -73,6 +73,24 @@ def seconds(text):
 # ------------------------------------------------------------ who, and where to
 
 
+def by_alias(s, name):
+    """A name the caller's own project does not know, among all sessions of this machine: a move is asked for from anywhere,
+    and is of what is here."""
+    hits = {}
+    for p in s.known_projects() if "/" not in name and "#" not in name else ():
+        for m in s.members(p):
+            if m.local and m.session and m.alias == name:
+                hits.setdefault(m.session, (p, m))
+    if len(hits) == 1:
+        p, m = next(iter(hits.values()))
+        return ("seat", m.seat, m.session) if m.seat else ("member", p, m)
+    if hits:
+        raise Refused("%d sessions of this machine are named %s: %s" % (
+            len(hits), name, ", ".join(sorted("@%s/%s (%s)" % (p.name, m.alias, m.short) for p, m in hits.values()))))
+    raise Refused("no session of this machine is named %r, in any project: name it by its alias, "
+                  "its short id or @<project>/<alias> (`sminos list --org` shows them)" % name)
+
+
 def subject(name):
     """The session a name means, on this machine: {session, thread, alias, project}."""
     s = S()
@@ -89,7 +107,7 @@ def subject(name):
     else:
         found = s.find_target(name)
     if found[0] == "none":
-        raise Refused("no session is named %r here" % name)
+        found = by_alias(s, name)
     if found[0] == "seat":
         seat, member = found[1], None
         session = found[2] or seat["current"]

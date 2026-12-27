@@ -513,7 +513,9 @@ class engine:
                 s.claude_stop(short)   # stopped, never removed: `claude rm` removes a worktree with its job
                 return {"session": "", "short": short}
             if engine.running(session) is None:
-                raise Refused("the engine's process of it ended before it came up")
+                g = _module("sminos_move_gate")
+                question = g.asks(session)
+                raise Refused(g.asked(question, cwd) if question else "the engine's process of it ended before it came up")
         return {"session": session, "short": short}
 
     @staticmethod

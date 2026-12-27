@@ -636,9 +636,23 @@ class Verbs(Moves):
         self.assertEqual(self.run_verb("move", "mover", "--to", "far")[0], 1)
         self.assertEqual(J.records(), [])
 
+    def test_an_alias_is_found_from_a_folder_of_another_project(self):
+        other = tempfile.mkdtemp(dir=self.root)
+        subprocess.run(["git", "init", "-q", other], check=True)
+        os.chdir(other)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}), \
+                mock.patch.object(sminos, "caller_scope", lambda: sminos.resolve_project(other)):
+            self.assertEqual(self.run_verb("move", "mover", "--to", "far", "--check")[0], 0)
+            self.assertEqual(self.looked[0], self.sid)
+        two = [types.SimpleNamespace(local=True, session=x, short=x, alias="mover", seat=None) for x in "ab"]
+        s = types.SimpleNamespace(known_projects=lambda: [types.SimpleNamespace(name=n) for n in "pq"],
+                                  members=lambda p: [two["pq".index(p.name)]])
+        with self.assertRaisesRegex(J.Refused, r"2 sessions of this machine are named mover: @p/mover \(a\), @q/mover \(b\)"):
+            verbs.by_alias(s, "mover")
+
     def test_what_is_refused_before_a_look(self):
         for argv, why in ((("mover", "--to", "near"), "near is this machine"), (("mover", "--to", "moon"), "no machine of the org"),
-                          (("nobody", "--to", "far"), "no session is named"), (("mover", "--to", "off"), "is not reached by ssh"),
+                          (("nobody", "--to", "far"), "no session of this machine is named 'nobody'"), (("mover", "--to", "off"), "is not reached by ssh"),
                           (("mover", "--to", "far", "--limit", "soon"), "--limit is a time")):
             with self.subTest(argv):
                 code, _, err = self.run_verb("move", *argv)
