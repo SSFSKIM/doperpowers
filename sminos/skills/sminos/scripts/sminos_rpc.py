@@ -547,13 +547,14 @@ def is_dated(e):
 
 def unvouched(e):
     """A nameless ledger's entry as its first name may stand for it. The
-    older daemon that wrote it kept what ran out of time as `failed`, which
-    under a name says that nothing ran: `unconfirmed`, unless the outcome
+    older daemon that wrote it kept what ran out of time as `failed`, and a
+    send whose append broke as `refused-delivery`, which under a name say that
+    nothing ran: `unconfirmed`, unless the outcome
     was a refusal at admission, or a peer's op, whose `unknown` that daemon
     told apart."""
     o = e.get("outcome")
     error = o.get("error") if isinstance(o, dict) else None
-    if e.get("refused") or e.get("rpc") in PEER_RPCS or not isinstance(error, dict) or error.get("code") != "failed":
+    if e.get("refused") or e.get("rpc") in PEER_RPCS or not isinstance(error, dict) or error.get("code") not in ("failed", "refused-delivery"):
         return e
     return {**e, "outcome": {**o, "error": {**error, "code": UNCONFIRMED}}}
 

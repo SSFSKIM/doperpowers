@@ -2337,12 +2337,13 @@ class ChecksOnRl10(unittest.TestCase):
         path = os.path.join(os.environ["SMINOS_HOME"], "daemon", rpcs.LEDGER_FILE)
         lost = {"outcome": rpcs.failed("failed", "it did not finish within 120 s"), "acked": True}
         self.claim("op-ran-timed-out-01", "spawn", None, self.clock[0], **lost)
+        self.claim("op-append-broke-001", "send", None, self.clock[0], outcome=rpcs.failed("refused-delivery", "the append failed"), acked=True)
         self.claim("op-at-admission-001", "spawn", None, self.clock[0], refused=True, **lost)
         self.claim("op-of-a-peer-000001", "peer.stop", None, self.clock[0], **lost)
         self.started()
         code = lambda op: rpcs.read_ledger(path)[op]["outcome"]["error"]["code"]
-        self.assertEqual([code(op) for op in ("op-ran-timed-out-01", "op-at-admission-001", "op-of-a-peer-000001")],
-                         ["unconfirmed", "failed", "failed"])
+        self.assertEqual([code(op) for op in ("op-ran-timed-out-01", "op-append-broke-001", "op-at-admission-001", "op-of-a-peer-000001")],
+                         ["unconfirmed", "unconfirmed", "failed", "failed"])
         said = dict(rpcs.read_ledger(path)["op-ran-timed-out-01"], outcome=rpcs.failed("failed", "nothing ran"))
         for what, record, keeps in (("expired", dict(said, at=self.clock[0] - rpcs.KEPT_S - 1), True),
                                     ("undated", {k: v for k, v in said.items() if k != "at"}, False),
