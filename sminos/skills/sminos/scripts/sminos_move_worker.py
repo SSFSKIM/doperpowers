@@ -116,6 +116,7 @@ TIMES = {
     "slow": 86400.0,         # the slowest pace at which a machine that is away is told that a move is off
     "hub_wait": 3600.0,      # the hub's silence worth a word
     "far": 120.0,            # one far verb
+    "silence": 5.0,          # B's, before it is said to who looks on
     "keep": 7 * 86400.0,     # an undone move's journal once B has heard; and a move at B never offered to be proven
 }
 TIMES.update(json.loads(os.environ.get("SMINOS_MOVE_TIMES") or "{}"))
@@ -540,7 +541,30 @@ class Source(Worker):
         return link
 
     def far(self, verb, obj=None, timeout=None):
-        return self.link.call(verb, {"op": self.op, **(obj or {})}, timeout or TIMES["far"], 1)
+        with self.asked():
+            return self.link.call(verb, {"op": self.op, **(obj or {})}, timeout or TIMES["far"], 1)
+
+    @contextlib.contextmanager
+    def asked(self):
+        """Something B is asked; moves/<op>/asked.json says since when, once that is `silence` ago and until B has answered,
+        for who looks on (sminos_move.waits)."""
+        at, p, lock, over = time.time(), J.files(self.op, "asked.json"), threading.Lock(), []
+
+        def say():
+            with lock, contextlib.suppress(OSError, Refused):
+                if not over:
+                    J.put(p, {"since": at}, durable=False)
+        timer = threading.Timer(TIMES["silence"], say)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            with lock:
+                over.append(True)
+            with contextlib.suppress(OSError):
+                os.unlink(p)
 
     def over(self, name, fn, *a, **k):
         """Something that goes over the link, made again while the link is lost, for `link_wait` at most: each such step
@@ -567,7 +591,8 @@ class Source(Worker):
             raise Refused("it was called off")
 
     def again(self):
-        refusals = self.call("check.again", self.s, self.op, self.link, self.P)
+        with self.asked():
+            refusals = self.call("check.again", self.s, self.op, self.link, self.P)
         if refusals:
             raise Refused(" ".join(str(r.get("text") if isinstance(r, dict) else r) for r in refusals))
 

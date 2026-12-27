@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -42,6 +43,7 @@ import sminos_move_worker as W  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402
 
 BEGIN_WAIT = 15.0        # for the daemon's worker to take the move up
+SILENCE = 20.0           # before, and between, the words that a look still goes on
 KEEP_DAYS = 7            # how long A's copy stays
 LIMIT = 600.0
 UNIT = {"s": 1, "m": 60, "h": 3600}
@@ -161,13 +163,16 @@ def move(a):
     def say(line):
         if not a.json and sys.stderr.isatty():
             print("  " + line, file=sys.stderr, flush=True)
-    link = reached(others[to], to, a.ssh)
-    back = L.back(link, me["ref"], me["machine"], a.ssh_back or "")
+    with patience(a.json, "%s is asked over ssh" % to):
+        link = reached(others[to], to, a.ssh)
+    with patience(a.json, "%s looks for its own way to this machine by ssh" % to):
+        back = L.back(link, me["ref"], me["machine"], a.ssh_back or "")
     if a.ssh_back and back != a.ssh_back:
         raise Refused("%s does not reach this machine as %r" % (to, a.ssh_back))
     parts = W.load_parts()
     folders = {"with": [os.path.abspath(p) for p in a.include], "without": [os.path.abspath(p) for p in a.exclude]}
-    report = parts.check.run(who["session"], to, link, parts, say, folders=folders, back=back)
+    with patience(a.json, "both machines are looked at"):
+        report = parts.check.run(who["session"], to, link, parts, say, folders=folders, back=back)
     if a.check or report["refusals"]:
         print(json.dumps({**report, "back": back}) if a.json else parts.check.words(report))
         return 1 if report["refusals"] else 0
@@ -184,6 +189,24 @@ def move(a):
               "them; a command that runs at that moment is waited for first, up to %s, and ended then. `sminos moves` says "
               "how far it is, `sminos moves cancel %s` calls it off." % (op, span(limit), op), flush=True)
     return wait(op, a.json) if a.wait else 0
+
+
+@contextlib.contextmanager
+def patience(quiet, what):
+    """Said while something before the move takes long, by a machine short of memory: it may take minutes, and who waits
+    must not take it for a move that hangs."""
+    over, began = threading.Event(), time.monotonic()
+
+    def say():
+        while not over.wait(SILENCE):
+            print("  %s: %s so far. A busy machine can take minutes; nothing has been moved yet." % (
+                what, span(time.monotonic() - began)), file=sys.stderr, flush=True)
+    if not quiet:
+        threading.Thread(target=say, daemon=True).start()
+    try:
+        yield
+    finally:
+        over.set()
 
 
 def reached(ref, name, given):
@@ -219,8 +242,19 @@ def span(seconds):
 
 
 def waits(rec):
-    """What a session that comes to rest stands still for: its calls that still run, a sentence each."""
-    if rec["side"] != J.SOURCE or rec["state"] not in ("resting", "stopping"):
+    """What a move waits for, a sentence each: the calls that still run in a session that comes to rest, and the other
+    machine's answer."""
+    if rec["side"] != J.SOURCE or J.final(rec):
+        return []
+    since = (J.get(J.files(rec["op"], "asked.json")) or {}).get("since")
+    silent = ["waits for %s to answer, asked %s ago: a busy machine can take over a minute%s" % (
+        rec["peer"]["machine"], span(max(0, time.time() - since)),
+        "" if rec["state"] in ("checking", "copying", "committed") else ", and the session stands still meanwhile")] if since else []
+    return calls(rec) + silent
+
+
+def calls(rec):
+    if rec["state"] not in ("resting", "stopping"):
         return []
     got = J.get(J.files(rec["op"], "waits.json")) or {}
     until = time.strftime(", and is ended at %H:%M:%S if it still runs", time.localtime(got["limit_at"] / 1000)) if got.get("limit_at") else ""

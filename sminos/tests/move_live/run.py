@@ -159,6 +159,8 @@ def move(d, to, limit, fault, say, expect="done"):
         leg["until"] = time.time()
     said = next((json.loads(ln) for ln in reversed(out.splitlines()) if ln.startswith("{")), {})
     leg.update(code=code, op=said.get("op"), fault=fault.said)
+    leg["load"] = {m.name: m.sh("/usr/sbin/sysctl -n vm.loadavg").strip("{} \n") for m in (src, dst)}
+    say("the load, 1, 5 and 15 minutes: %s" % json.dumps(leg["load"]))
     say("move: exit %d after %.0f s: %s" % (code, leg["until"] - leg["at"], out.strip()[-600:]))
     where = os.path.join(C.LIVE, "out", d["run"] + "-move" + (str(len(d["legs"])) if len(d["legs"]) > 1 else ""))
     if code == 0:

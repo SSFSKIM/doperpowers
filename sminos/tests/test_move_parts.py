@@ -591,6 +591,18 @@ class Verbs(Moves):
         p = J.path(op, "json")
         J.put(p, {**J.get(p), "state": "resting"})
         self.assertIn("it waits for `make all` of its agent \u201cD\u201d, which began 70 s ago, and is ended at ", self.run_verb("moves")[1])
+        J.put(J.files(op, "asked.json"), {"since": time.time() - 40})
+        self.assertIn("it waits for far to answer, asked 40 s ago: a busy machine can take over a minute, and the session stands still meanwhile",
+                      self.run_verb("moves")[1])
+        J.put(p, {**J.get(p), "state": "copying"})
+        self.assertRegex(self.run_verb("moves")[1], "it waits for far to answer, .* a minute\n")
+
+    def test_a_look_that_takes_long_is_said_to_be_going_on(self):
+        with mock.patch.object(verbs, "SILENCE", 0.05), mock.patch.object(L, "back", lambda *a: time.sleep(0.2) or ""):
+            err = self.run_verb("move", "mover", "--to", "far", "--check")[2]
+            self.assertIn("far looks for its own way to this machine by ssh: 0 s so far.", err)
+            self.assertIn("nothing has been moved yet", err)
+            self.assertNotIn("so far", self.run_verb("move", "mover", "--to", "far", "--check", "--json")[2])
 
     def test_with_no_daemon_nothing_was_begun(self):
         code, _, err = self.run_verb("move", "mover", "--to", "far")
