@@ -1186,3 +1186,7 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 
 - **T3** — what came is compared with what was sent before the session starts at the destination and at each start after that, not again while it is held there: a file of its worktree that somebody edits in those seconds (minutes, where the link stalls) is named to nobody. Left because the comparison reads whole worktrees, and the session looks at a file before it writes it. **Trigger:** seen once.
 - **T3** — a background process of the session that somebody else starts in the moment between a worker's note that it starts one and its death is taken for the move's own, and ended if the move is undone. Left because the engine gives a job nothing of the caller's to tell it by, and a process held back behind the gate holds no work. **Trigger:** the engine carrying a mark of the launch.
+
+## A session at rest, its gate and its revival (`sminos_move_rest.py`, `sminos_move_gate.py`, `hooks/mods/move-gate.tsx`)
+
+- **T3** — a background command that ends in the moment between its process's exit and the engine's record of it, with the stop's look falling there, is named to nobody: no process, no notice, its ledger still "running". Left because the moment is milliseconds, and a rule that tells of every such entry would also speak of old ones the ledger never closed. **Trigger:** an agent found waiting after a move for a command that is over.

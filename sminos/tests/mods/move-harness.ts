@@ -177,6 +177,8 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     return r
   }
   const gone = new Set<string>()
+  /** Agents busy with something: what is sent to them waits. */
+  const queues = new Set<string>()
   /** What the engine's scheduler lists. */
   const crons: { id: string; prompt: string; recurring?: boolean; durable?: boolean; nextFireAt: number }[] = []
   /** The prompts another hook drops, each once. */
@@ -202,7 +204,9 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
         if (gone.has(args.to.agentId)) {
           return { isDelivered: false, reason: 'no transcript found' }
         }
-        await resume(args.to.agentId, args.text, undefined, 'sminos')
+        if (!queues.has(args.to.agentId)) {
+          await resume(args.to.agentId, args.text, undefined, 'sminos')
+        }
         return { isDelivered: true }
       },
     },
@@ -274,6 +278,9 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
         files.set(path, text)
       },
       rename: async (from: string, to: string) => {
+        if (failing.has(to)) {
+          throw new Error('EIO')
+        }
         files.set(to, files.get(from) as string)
         files.delete(from)
       },
@@ -330,7 +337,7 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await settle()
   }
   const submit = (text: string, kind = 'composer') => raise('prompt.submit', { text, origin: { kind } }, (e) => ({ text: e.text }))
-  return { $, answers, append, call, calls, crons, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
+  return { $, answers, append, call, calls, crons, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, queues, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
 }
 
 export const gateFile = (name: string) => `${HOME}/gate/${SID}/${name}`
