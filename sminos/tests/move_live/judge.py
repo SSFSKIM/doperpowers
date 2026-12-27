@@ -304,7 +304,7 @@ class Case:
             ends = {k: C.read(os.path.join(where, C.machines()[leg[k]].name, "s/moves", "%s.json" % leg.get("op"))) or {}
                     for k in ("from", "to")}
             states = [ends[k].get("state") for k in ("from", "to")]
-            facts[name] = "%s, %s" % (" and ".join(str(x) for x in states), ends["from"].get("why") or "no reason to say")
+            facts[name] = "%s, %s" % (" and ".join(str(x) for x in states), (ends["from"].get("undo") or {}).get("why") or "no reason to say")
             if leg["expect"] == "done":
                 good, at = leg.get("code") == 0 and states == ["done", "live"], leg["to"]
             else:
@@ -330,7 +330,7 @@ class Case:
     def options(self):
         """The options in effect are those of before the move, the permission mode the one the person had changed to."""
         m = self.d["mode"]
-        want = {k: v for k, v in m["pressed"].items() if k != "pressed"}
+        want = {k: v for k, v in m["pressed"].items() if k not in ("pressed", "screen")}
         why = [] if m["pressed"]["pressed"] and want["permission_mode"] != m["before"]["permission_mode"] else ["the mode was not changed before the move"]
         return why + (["the options are %s, and were %s" % (m.get("after"), want)] if m.get("after") != want else []), {
             "mode": "%s, then %s, and %s after the move" % tuple((x or {}).get("permission_mode") for x in (m["before"], want, m.get("after")))}
