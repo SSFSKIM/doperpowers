@@ -276,6 +276,7 @@ EXIT_USAGE = 2
 EXIT_HELD = 3      # say --exit-held: a tagged recipient's line was a held one (EN.G1's plan, Interfaces §2)
 EXIT_UNKNOWN = 4
 EXIT_PARTIAL = 5   # say --to: some recipients succeeded, others failed or were refused
+EXIT_UNCONFIRMED = 6   # spawn --stamp: it failed once its launch had begun, unrefused: a session may run all the same
 AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
@@ -19748,6 +19749,8 @@ def spawn_fresh(alias, group, brief, task, cwd, worktree, model, settings, effor
         if not short:
             if not (isinstance(banner, LaunchOutput) and banner.unanswered()):
                 records.drop_pending(launch_id)   # else a session may be starting, whose claim it still is (sweep_pending)
+                if track is not None:
+                    track["refused"] = True
             if isinstance(banner, NoLaunchDir):
                 die(banner, EXIT_USAGE)
             why = banner.unanswered() if asked is not None and isinstance(banner, LaunchOutput) else ""
@@ -20030,7 +20033,18 @@ def cmd_spawn(a):
             a.implicit_channel = resolve_default_channels(a, os.environ.get("CLAUDE_CODE_SESSION_ID", ""), here=False)
         peer.spawn_on(a)
         return
-    spawn_here(a)
+    if not a.stamp:
+        spawn_here(a)
+        return
+    # Whoever stamped it files its outcome (sminos_rpc.spawn): a failure from the launch on is told from one before.
+    track = {}
+    try:
+        spawn_here(a, track=track)
+    except (Exception, SystemExit) as e:
+        if not track.get("launching") or track.get("refused") or isinstance(e, SystemExit) and not e.code:
+            raise
+        sys.stderr.write("" if isinstance(e, SystemExit) else "sminos: spawn: %s: %s\n" % (type(e).__name__, e))
+        sys.exit(EXIT_UNCONFIRMED)
 
 
 def spawn_here(a, asked=None, track=None, thread=None):

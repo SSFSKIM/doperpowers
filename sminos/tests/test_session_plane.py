@@ -2574,7 +2574,7 @@ class Desk(unittest.TestCase):
         beat("acceptEdits", 1761000000000)
         self.assertTrue(self.probed(lambda: self.bridges.mode(self.sid) is not None))
         reading = {"mode": "acceptEdits", "at": 1761000000000}
-        self.assertEqual(rl10.presence_of(self.sid, self.now), {"record": None, "bridge": True, "mode": reading})
+        self.assertEqual(rl10.presence_of(self.sid, self.now), {"record": None, "bridge": True, "mode": reading, "turn": None})
         self.assertEqual(rl10.presence_of(self.sid, self.now)["mode"], reading, "a cut-over machine's too")
         self.assertTrue(woken, "a probe whose answer moved by the mode alone wakes the uplink")
 
@@ -2586,6 +2586,13 @@ class Desk(unittest.TestCase):
         self.assertTrue(self.probed(lambda: self.bridges.answering(self.sid)[1] > begun + 1), "two probes since")
         self.assertEqual(rl10.presence_of(self.sid, self.now)["mode"], reading)
         self.assertEqual(woken, [], "a re-read of the same reading wakes nothing")
+
+        # Its main turn, moving as it starts: what an interrupt names. Unknown is absent, never `null`.
+        self.fake.post([{"type": "turn", "phase": "start", "turnId": "t-7", "agentId": None, "t": 0}])
+        self.assertTrue(self.probed(lambda: rl10.presence_of(self.sid, self.now).get("turn") == "t-7"))
+        self.assertTrue(woken, "a turn alone wakes the uplink")
+        self.fake.post([{"type": "heartbeat", "state": {"mainTurn": None, "isTurnUnknown": True}, "t": 0}])
+        self.assertTrue(self.probed(lambda: "turn" not in rl10.presence_of(self.sid, self.now)))
 
         beat("plan", 1761000004000)   # Shift+Tab
         self.assertTrue(self.probed(lambda: (self.bridges.mode(self.sid) or {}).get("mode") == "plan"))

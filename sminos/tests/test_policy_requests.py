@@ -570,6 +570,7 @@ class Bridge:
         # A reason here: each delivery is then dropped by the engine after
         # it was submitted, as the mod reports a PromptSubmitResult.drop.
         self.refusing = None
+        self.refusing_code = None
         # True: the post carrying each refusal is lost, and the mod recovers
         # as it does (bridge-stream.tsx, lose): a gap, then a resync of its
         # state, which carries the refusals no answered post has.
@@ -606,7 +607,8 @@ class Bridge:
                                    "refused": [{"key": cmd["key"], "reason": self.refusing}], "t": 0})
                     elif self.refusing is not None:
                         self.post({"type": "delivered", "key": cmd["key"], "outcome": "refused",
-                                   "reason": self.refusing})
+                                   "reason": self.refusing,
+                                   **({"code": self.refusing_code} if self.refusing_code else {})})
 
     def texts(self):
         return "\n".join(self.delivered)
@@ -736,6 +738,18 @@ class Refusals(unittest.TestCase):
         self.assertIn("a Stop hook stands", got[-1][1], "with the bridge's reason")
         self.a_pass()
         self.assertEqual([o for o, _ in self.outcomes_of(e)], ["delivered", "failed"], "recorded once")
+
+    def test_b1_one_whose_call_broke_never_says_it_did_not_enter(self):
+        self.bridge.refusing, self.bridge.refusing_code = "the call broke", "unconfirmed"
+        self.addCleanup(setattr, self.bridge, "refusing_code", None)
+        e = self.human_from_hub("it may be in")
+        self.deliver()
+        self.assertTrue(wait_for(lambda: [r for r in self.kept_refused() if r["key"]["seq"] == e["seq"]]))
+        self.a_pass()
+        reason = self.outcomes_of(e)[-1][1]
+        self.assertIn("the call broke", reason)
+        self.assertIn("nobody can tell", reason)
+        self.assertNotIn("never entered", reason)
 
     def test_b2_a_refusal_whose_post_was_lost_is_reported_from_the_resync(self):
         """The mod's post carrying the refusal fails; its recovery's resync

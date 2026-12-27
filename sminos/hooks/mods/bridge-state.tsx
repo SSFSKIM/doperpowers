@@ -134,6 +134,12 @@ export type Outcome = 'allow' | 'deny' | 'answered' | 'withdrawn'
  */
 export type Request = {
   id: string
+  /**
+   * This raise of it, a fresh id each time the request becomes pending (`raise`):
+   * a call asked again carries the same id and input, so only this tells the
+   * card a person answered from the one up now. Kept across a resync.
+   */
+  appearance: string
   tool: string
   /**
    * The tool's input as `raised` carries it (capped): a permission's call as
@@ -229,7 +235,7 @@ export type Hold = 'panel' | 'stalled'
  */
 export type DeliveredRow = { key: DeliveryKey; text: string; turnId?: string }
 /** A delivery the engine dropped after it was submitted, as `delivered {outcome: "refused"}` reports it. */
-export type Refusal = { key: DeliveryKey; reason: string }
+export type Refusal = { key: DeliveryKey; reason: string; code?: typeof UNCONFIRMED }
 /** What the bridge can do, as `GET /status` and the plane's presence carry it (DX5 `capabilities`). */
 export type Capabilities = {
   sminos: string
@@ -782,6 +788,29 @@ export function resetBridge() {
 export const isObserver = () => state.isLaneMarked && state.laneVerdict !== 'mismatch'
 
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** An op whose effect may be in, though its call broke: the answer's code, which the daemon reports as an outcome nobody knows. */
+export const UNCONFIRMED = 'unconfirmed' as const
+
+/** An effect's call that broke once made: nothing says whether it ran (runCommand answers it UNCONFIRMED). */
+export class MayHaveRun extends Error {}
+
+/**
+ * An effect's call, a rejection of which is a MayHaveRun: the engine names no
+ * case in which one of these rejects with nothing done (a refusal resolves,
+ * saying so), but that of a process with no session (isUnbound). Not for
+ * `$.turn.abort`, whose rejection is its refusal.
+ */
+export const effect = <T,>(call: Promise<T>): Promise<T> =>
+  call.catch((error: unknown) => {
+    throw isUnbound(error) ? error : new MayHaveRun(message(error))
+  })
+
+/** A fresh id: 16 random bytes, base64url without padding. */
+export function mintId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
 
 /**
  * The engine's words for a call made where the process holds no session

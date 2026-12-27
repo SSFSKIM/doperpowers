@@ -205,7 +205,7 @@ class Attempt:
         digest = hashlib.sha256(self.terminal.path.read_bytes()).digest()
         ledger = self.machine.home / "daemon/rpcs.json"
         entries = json.loads(ledger.read_bytes()) if ledger.exists() else {}
-        relevant = {op: e for op, e in entries.items() if e.get("session") == self.terminal.engine}
+        relevant = {op: e for op, e in entries.items() if op != "ledger" and e.get("session") == self.terminal.engine}
         if any("outcome" not in e for e in relevant.values()):
             return None
         return digest, set(relevant)
