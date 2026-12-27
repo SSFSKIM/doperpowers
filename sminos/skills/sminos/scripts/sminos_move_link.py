@@ -50,7 +50,7 @@ import sminos_move_journal as J  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402,F401 — a caller's `link.Refused`
 
 FAR = '"${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}"/moves/far'
-CONNECT = 90          # seconds for a new connection (over 40 were measured to a machine at load 230)
+CONNECT = 150         # seconds for a new connection (96 were measured to a machine at load 380, and 1 for a call over the kept one)
 SOCKET_MAX = 103      # a Unix socket's name on macOS
 MARK = "sminos-move: "    # ahead of the answer's line, so that a login shell's own words are not taken for it
 
@@ -184,7 +184,7 @@ def remember(ref, host):
     J.put(_hosts(), {**held, ref: host}, durable=False)
 
 
-def reach(ref, candidates, connect=CONNECT, timeout=120, within=None):
+def reach(ref, candidates, connect=CONNECT, timeout=180, within=None):
     """(Link, its hello) of the first name behind which machine `ref` answers, remembered; NoRoute with what each
     name came to. NoFar, or a refusal, only when no name did better. `within`: past so many seconds no further name is tried."""
     tried, better, began = [], None, time.monotonic()
@@ -237,7 +237,7 @@ def own_names(machine):
     return [n for n in dict.fromkeys(names) if n]
 
 
-def back(link, ref, machine, given="", timeout=240):
+def back(link, ref, machine, given="", timeout=300):
     """The ssh name by which the other end reaches this machine, "" when none does: it tries the name given, then
     those this machine offers. Asked once: it comes to an end by itself within that time, and one asked again after it
     begins with the first name again."""
@@ -285,7 +285,7 @@ def reached_back(ref, candidates):
     """The far half of back."""
     client = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
     try:
-        link, _ = reach(ref, [*candidates, client], connect=60, timeout=75, within=150)
+        link, _ = reach(ref, [*candidates, client], timeout=170, within=100)
     except (NoRoute, NoFar, Broken, Refused) as e:
         return {"host": "", "why": str(e)}
     return {"host": link.host}
