@@ -253,7 +253,7 @@ class Supervisor:
         if over == "memory":
             bound = self.box.bound() if isinstance(self.box, Group) else self.plan["gb"]
             self.peak = max(self.peak, bound)
-            if int(bound * procs.GB) < int(self.plan["gb"] * procs.GB):
+            if bound < self.plan["gb"] - .001:          # the kernel keeps whole pages
                 return "room"
         return over
 
