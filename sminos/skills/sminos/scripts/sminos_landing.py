@@ -18,6 +18,7 @@ audience stream of a writer, and each log, numbers its own). `compare` makes
 of a delivery record and that answer the record as the conversations have it.
 """
 
+import contextlib
 import glob
 import os
 import re
@@ -40,15 +41,23 @@ def _same(text):
     return S.CLOSING_TAG_RE.sub("<\\\\", text).rstrip()
 
 
-def is_frame(text):
-    """Whether what reached the engine is a message of sminos's that a log holds (one push, however wrapped): compared
-    with the conversations, it is owed again by itself where none holds it. A person's reply (sminos.reply_event) is
-    none: no log holds one, and its text is gone from sminos once it was handed over."""
+def frame_name(text):
+    """What a text that reached the engine names the event by that it opens with (key_of), however the push was wrapped;
+    "" for none. A person's reply (sminos.reply_event) is none: no log holds one, and its text is gone from sminos once
+    it was handed over. A text that quotes a frame at its start has a name too: only a name that is owed
+    (sminos_home.owed_again) says that sminos gives it again."""
     opened = re.match(r"(?:[^\n<]*\n)?<%s[^>\n]*>\n" % S.PEER_TAG, text)
     text = text[opened.end():] if opened else text
     marked = S.DELIVERED_MARKER_RE.match(text)
     frame = FRAME_RE.match(text[marked.end():] if marked else text)
-    return bool(frame) and not (frame.group(2) or "").rpartition(":")[0].endswith("/press")
+    if not frame or (frame.group(2) or "").rpartition(":")[0].endswith("/press"):
+        return ""
+    return "id=%s" % frame.group(3) if frame.group(3) else frame.group(2)
+
+
+def is_frame(text):
+    """Whether it opens as a message a log holds (frame_name)."""
+    return bool(frame_name(text))
 
 
 def _agent_text(row):
@@ -211,12 +220,10 @@ def compare(record, session, addressed, held, handed, lost):
 
 def handed_over(project, key, session):
     """{(writer, seq)} there is a note of having been handed to a process of the session: the pushes noted
-    (sminos_handoff) and what the arrival ledger still watches."""
-    got = set()
-    try:
-        got |= S.sibling_module("sminos_handoff").handed(project, session)
-    except OSError:
-        pass
+    (sminos_handoff) and what the arrival ledger still watches. OSError where either cannot be read."""
+    got = S.sibling_module("sminos_handoff").handed(project, session)
+    with contextlib.suppress(FileNotFoundError), open(S.sibling_module("sminos_arrival")._path(session), "rb"):
+        pass   # `load` takes one it cannot open for none
     for x in S.sibling_module("sminos_arrival").load(session)["sent"]:
         if x.get("project") == project.id and (x.get("thread") or session) == key:
             got.add((x["writer"], x["seq"]))

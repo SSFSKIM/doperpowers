@@ -50,8 +50,10 @@ LOCK_WAIT = 20.0          # s a step waits for a delivery in flight, or for anot
 FRONTIER_WAIT = 30 * 60.0 # s B waits for its log to hold what A's held at the cut, before it delivers all the same
 KEPT = ("awaits", "cuts", "late", "left", "instances", "tasks")   # what of one stay's marker the next one's still says
 RELEASED = "released"     # moves/<op>/released: the session was let go of here
+AGAIN = "again.json"      # moves/<op>/again.json: what is owed again after an undone move (owed_again)
 HAVE_ASKED = ".have"      # moved/.have/<project>: the hub's word of what it holds is wanted (_ask_have)
 HAVE_WAIT = 6.0           # s a check waits for that word
+RECORD_WAIT = 2.0         # s an engine record that does not read may take to be whole again (_runs)
 CARRY = ".carry"          # moved/.carry/<session>: it may hold carried positions of its own (carrying)
 
 
@@ -132,12 +134,14 @@ def bundle_dir(op):
 
 
 def bundle(op):
-    """The move's bundle as it lies here; {} for none, or for one not whole."""
+    """The move's bundle as it lies here; {} for none, or for one not whole. Refused where it cannot be read now."""
     try:
         with open(os.path.join(bundle_dir(op), "bundle.json"), encoding="utf-8") as f:
             b = json.load(f)
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         return {}
+    except OSError as e:
+        raise Refused("the move's own copy of what sminos keeps of the session cannot be read: %s" % e)
     return b if isinstance(b, dict) and b.get("v") == 1 and b.get("op") == op else {}
 
 
@@ -236,8 +240,11 @@ def _back(op, kind):
 
 def _leaves(base):
     """The paths _aside put under `base`: its files, and a sheet's record as the one folder it is."""
+    def unread(e):
+        if not isinstance(e, FileNotFoundError):
+            raise e   # its files would be taken for none, and go with the folder
     out = []
-    for d, subs, files in os.walk(base):
+    for d, subs, files in os.walk(base, onerror=unread):
         r = os.path.relpath(d, base)
         if os.path.dirname(r) == "sheet" and S.UUID_RE.fullmatch(os.path.basename(r)):
             out.append(r)
@@ -256,7 +263,10 @@ class _Log:
     def __init__(self, project, session, thread=None):
         self.p, self.session, self.thread = project, session, thread
         self.key = thread["thread"] if thread else session
-        self.events = S._store_whole(project, "log", shared=True)[1]
+        read, self.events = S._store_whole(project, "log", shared=True)
+        unread = [os.path.basename(path) for path, key in read if key is None and os.path.lexists(path)]
+        if unread:   # what is owed from it would be taken for read
+            raise Refused("the log of %s cannot be read: %s" % (project.name, ", ".join(unread)))
 
     def lock(self):
         return S.flocked(S.project_path(self.p, "delivered", S.reader_key(self.key) + ".lock"),
@@ -335,7 +345,10 @@ def _compared(session, thread, m, transcripts):
         raise Refused("its transcript cannot be read (%s), so what it has read is not known" % e)
     out = []
     for log, record, events, at in work:
-        noted = landing.handed_over(log.p, log.key, session)
+        try:
+            noted = landing.handed_over(log.p, log.key, session)
+        except OSError as e:
+            raise Refused("what was handed to it cannot be read: %s" % e)
 
         def lost(e, log=log):
             when = S._ts_epoch(e.get("ts"))
@@ -407,6 +420,24 @@ def _capable(lasting=False):
     return out
 
 
+def _runs(session):
+    """The record of the process that runs the session, None for none. Refused where that cannot be told: the record
+    of a live process does not read, looked at for a moment, since the engine writes one in place."""
+    until = time.monotonic() + RECORD_WAIT
+    while True:
+        with S.fresh_records():   # the names are the same read's
+            unread = [n for n in S._PEERS_UNREAD if not n[:-len(".json")].isdigit() or S.pid_alive(int(n[:-len(".json")]))]
+            peer = S.session_running(session)
+        if peer is not None:
+            return peer
+        if not unread:
+            return None
+        if time.monotonic() > until:
+            raise Refused("whether a process of the session runs cannot be told: the engine's record %s does not read"
+                          % unread[0])
+        time.sleep(0.1)
+
+
 def check(session, to=None, op=None):
     """What of the session's sminos state keeps it from moving, read and nothing changed: {"refuse": [sentence],
     "warn": [sentence], "facts": what check_there needs}. `to`: {"machine", "ref"} of the destination. With `op` it is
@@ -432,21 +463,19 @@ def check(session, to=None, op=None):
     if rec is None:
         refuse.append("this machine's record of it cannot be read" if records.unreadable(session)
                       else "sminos has no record of it on this machine")
-    elif records.lane_of(rec) == "B" or S.release_module().holding(session) is not None:
-        refuse.append("MAWS runs it (lane B): only a session that runs by itself can move")
     elif thread is None or thread["current"] != session or threads.record_ended(thread):
         refuse.append("it is no thread of this machine now")
     elif thread.get("pending") and not op:
         refuse.append("a change of its thread's record is not finished: try again in a minute")
-    peer = S.running_now(session)
+    try:
+        peer = _runs(session)
+    except Refused as e:
+        peer = None
+        refuse.append(str(e))
     if peer is not None and peer.get("kind") != "bg":
         refuse.append("it is open in a terminal: send it to the background first (/background)")
     if rec is not None:
-        access, shares, _ = S.audience_module().policy_of(rec)
-        if access != S.audience_module().DEFAULT_ACCESS or shares:
-            refuse.append("who may reach it was changed from the default, and that does not move yet")
-        if rec.get("owners") not in (None, [records.MACHINE]):
-            refuse.append("it has owners of its own beside this machine's, and those do not move yet")
+        refuse += _not_plain(session, rec)
     if project is None:
         refuse.append("it is a member of no project")
     elif not project.hub:
@@ -454,6 +483,10 @@ def check(session, to=None, op=None):
     elif not refuse and not op and not _bound(project, session, m.get("home", 0)):
         refuse.append("the hub does not say yet that it knows the session as this machine's: try again in a minute")
     refuse += _unfinished(session)
+    try:
+        _tasks(session, thread, m)
+    except Refused as e:
+        refuse.append(str(e))
     if thread is not None and project is not None:
         owners = None
         with contextlib.suppress(Exception):
@@ -535,14 +568,37 @@ def have_asked():
     return out
 
 
+def _not_plain(session, rec):
+    """[why] of who runs, owns or may reach the session by its record, which no move takes along."""
+    out, audience, vis = [], S.audience_module(), S.sibling_module("sminos_visibility")
+    if S.records_module().lane_of(rec) == "B" or S.release_module().holding(session) is not None:
+        out.append("MAWS runs it (lane B): only a session that runs by itself can move")
+    access, shares, _ = audience.policy_of(rec)
+    if access != audience.DEFAULT_ACCESS or shares:
+        out.append("who may reach it was changed from the default, and that does not move yet")
+    if rec.get("owners") not in (None, [S.records_module().MACHINE]):
+        out.append("it has owners of its own beside this machine's, and those do not move yet")
+    try:
+        S.json_at(vis.transitions_path())
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        out.append("whether a change of who may reach it is finished cannot be read: %s" % e)
+    t = vis.transitions().get(session)
+    if t and not t.get("done"):
+        out.append("a change of who may reach it is not finished")
+    return out
+
+
 def _unfinished(session):
     """[why] of what this machine still owes an answer for the session, which cannot be given from another one."""
     out = []
     rpc = S.sibling_module("sminos_rpc")
     try:
         ledger = rpc.read_ledger(os.path.join(S.root(), "daemon", rpc.LEDGER_FILE))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
         ledger = {}
+        out.append("the commands devices sent this machine cannot be read: %s" % e)
     if any(e.get("session") == session and "outcome" not in e and "tombstone" not in e for e in ledger.values()):
         out.append("a command a device sent it is not answered yet")
     agents = S.sibling_module("sminos_agent_threads")
@@ -559,9 +615,6 @@ def _unfinished(session):
             out.append("a reply of its person's has not reached it yet")
     except words.Unreadable:
         out.append("the replies waiting for it cannot be read")
-    t = S.sibling_module("sminos_visibility").transitions().get(session)
-    if t and not t.get("done"):
-        out.append("a change of who may reach it is not finished")
     return out
 
 
@@ -603,8 +656,11 @@ def check_there(facts):
         refuse.append(("%s belongs to other people than %s" if same is False else
                        "whether %s belongs to the same people as %s cannot be told, by the org's directory or their "
                        "sessions") % (me, there))
-    if S.running_now(session) is not None:
-        refuse.append("a process of the session runs on %s" % me)
+    try:
+        if _runs(session) is not None:
+            refuse.append("a process of the session runs on %s" % me)
+    except Refused as e:
+        refuse.append("on %s, %s" % (me, e))
     return {"refuse": refuse, "warn": warn}
 
 
@@ -680,7 +736,7 @@ def export(session, op, transcripts=None):
         b = bundle(op)
         if b and m.get("cut") and not m.get("back"):
             return b["answer"]
-        if S.running_now(session):
+        if _runs(session):
             raise Refused("its process still runs")
         thread = S.threads_module().thread_of(session, ended=False, fresh=True)
         if thread and thread.get("pending"):
@@ -690,6 +746,13 @@ def export(session, op, transcripts=None):
         _barrier(session, thread)
         with S.threads_module().claims_held(time.time() + LOCK_WAIT):
             pass   # a writer of its records looked at the marker under this lock, or looks at it now
+        with S.sibling_module("sminos_visibility").still(time.time() + LOCK_WAIT):
+            rec = S.records_module().read(session)   # and what was written until then was not in the last check
+            why = _not_plain(session, rec or {})
+            if S.records_module().unreadable(session):
+                why = ["this machine's record of it cannot be read"]
+            if why:
+                raise Refused("; ".join(why))
         b = _bundled(session, op, m, thread, _transcripts(session, op, transcripts))
         S.nudge_daemon()
         return b["answer"]
@@ -706,8 +769,8 @@ def _bundled(session, op, m, thread, transcripts):
         for e in mine:
             frontier[e["writer"]] = max(frontier.get(e["writer"], 0), e["seq"])
             agent = log.agent(e)
-            owed.append({"project": log.p.id, "writer": e["writer"], "seq": e["seq"], **({"agent": agent} if agent
-                                                                                        else {})})
+            owed.append({"project": log.p.id, "writer": e["writer"], "seq": e["seq"], "name": landing.key_of(e),
+                         **({"agent": agent} if agent else {})})
         for w, n in _unmet(log, m.get("before") or {}).items():
             frontier[w] = max(frontier.get(w, 0), n)   # this machine never came to hold it: the next one waits too
         again.update(_again(log, record, mine))
@@ -768,8 +831,10 @@ def _unhand(path, again):
             kept = json.load(f)
         marks = kept["delivered"]
         late = {k: n for k, n in again.items() if type(marks.get(k)) is int and marks[k] >= n}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return
+    except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
+        return   # as the bridge reads it: nothing is marked
+    except OSError as e:
+        raise Refused("what its bridge keeps cannot be read: %s" % e)
     if late:
         S.write_json(path, {**kept, "delivered": {**{k: n for k, n in marks.items() if k not in late},
                                                   **{k: n - 1 for k, n in late.items() if n > 1}}}, durable=True)
@@ -802,7 +867,10 @@ def _joined_args(project, session):
 def _tasks(session, thread, m):
     """[{"id", "title", "blocking", "on", "at"}]: the open tasks it asked for, on this machine's board and on those of
     the machines it lived on before. For a blocking one its thread is kept."""
-    mine = S.sibling_module("sminos_tasks").asked_by(session, thread["thread"] if thread else "")
+    try:
+        mine = S.sibling_module("sminos_tasks").asked_by(session, thread["thread"] if thread else "")
+    except OSError as e:
+        raise Refused(str(e))
     return _open_elsewhere(session, m, time.time()) + [{**t, "on": S.host_name(), "at": S.now(ms=True)} for t in mine]
 
 
@@ -824,9 +892,10 @@ def _retaken(session, op, m, transcripts):
     if not m.get("cut"):
         m = _mark(session, {**m, "cut": S.now(ms=True)})
         _barrier(session, thread)
-    carried, again = False, {}
+    carried, again, owed = False, {}, []
     for log, record, mine in _compared(session, thread, m, _transcripts(session, op, transcripts)):
         again.update(_again(log, record, mine))
+        owed += [{"name": landing.key_of(e), "agent": log.agent(e)} for e in mine]
         with log.lock():
             S._delivered_write(log.p, log.key, record, durable=True)
         carried = carried or bool(S.carried_entries(record))
@@ -834,7 +903,26 @@ def _retaken(session, op, m, transcripts):
         _carry(session)
     _unhand(os.path.join(S.root(), "bridge", session + ".json"), again)
     _forget_arrivals(session)
+    os.makedirs(folder(op), mode=0o700, exist_ok=True)
+    S.write_json(os.path.join(folder(op), AGAIN), owed, durable=True)
     return _mark(session, {**m, "back": True})
+
+
+def owed_again(session, op):
+    """[{"name": how a push names it (sminos_landing.key_of), "agent": the subagent's id or ""}] of what will be handed
+    to the session again after this move: at its new home once `install` is done, at the old one once `retake` is.
+    Refused where that is not known."""
+    try:
+        with open(os.path.join(folder(op), AGAIN), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        raise Refused("what is owed to it again cannot be read: %s" % e)
+    b = bundle(op)
+    if not b or b.get("session") != session or marked(session).get("state") == "moving":
+        raise Refused("what is owed to the session again is not known yet")
+    return [{"name": x["name"], "agent": x.get("agent", "")} for x in b["answer"]["owed"]]
 
 
 def _forget_arrivals(session):
@@ -886,7 +974,7 @@ def install(session, op):
             raise Refused("what sminos keeps of the session did not arrive whole")
         if m and not _of(m, op, "gated") and m["state"] != "away":
             raise Refused(marker.silent(session) or "the session lives on this machine already")
-        if not m and S.running_now(session):
+        if not _of(m, op, "gated") and _runs(session):
             raise Refused("a process of the session runs on this machine")
         for pid, log in b["logs"].items():
             if S.known_project(pid) is None and (log["channel"] or pid == b["project"]):
@@ -983,7 +1071,7 @@ def arrived(session, op, mail=True):
                 was[e["writer"]] = max(was.get(e["writer"], 0), e["seq"])
             m = _mark(session, {**m, "state": "here", "home": home, "awaits": [*m.get("awaits", ()), home],
                                 "cuts": {**m.get("cuts", {}), str(home): was},
-                                "since": time.time(), "mail": bool(mail)})
+                                "since": time.time(), "mail": bool(mail), "owes": ["children"]})
         elif mail and m.get("mail") is False:
             m = _mark(session, {**m, "mail": True})
         project = S.known_project(m["project"]) if m.get("project") else None
@@ -991,7 +1079,7 @@ def arrived(session, op, mail=True):
         for r in ("session-records/%s.json" % session, "threads/%s.json" % m.get("thread"),
                   "%s.json" % m.get("thread")):
             _touch(os.path.join(S.root(), r))
-        _children(session)
+        m = _give(session, m)
         _tell(m)
         late = [p.name for p in map(S.known_project, m.get("frontier") or ()) if p is not None and behind(p, session)]
         return {"state": "here", "home": m["home"], "joined": bool(joined), "behind": late}
@@ -999,10 +1087,45 @@ def arrived(session, op, mail=True):
 
 def _children(session):
     """What it started and what lives here still publishes the machine it lives on now."""
-    try:
-        S.records_module().spawner_went(session)
-    except (S.LockBusy, OSError) as e:
-        S.daemon_log("move: what %s started here says still that it lives where it did: %s" % (session[:8], e))
+    S.records_module().spawner_went(session)
+
+
+def _asked(session):
+    """What the task board here kept for its next start goes to it by the log: that start reads another board."""
+    S.sibling_module("sminos_tasks").asker_moved(session, marker.read(session).get("thread"))
+
+
+OWES = {"children": (_children, "what it started here says still that it lives where it did"),
+        "board": (_asked, "what the task board kept for its next start could not be sent on")}
+
+
+def _give(session, m):
+    """What the marker says is owed since the session came or went (`owes`: OWES' names) done; what fails stays owed,
+    said once, and is tried again by the daemon (owing)."""
+    left = []
+    for name in m.get("owes") or ():
+        try:
+            OWES[name][0](session)
+        except Exception as e:  # noqa: BLE001 — no part of the move, whoever's it is
+            left.append(name)
+            if name not in m.get("said", ()):
+                S.daemon_log("move: of %s, %s (tried again): %s" % (session[:8], OWES[name][1],
+                                                                   getattr(e, "message", None) or e))
+    return _mark(session, {**{k: v for k, v in m.items() if k not in ("owes", "said")},
+                           **({"owes": left, "said": left} if left else {})})
+
+
+def owing():
+    """The daemon's look at what moves still owe here (_give). One read of each marker where nothing is."""
+    for sid in marker.any_here():
+        try:
+            m = marker.read(sid)
+            if m.get("owes"):
+                with _step(sid, m["op"], 0.0) as m:
+                    if m.get("owes") and m["state"] in ("away", "here"):
+                        _give(sid, m)
+        except (Refused, OSError):
+            pass   # at the next look
 
 
 def went_on(project, session, joined):
@@ -1022,10 +1145,13 @@ def went_on(project, session, joined):
                 return
             if there != _where(m):
                 m = {**m, "machine": {"name": there, "ref": ""}}
-            _mark(session, {**m, "home": home, "taken": True})
-            _children(session)
+            _give(session, _mark(session, {**m, "home": home, "taken": True, "owes": _more(m, "children")}))
     except Refused as e:
         S.daemon_log("move: that %s lives on %s now is not noted yet: %s" % (session[:8], there, e))
+
+
+def _more(m, name):
+    return [*(n for n in m.get("owes") or () if n != name), name]
 
 
 def _touch(path):
@@ -1072,7 +1198,11 @@ def rejoin(project, session, joined):
             S.due_at((S._ts_epoch(after) or 0) + 1.0, "%s's joined, said again by this machine's clock" % session[:8])
             return []
         return _state_again(project, session, m) or []
-    return _joins(project, session, m, bundle(m["op"]).get("joined"))
+    try:
+        return _joins(project, session, m, bundle(m["op"]).get("joined"))
+    except Refused as e:
+        S.deferred("%s's joined here waits: %s" % (session[:8], e))
+        return []
 
 
 # ------------------------------------------------------------------ at the destination, until the logs have caught up
@@ -1183,17 +1313,15 @@ def moved_seen(session, op=None, wait=LOCK_WAIT):
             return {"seen": heard(project, session, [m["home"] + 1])}
         came = [h for h in m.get("awaits", ()) if heard(project, session, [h])]
         if came:
-            late = [h for h in came if h in m.get("late", ())]
+            if m["state"] == "here" and any(h in m.get("late", ()) for h in came):
+                try:   # before the marker forgets that they were refused: what fails here is done at the next look
+                    _state_again(project, session, m, state=True)
+                except (S.LogWriteFailed, S.LockBusy, OSError) as e:
+                    raise Refused("what the hub refused of it is not said again yet: %s" % e)
             m = {**m, "awaits": [h for h in m["awaits"] if h not in came],
                  "cuts": {h: at for h, at in m.get("cuts", {}).items() if int(h) not in came},
                  "late": [h for h in m.get("late", ()) if h not in came]}
             m = _mark(session, {k: v for k, v in m.items() if v or k not in ("awaits", "cuts", "late")})
-            if late and m["state"] == "here":
-                _state_again(project, session, m)   # its channels follow by the reconciliation (sminos._keep_sets)
-                said = next((e for e in reversed(S._own_events(project, session)) if e["kind"] == "state"), None)
-                if said is not None and S.threads_module().home_of(said) == m["home"]:
-                    S.lifecycle(project, session, "state", required=False, state=said.get("state"),
-                                machine=S.host_name())
             S.nudge_daemon(project.id)
         return {"seen": not m.get("awaits")}
 
@@ -1210,23 +1338,54 @@ def older_end(project, session, joined):
     if m.get("state") != "here" or threads.home_of(joined) != m["home"]:
         return []
 
-    def unheard(own):
-        last = own[-1] if own else None
-        there = [e for e in own if e["kind"] == "joined" and threads.home_of(e) == m["home"]]
-        return last if there and last["kind"] == "retired" and "home" not in last \
-            and not threads.passed_by(last, there[-1]) else None
-    e = unheard(_lifecycle(project, session))
-    if e is None:
-        return []
-    return S.lifecycle(project, session, "retired", required=False, thread=e.get("thread"),
-                       guard=lambda evs: unheard([x for x in evs if x["kind"] in S.MEMBERSHIP]) is not None,
+    e = _last_word(_lifecycle(project, session), m["home"])
+    return _retired_again(project, session, m, e, required=False) \
+        if e is not None and e["kind"] == "retired" and "home" not in e else []
+
+
+def _last_word(own, home):
+    """What the session's own events (`own`) say of its membership at this home last: its `joined` or `retired`
+    there, a retirement a sminos from before moves wrote after that `joined`, with no number, among them (every
+    reader takes that one for the first home's); None for nothing of this home, or where it has gone on from it."""
+    threads = S.threads_module()
+    own = [e for e in own if e["kind"] in S.MEMBERSHIP]
+    there = [e for e in own if e["kind"] == "joined" and threads.home_of(e) == home]
+    if there and own[-1]["kind"] == "retired" and "home" not in own[-1] and not threads.passed_by(own[-1], there[-1]):
+        return own[-1]
+    e = threads.in_effect(own)
+    return e if e is not None and e["kind"] in ("joined", "retired") and threads.home_of(e) == home else None
+
+
+def _said_still(home, e):
+    """A guard under the writer's lock: `e` is the last word of this home still (_last_word)."""
+    def guard(evs):
+        last = _last_word(evs, home)
+        return last is not None and (last["writer"], last["seq"]) == (e["writer"], e["seq"])
+    return guard
+
+
+def _retired_again(project, session, m, e, required):
+    return S.lifecycle(project, session, "retired", required=required, thread=e.get("thread"),
+                       guard=_said_still(m["home"], e),
                        **{k: e[k] for k in ("by", "reason", "to", "project", "pid") if k in e})
 
 
-def _state_again(project, session, m):
-    own = S.own_events_of(project, session, S.log_read(project))
+def _state_again(project, session, m, state=False):
+    """The session's last word of this home said again as it is: `joined`, with `state` its state after it (its
+    channels follow by the reconciliation: sminos._keep_sets), or its retirement, which nothing here takes back.
+    With `state` a write that fails raises."""
+    e = _last_word(_lifecycle(project, session), m["home"])
+    if e is None:
+        return []
+    if e["kind"] == "retired":
+        return _retired_again(project, session, m, e, required=state)
+    own = S._own_events(project, session)
     fields = S.joined_again(own, session)
-    return S.lifecycle(project, session, "joined", required=False, **fields) if fields else []
+    out = S.lifecycle(project, session, "joined", required=state, guard=_said_still(m["home"], e), **fields)
+    said = next((x for x in reversed(own) if x["kind"] == "state"), None)
+    if state and out and said is not None and S.threads_module().home_of(said) == m["home"]:
+        S.lifecycle(project, session, "state", state=said.get("state"), machine=S.host_name())
+    return out
 
 
 def let_up(session, op):
@@ -1255,19 +1414,15 @@ def transfer(session, op):
             at = _moves(project, session, m, home) if project else None
             m = _mark(session, {**{k: v for k, v in m.items() if k not in ("before", "cut", "started")},
                                 "state": "away", "home": home, "moved": at,
-                                "taken": project is None or not project.hub, "tasks": b.get("tasks") or []})
+                                "taken": project is None or not project.hub, "tasks": b.get("tasks") or [],
+                                "owes": ["children", "board"]})
         elif not _of(m, op, "away"):
             raise Refused("the session is not held for this move")
         elif not m.get("taken") and _verdict(m, session) == "refused":
             m = _mark(session, {**m, "moved": _moves(S.known_project(m["project"]), session, m, m["home"])})
         _forget_arrivals(session)
         _aside(_records(session, m.get("thread")) + _here_only(session, m.get("thread")), op, "aside")
-        _children(session)
-        try:
-            S.sibling_module("sminos_tasks").asker_moved(session, m.get("thread"))
-        except Exception as e:  # noqa: BLE001 — the board's: it is said, and no part of the move
-            S.daemon_log("move: what the task board kept for %s's next start could not be sent on: %s"
-                         % (session[:8], getattr(e, "message", None) or e))
+        m = _give(session, m)
         _tell(m)
         return _answer(m)
 
@@ -1519,7 +1674,8 @@ def asked_elsewhere(thread, now=None):
 
 def _open_elsewhere(session, m, now):
     """Of the tasks its moves brought along, those no notice here says are closed."""
-    kept = [t for t in m.get("tasks") or () if now - (S._ts_epoch(t.get("at")) or 0) < TASKS_KEPT]
+    kept = [t for t in m.get("tasks") or () if now - (S._ts_epoch(t.get("at")) or 0) < TASKS_KEPT
+            and not S.is_self(str(t.get("on") or ""))]   # one of this machine's own board is read there
     project = S.known_project(m.get("project") or "") if kept else None
     if project is None:
         return kept

@@ -252,14 +252,15 @@ def transitions():
 
 
 @contextmanager
-def _locked():
+def _locked(deadline=None):
     """The kept transitions, {session: transition}, for the block to change
-    under their lock; written whole when it ends without raising and changed
+    under their lock (S.LockBusy when it is not had by `deadline`); written
+    whole when it ends without raising and changed
     them, a done one past DONE_KEPT_S dropped."""
     path = transitions_path()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with open(path + ".lock", "a") as lock:
-        S.flock_until(lock, None, waits=False)
+        S.flock_until(lock, deadline, waits=False)
         try:
             sessions = transitions()
             was = json.dumps(sessions, sort_keys=True)
@@ -283,6 +284,14 @@ def set_pending(sid, t):
     """The session's transition: `t` in place of any kept."""
     with _locked() as sessions:
         sessions[sid] = dict(t)
+
+
+@contextmanager
+def still(deadline):
+    """No setter at work on any session's record while the block runs (_changed, and what else changes one):
+    what a session's move reads last of it is read inside."""
+    with _locked(deadline), S.records_module()._locked(deadline):
+        yield
 
 
 def _amend(sid, rev, **fields):

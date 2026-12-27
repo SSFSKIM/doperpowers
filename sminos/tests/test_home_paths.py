@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import unittest
 import uuid
@@ -132,6 +133,157 @@ class Records(Two):
         self.assertEqual([(e.get("home"), e["reason"], e["by"], e["thread"]) for e in said],
                          [(None, "retire", "x", self.tid), (1, "retire", "x", self.tid)])
         self.assertEqual(S._memberships(S.log_read(self.p))[0][self.sid], "retired")
+
+    def retired_meanwhile(self, home):
+        """Its events went up before the `moved` was taken, and it retires before that is heard."""
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("mb")
+        H.let_up(self.sid, OP)
+        self.up("mb")
+        with mock.patch.object(S, "home_number", return_value=home):
+            S.lifecycle(self.p, self.sid, "retired", reason="retire", by="x")
+        S.forget_caches()
+        joined = next(e for e in self.own(self.sid) if e["writer"].startswith("mb/") and e["kind"] == "joined")
+        S.write_json(marker.path_of(self.sid), dict(marker.read(self.sid), after=joined["ts"]))
+        time.sleep(0.002)
+        H.rejoin(self.p, self.sid, joined)   # a clock behind the old home's says it again
+        for _ in range(2):
+            self.sync()
+        self.at("mb")
+        self.assertTrue(H.moved_seen(self.sid, OP)["seen"])
+        self.sync()
+        for m in ("ma", "mb"):
+            with self.on(m):
+                self.assertEqual(S._memberships(S.log_read(self.p))[0][self.sid], "retired", m)
+
+    def test_nothing_said_again_of_a_session_undoes_its_retirement(self):
+        self.retired_meanwhile(1)
+
+    def test_nor_one_an_older_sminos_wrote(self):
+        self.retired_meanwhile(0)
+
+    def test_a_retirement_written_while_its_joined_is_said_again_stands(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("mb")
+        real, once = S.own_stream, []
+
+        def late(p, sid):
+            if not once:
+                once.append(1)
+                S.lifecycle(p, sid, "retired", reason="retire", by="x")
+            return real(p, sid)
+        with mock.patch.object(S, "own_stream", late):
+            H._state_again(self.p, self.sid, marker.read(self.sid))
+        S.forget_caches()
+        self.assertEqual([e["kind"] for e in self.own(self.sid)][-1], "retired")
+
+    def test_what_is_written_of_who_may_reach_it_before_the_cut_keeps_it_here(self):
+        """The last check has passed: a setter that was at work, or came before the cut, is heard all the same."""
+        records_of, vis = S.records_module(), S.sibling_module("sminos_visibility")
+
+        def begun():
+            self.begin()
+            self.sync()
+            H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+            self.stops()
+        real = H._mark
+
+        def cutting(change):
+            def mark(sid, m):
+                if m.get("cut") and not marker.read(sid).get("cut"):
+                    change()
+                return real(sid, m)
+            return mock.patch.object(H, "_mark", mark)
+        for change, why in (
+                (lambda: records_of.set_policy(self.sid, lambda a, s: ("private", s)), "who may reach it was changed"),
+                (lambda: records_of.add_owner(self.sid, "0" * 32, {"action": "record.owners"}), "owners of its own"),
+                (lambda: records_of.set_controller(self.sid, "B"), "lane B")):
+            begun()
+            with cutting(change), self.assertRaisesRegex(H.Refused, why):
+                H.export(self.sid, OP)
+            H.retake(self.sid, OP)
+            H.release(self.sid, OP)
+        begun()
+        path = records_of.record_path(self.sid)
+        inside, go = threading.Event(), threading.Event()
+
+        def slow():   # it looked at the marker before the cut, and writes after it
+            with vis._locked(), records_of._locked():
+                rec = records_of.read(self.sid)
+                inside.set()
+                go.wait(10)
+                time.sleep(0.5)
+                S._write_record(path, {**rec, "access": "private"})
+        t = threading.Thread(target=slow)
+        t.start()
+        inside.wait(10)
+        with cutting(go.set), self.assertRaisesRegex(H.Refused, "who may reach it was changed"):
+            H.export(self.sid, OP)
+        t.join()
+
+    def test_what_cannot_be_read_is_not_taken_for_nothing(self):
+        self.begin()
+        self.sync()
+        self.asked = tasks.assign_for(self.sid, "blocking", "T", "b", key="k")
+        self.say_to(self.sid, "m-0")
+        H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+        self.stops()
+        writer = S.writer_path(self.p, S.writer_id(self.sender))
+        arrival = S.sibling_module("sminos_arrival")
+        ledger = arrival._path(self.sid)
+        os.makedirs(os.path.dirname(ledger), exist_ok=True)
+        S.write_json(ledger, {**arrival._empty(), "v": 1})
+        bridge = os.path.join(S.root(), "bridge", self.sid + ".json")
+        os.makedirs(os.path.dirname(bridge), exist_ok=True)
+        S.write_json(bridge, {"delivered": {}})
+        for path, why in ((writer, "log of .* cannot be read"), (ledger, "handed to it cannot be read"),
+                          (tasks.state_path(), "tasks it asked for cannot be read")):
+            os.chmod(path, 0)
+            S.forget_caches()
+            S._LOG_FILES.clear()
+            try:
+                with self.assertRaisesRegex(H.Refused, why):
+                    H.export(self.sid, OP)
+            finally:
+                os.chmod(path, 0o600)
+        with open(tasks.state_path()) as f:
+            whole = f.read()
+        with open(tasks.state_path(), "w") as f:
+            f.write("{")
+        self.assertIn("the tasks it asked for cannot be read", " ".join(H.check(self.sid)["refuse"]))
+        with open(tasks.state_path(), "w") as f:
+            f.write(whole)
+        torn = os.path.join(S.engine_dirs()[0], "sessions", "%d.json" % os.getpid())
+        with open(torn, "w") as f:
+            f.write('{"sess')
+        with mock.patch.object(H, "RECORD_WAIT", 0.0):
+            with self.assertRaisesRegex(H.Refused, "cannot be told"):
+                H.export(self.sid, OP)
+            self.assertIn("cannot be told", " ".join(H.check(self.sid, op=OP)["refuse"]))
+        os.unlink(torn)
+        self.assertEqual(H.export(self.sid, OP)["open_tasks"][0]["id"], self.asked)
+        with mock.patch("builtins.open", side_effect=OSError(24, "too many")), self.assertRaises(H.Refused):
+            H.bundle(OP)
+
+    def test_a_process_that_came_since_the_check_keeps_the_earlier_stays_records_where_they_are(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.sync()
+        self.at("mb")
+        H.hold(self.sid, "op-2", {"machine": "ma", "ref": "r"})
+        self.stops()
+        H.export(self.sid, "op-2")
+        self.carry("op-2", "mb", "ma")
+        self.at("ma")
+        self.restarted("bg")
+        with self.assertRaisesRegex(H.Refused, "runs on this machine"):
+            H.install(self.sid, "op-2")
+        self.assertEqual(marker.read(self.sid)["state"], "away")
 
     @mock.patch.object(S, "export_host")   # the positions here are of no transcript
     def test_what_it_exported_is_known_where_it_lives_and_an_earlier_stays_is_not(self, _):
@@ -317,6 +469,7 @@ class Mail(Two):
         H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
         self.stops()
         self.assertEqual(H.export(self.sid, OP)["owed"], [{"project": self.p.id, "writer": w, "seq": lost["seq"],
+                                                           "name": landing.key_of(lost),
                                                            "agent": AGENT}])
 
     def test_the_new_home_waits_for_what_the_old_one_held(self):
@@ -500,6 +653,10 @@ class Hub(Two):
         H.let_up(self.sid, OP)
         self.up("mb")
         self.assertEqual([e["kind"] for e in self.hub[self.p.id, "mb/" + self.sid]], ["void", "void"])
+        with mock.patch.object(S, "_append", side_effect=OSError("full")), self.assertRaises(H.Refused):
+            self.sync()
+        with self.on("mb"):
+            self.assertEqual(marker.read(self.sid)["late"], [1], "still to be said again")
         self.sync()
         self.at("mb")
         self.assertTrue(H.moved_seen(self.sid, OP)["seen"])
@@ -621,7 +778,19 @@ class Judged(Two):
         press = dict(e, kind="human", writer="ma/press", press={"key": "k", "at": "x"}, **{"from": "human"})
         self.assertTrue(S.reply_event(press))
         ours, theirs = S.frame_of(self.p, e), S.frame_of(self.p, press, words=True)
-        self.assertEqual((landing.is_frame(ours), landing.is_frame(theirs)), (True, False))
+        self.assertEqual((landing.frame_name(ours), landing.frame_name(theirs)), (landing.key_of(e), ""))
+        self.held()
+        with self.assertRaises(H.Refused):
+            H.owed_again(self.sid, OP)
+        self.say_to(self.sid, "m-1", to=[{"session": self.sid, "alias": "alpha", "agent": AGENT}])
+        H.export(self.sid, OP)
+        self.carry()
+        owed = [{"name": landing.key_of(e), "agent": ""}, {"name": S.event_ref(dict(e, seq=2)), "agent": AGENT}]
+        with self.on("mb"):
+            H.install(self.sid, OP)
+            self.assertEqual(H.owed_again(self.sid, OP), owed)
+        H.retake(self.sid, OP)
+        self.assertEqual(H.owed_again(self.sid, OP), owed)
         left = S.sibling_module("sminos_move_parts").gate._not_sminos({"caught": [{"text": ours}, {"text": theirs}],
                                                                        "unread": [{"text": theirs}], "loops": []})
         self.assertEqual((left["caught"], left["unread"]), ([{"text": theirs}], [{"text": theirs}]))
@@ -762,6 +931,31 @@ class Judged(Two):
         self.assertTrue(handoff.pushed(self.p, self.sid, first))
         self.assertIn((e["writer"], 3099), handoff.handed(self.p, self.sid))
         self.assertLess(os.path.getsize(handoff._agents_path(self.p, self.sid)), 70000)
+
+    def test_what_a_bridge_at_rest_does_not_take_stays_owed_and_goes_by_the_same_way_later(self):
+        """Its gate is shut while its agents are brought back, whatever the marker allows by then."""
+        self.begin()
+        os.makedirs(os.path.dirname(control.B.endpoint(self.sid)), exist_ok=True)
+        open(control.B.endpoint(self.sid), "w").close()
+        answer, told = [(200, {"ok": False, "code": "moving", "error": "it is being moved"})], []
+
+        def post(sock, body, *_):
+            told.append(body["op"])
+            return answer[0]
+        e = self.say_to(self.sid, "m-0", to=[{"session": self.sid, "alias": "alpha", "agent": AGENT}])
+        with mock.patch.object(control, "post_command", post):
+            self.tick()
+            self.assertEqual((told, self.got()), (["peer-tell"], []), "to nobody, main included")
+            entry = S._delivery(S.delivered_load(self.p, self.sid), e["writer"])
+            self.assertEqual((entry["settled"], entry.get("pushed"), entry["attempts"]), (0, None, 0))
+            answer[0] = 200, {"ok": True}
+            for _ in range(2):
+                self.tick()
+            self.assertEqual((told, self.got()), (["peer-tell"] * 2, []))
+            answer[0] = 200, {"ok": False, "code": "moving", "error": "it is being moved"}
+            with self.assertRaises(S.PushHeld) as held:
+                control.deliver(self.sid, self.p.id, e, "x")
+            self.assertEqual(S.hold_why(held.exception.outcome()), "move")
 
     def test_a_subagents_message_its_queue_lost_is_told_it_again_where_the_session_lives_now(self):
         self.begin()
@@ -1055,6 +1249,21 @@ class Uplinked(Two):
 
 
 class Family(Two):
+    def test_what_a_move_owes_here_and_could_not_do_is_done_at_a_later_look(self):
+        self.begin()
+        self.sync()
+        with mock.patch.object(records, "spawner_went", side_effect=S.LockBusy("busy")):
+            self.move()
+        for m in ("ma", "mb"):
+            self.at(m)
+            self.assertEqual(marker.read(self.sid)["owes"], ["children"])
+        went = []
+        with mock.patch.object(records, "spawner_went", went.append):
+            H.owing()
+            H.owing()
+        self.assertEqual(went, [self.sid])
+        self.assertFalse({"owes", "said"} & set(marker.read(self.sid)))
+
     """Who started whom, once one of them lives on another machine: said with its machine, from either end."""
 
     def setUp(self):
@@ -1194,6 +1403,48 @@ class Board(Two):
         self.assertEqual(len(self.inbox(self.sid)), 1, "the session's own")
         self.assertIsNone(H.asked_elsewhere(self.tid), "that board's notices say they are closed")
 
+    def test_a_task_of_this_machines_own_board_keeps_it_no_longer_than_that_board_does(self):
+        """There and back: what came along names a task here, whose notice here names none."""
+        self.begin()
+        one, two = self.asked(), self.asked()
+        self.sync()
+        self.move()
+        self.sync()
+        self.move("op-2", "mb", "ma")
+        self.sync()
+        self.at("ma")
+        self.assertIn("blocking", tasks.keeps(self.tid, 3 * 86400) or "")
+        H.hold(self.sid, "op-3", {"machine": "mb", "ref": "r"})
+        self.stops()
+        self.assertEqual([t["id"] for t in H.export(self.sid, "op-3")["open_tasks"]], [one, two])
+        H.retake(self.sid, "op-3")
+        H.release(self.sid, "op-3")
+        self.restarted("bg")
+        for tid in (one, two):
+            self.ok("done", tid, "--no-wake")
+        self.assertIsNone(tasks.keeps(self.tid, 3 * 86400))
+        self.assertEqual(H._tasks(self.sid, threads.get(self.tid), marker.read(self.sid)), [])
+
+    def test_an_outcome_kept_for_its_next_start_goes_after_it_though_the_board_was_busy_as_it_left(self):
+        self.begin()
+        self.ok("assign", "--class", "needed", "--title", "N", "--body-file", "-", session=self.sid, stdin="b\n")
+        self.stops()
+        self.ok("done", "t1")
+        tid = "t1"
+        self.restarted()
+
+        def sent():
+            return (tasks.read_state()["tasks"][tid]["outcomes"][0].get("send") or {}).get("state")
+        self.sync()
+        with mock.patch.object(tasks, "step", side_effect=tasks.Refused(1, "busy")):
+            self.move()
+        self.at("ma")
+        self.assertIsNone(sent())
+        self.assertEqual(marker.read(self.sid)["owes"], ["board"])
+        H.owing()
+        self.assertEqual(sent(), "sent")
+        self.assertNotIn("owes", marker.read(self.sid))
+
     def test_a_notice_the_log_did_not_take_is_tried_again_and_goes_once(self):
         self.begin()
         tid = self.asked()
@@ -1211,6 +1462,11 @@ class Board(Two):
         with mock.patch.object(S, "say_appends", side_effect=OSError("full")):
             self.ok("done", tid)
         self.assertEqual((send()["state"], notices()), ("due", []))
+        os.chmod(marker.path_of(self.sid), 0)
+        marker._READ.clear()
+        tasks.resolve_due(older=-1)
+        self.assertEqual((send()["state"], notices()), ("due", []), "where it lives cannot be read")
+        os.chmod(marker.path_of(self.sid), 0o600)
         real = tasks.step
         with mock.patch.object(tasks, "step", side_effect=OSError("ended here")):
             self.assertEqual(len(tasks.resolve_due(older=-1)), 1)
