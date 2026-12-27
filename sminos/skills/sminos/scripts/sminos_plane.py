@@ -197,6 +197,7 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos  # noqa: E402
+import sminos_arrival as arrival  # noqa: E402
 import sminos_bridge as bridge  # noqa: E402
 import sminos_control as control  # noqa: E402
 import sminos_jobs as jobs  # noqa: E402
@@ -317,23 +318,23 @@ def parse_queued(line):
     return rec if isinstance(rec, dict) and jobs.queued_notice(rec) is not None else None
 
 
-def parse_rows(lines, queued=False, on_seam=None):
+def parse_rows(lines, queued=False, stands=None):
     """(uuid, row) for each line that is a row; with `queued`, (None, record) too for each queue record enqueuing
-    notifications, in file order with the rows; with `on_seam`, called with (each rewind's or move's record, the uuid
-    of the row before it among these)."""
+    notifications, in file order with the rows. `stands` (sminos_point) is fed every row and record, in that order."""
     out = []
     for line in lines:
         row = parse_row(line)
         if row is not None:
             out.append((row["uuid"], row))
-        elif queued:
-            rec = parse_queued(line)
-            if rec is not None:
-                out.append((None, rec))
-                continue
-            rec = point.seam(line) if on_seam is not None else None
-            if rec is not None:
-                on_seam(rec, next((u for u, _ in reversed(out) if u is not None), None))
+            if stands is not None:
+                stands.add(row)
+            continue
+        rec = parse_queued(line) if queued else None
+        if rec is not None:
+            out.append((None, rec))
+        rec = point.record(line) if stands is not None else None
+        if rec is not None:
+            stands.record(rec)
     return out
 
 
@@ -351,7 +352,7 @@ class Tail:
         self.offset = 0
         self.ino = None
 
-    def read(self, path, on_seam=None):
+    def read(self, path, stands=None):
         if not path:
             return []
         if self.path and path != self.path:
@@ -373,7 +374,7 @@ class Tail:
         if end < 0:
             return []
         self.offset += end + 1
-        return parse_rows(data[:end].split(b"\n"), queued=True, on_seam=on_seam)
+        return parse_rows(data[:end].split(b"\n"), queued=True, stands=stands)
 
 
 class Index:
@@ -399,10 +400,10 @@ class Index:
             raise Reset("the transcript was replaced or shrank")
         self.ino = st.st_ino
 
-    def extend(self, on_row=None, on_queued=None, on_seam=None):
+    def extend(self, on_row=None, on_queued=None, on_record=None):
         """Reads what was flushed past `end`, in blocks; a line not yet ended
         waits. `on_row`, if given, sees each new row as it is parsed, and
-        `on_seam` each rewind's or move's record (sminos_point)."""
+        `on_record` each record sminos_point reads."""
         try:
             f = open(self.path, "rb")
         except FileNotFoundError:
@@ -432,15 +433,14 @@ class Index:
                             self.lengths.append(len(line))
                             if on_row is not None:
                                 on_row(row)
-                    elif on_queued is not None and QUEUE_KEY in line:
-                        rec = parse_queued(line)
+                    else:
+                        rec = parse_queued(line) if on_queued is not None else None
                         if rec is not None:
                             self.parsed += len(line)
                             on_queued(rec)
-                    elif on_seam is not None:
-                        rec = point.seam(line)
+                        rec = point.record(line) if on_record is not None else None
                         if rec is not None:
-                            on_seam(rec)
+                            on_record(rec)
                     at += len(line) + 1
             self.end = at
 
@@ -801,7 +801,7 @@ class Transcript:
             stands.add(row)
 
         try:
-            self.index.extend(on_row, ledger.add, stands.seam)
+            self.index.extend(on_row, ledger.add, stands.record)
         except Reset:
             self.index, self.ledger, self.chain = Index(self.path), jobs.Ledger(), Chain(self.chain.main)
             self.point = point.Point()
@@ -1603,7 +1603,7 @@ class Subscription:
 
     def __init__(self, project, machine, session, agent, sub, locate, reader, presence, alive,
                  clock=time.monotonic, transcripts=None, wake=lambda: None, disk=None, received=None, wall=time.time,
-                 host=None, standing=None):
+                 host=None, standing=None, began=lambda: 0.0):
         self.project, self.machine, self.session, self.agent, self.sub = project, machine, session, agent, sub
         self.locate = locate          # () → the session's main transcript path, "" while there is none
         # () → the session's host events, in order (sminos.host_events_of),
@@ -1612,11 +1612,13 @@ class Subscription:
         # no `host` message.
         self.host = host
         # () → (the launch its bridge serves, or None; whether nothing runs
-        # there or waits to enter): on a main subscription whose endpoint takes
-        # `conversation`, None on any other, which says nothing of it.
-        self.standing = standing
-        self.point = point.Point()    # where the conversation stands, as the rows released so far leave it (sminos_point)
-        self.seams = []               # (the row it follows, or None: none before it, a rewind's or move's record) not yet due
+        # there or waits to enter; the bridge child that says so, its pid): on
+        # a main subscription whose endpoint takes `conversation`, None on any
+        # other, which says nothing of it. `began`: () → when the session's
+        # process took it up, 0 where that cannot be told.
+        self.standing, self.began = standing, began
+        self.point = point.Point()    # where the conversation stands, as everything read so far leaves it (sminos_point)
+        self.missing = False          # the cut's row never came, nor any row since: the bridge knows of more than the disk
         self.point_said = None        # the `conversation` body last sent
         self.host_at = {}             # writer → the last seq of its host events this subscription carried
         self.reader = reader
@@ -1968,12 +1970,16 @@ class Subscription:
         return True
 
     def stands(self):
-        """Where the conversation stands (sminos_point), as far as this
-        subscription has carried it: the mark only with every row it knows of
-        released, so it never names more than the subscriber holds."""
-        launch, rest = self.standing()
-        return self.point.said(self.session, launch if self.bridged else None,
-                               rest and not self.pool and not self.seams and not (self.noticed.keys() - self.loose))
+        """Where the conversation stands (sminos_point). The mark only with
+        every row read released, so it never names more than the subscriber
+        holds, and with every row the bridge named read. Nothing on the word
+        of a bridge child other than the one this stream came from: its
+        launch may be another."""
+        launch, rest, child = self.standing()
+        if not self.bridged or child is None or child != self.snap.get("pid"):
+            launch = None
+        return self.point.said(self.session, launch, rest and not self.pool and not self.noticed and not self.missing
+                               and not self.point.waits(self.began))
 
     def stood(self, out):
         """A `conversation` message whenever that changed, after what changed it."""
@@ -2122,18 +2128,12 @@ class Subscription:
                 self.due[u] = now + NOTICE_WAIT
 
     def read(self, now):
-        for u, row in self.tail.read(self.path(now), None if self.standing is None else self.seam):
+        for u, row in self.tail.read(self.path(now), None if self.standing is None else self.point):
+            self.missing = self.missing and u is None
             self.ledger.add(row)
             self.dirty = True
             if u is not None and u not in self.emitted and u not in self.pool:
                 self.pool[u] = [row, now]
-
-    def seam(self, rec, after):
-        """A rewind's or a move's record the Tail read, `after` the row before
-        it in that read (else the last one waiting): applied once that row is
-        out, so the name never runs ahead of the rows."""
-        after = after if after is not None else next(reversed(self.pool), None)
-        self.seams.append((after, rec))
 
     def release(self, now, out):
         """The rows past the cut, strictly in disk order: the first goes once
@@ -2151,13 +2151,12 @@ class Subscription:
             if i > upto and now - self.pool[u][1] < wait:
                 break
             out.append(self.release_row(u))
-        while self.seams and self.seams[0][0] not in self.pool:
-            self.point.seam(self.seams.pop(0)[1])
         for u, at in list(self.due.items()):
             if now <= at:
                 continue
             if u in self.loose:
                 self.forget(u)
+                self.missing = True
                 continue
             out += self.end("discontinuity", "row %s, named by the bridge, did not reach the transcript "
                                              "within %g s of its step's end or its notice" % (u, NOTICE_WAIT))
@@ -2175,7 +2174,6 @@ class Subscription:
         it took off (itself, when it is off it) and those it put back on."""
         row = self.pool.pop(u)[0]
         self.emitted[u] = "named" if self.forget(u) is not None else "unnamed"
-        self.point.add(row)
         off, on = self.chain.add(row)
         if not off and not on and self.chain.off(u):   # placed by the build, which read past the cut
             off = [u]
@@ -2818,10 +2816,16 @@ class Bridges:
 
     def standing(self, sid):
         """(The launch its bridge named, or None; whether that bridge says that no turn runs and nothing given to it
-        waits to enter): what sminos_point needs of it. (None, False) with no answer."""
+        waits to enter; that bridge's pid): what sminos_point needs of it. (None, False, None) with no answer."""
         with self.lock:
             h = self.held.get(sid)
-            return (h[7], h[10]) if h and h[1] else (None, False)
+            return (h[7], h[10], (h[4] or [None, None])[1]) if h and h[1] else (None, False, None)
+
+
+def taken_up(sid):
+    """When the process that runs a session took it up, 0 where that cannot be told."""
+    peer = sminos.peer_for_session(sid)
+    return arrival.took_up(peer) if peer else 0.0
 
 
 def turn_reading(status):
@@ -3214,7 +3218,8 @@ class Plane:
             presence=lambda: self.presence_of(sid, time.monotonic()), alive=lambda: self.running(sid),
             transcripts=self.transcripts, wake=self.wake, disk=self.disk, received=received,
             host=(lambda: sminos.host_events_of(project, sid)) if agent is None else None,
-            standing=(lambda: self.bridges.standing(sid)) if agent is None and self.states else None)
+            standing=(lambda: self.bridges.standing(sid)) if agent is None and self.states else None,
+            began=lambda: taken_up(sid))
         self.warmer.in_use(time.monotonic(), True)   # one that ends in this very pump counts too
         return out + self.pump_one(sub)
 

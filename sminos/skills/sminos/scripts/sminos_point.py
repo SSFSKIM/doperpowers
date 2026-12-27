@@ -21,14 +21,17 @@ What moves them on disk:
 - a move: `continued-in`, written within a second of ← or /background, long
   before the bridge's next read is refused. A row after it is the session's own
   again (it was resumed), and the move no longer counts.
+The engine's queue is read too (`queue-operation`): what it holds has reached
+the session and not yet the conversation, and no bridge sees all of it.
 
 MAWS's `src/shared/sessions/point.ts` reads the same rows by the same rules for
 the sessions it runs; the two are never compared with each other.
 """
+import datetime
 import hashlib
 import json
 
-SEAM_KEYS = (b'"last-prompt"', b'"continued-in"')
+RECORD_KEYS = (b'"last-prompt"', b'"continued-in"', b'"queue-operation"')
 
 QUIET_SYSTEM = frozenset((
     "turn_duration", "stop_hook_summary", "away_summary", "api_error", "api_metrics", "informational",
@@ -55,9 +58,10 @@ def reaches(row):
     return True
 
 
-def seam(line):
-    """The record on a line when it says a rewind or a move, else None (a cheap look first: most lines are neither)."""
-    if not any(key in line for key in SEAM_KEYS):
+def record(line):
+    """The record on a line when it says a rewind, a move or a change of the engine's queue, else None (a cheap look
+    first: most lines are none of them)."""
+    if not any(key in line for key in RECORD_KEYS):
         return None
     try:
         rec = json.loads(line)
@@ -67,31 +71,52 @@ def seam(line):
         return None
     if rec.get("type") == "last-prompt":
         return rec if rec.get("rewound") is True else None
-    return rec if rec.get("type") == "continued-in" and isinstance(rec.get("continuedInSessionId"), str) else None
+    if rec.get("type") == "continued-in":
+        return rec if isinstance(rec.get("continuedInSessionId"), str) else None
+    return rec if rec.get("type") == "queue-operation" else None
+
+
+def epoch(stamp):
+    try:
+        return datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return float("inf")   # of no process that can be shown to have ended
 
 
 class Point:
-    """A transcript's rows and seams, taken in the file's order."""
+    """A transcript's rows and records, taken in the file's order."""
 
     def __init__(self):
         self.last = ""      # the last row that reached the conversation
         self.cut = ""       # the last rewind: where it went back to, and from which row
         self.moved = ""     # the session a move with no row after it names
+        self.queued = []    # when each entry still in the engine's queue was put there
 
     def copy(self):
         p = Point()
-        p.last, p.cut, p.moved = self.last, self.cut, self.moved
+        p.last, p.cut, p.moved, p.queued = self.last, self.cut, self.moved, list(self.queued)
         return p
 
     def add(self, row):
         if reaches(row):
             self.last, self.moved = row["uuid"], ""
 
-    def seam(self, rec):
+    def record(self, rec):
         if rec["type"] == "continued-in":
             self.moved = rec["continuedInSessionId"]
-        else:
+        elif rec["type"] == "last-prompt":
             self.cut = "%s>%s" % (self.last, rec.get("leafUuid"))
+        elif rec.get("operation") == "enqueue":
+            self.queued.append(epoch(rec.get("timestamp")))
+        elif rec.get("operation") == "popAll":
+            self.queued = []
+        elif self.queued:
+            self.queued.pop()   # which one it took says nothing here; one a process that ended left is never taken
+
+    def waits(self, since):
+        """Whether the engine's queue holds something: `since()`, when the process that runs the session began (0
+        where that cannot be told), since what an earlier one held went with it."""
+        return bool(self.queued) and max(self.queued) >= since()
 
     def said(self, session, launch, rest):
         """`{name, mark}` of the session its bridge serves as `launch` (None: no bridge says), at `rest` or not."""

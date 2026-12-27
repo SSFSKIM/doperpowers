@@ -198,7 +198,7 @@ def _print(text):
     return [len(text), hashlib.sha1(text.encode("utf-8", "surrogatepass")).hexdigest()]
 
 
-def _since(peer):
+def took_up(peer):
     """When the process took the session up: one the engine kept spare is older than that (`sessionSince`)."""
     return max(S.process_started(peer) or 0.0, (peer.get("sessionSince") or 0) / 1000.0)
 
@@ -207,7 +207,7 @@ def _in_process(led, peer):
     """The ledger told which process runs the session now: another one starts with an empty queue, and the rows the
     last one left say nothing of it (`since`)."""
     if peer is not None and led["proc"] != proc_of(peer):
-        led.update(proc=proc_of(peer), since=_since(peer), queue="", left=[], notices=[])
+        led.update(proc=proc_of(peer), since=took_up(peer), queue="", left=[], notices=[])
 
 
 def proc_of(peer):
@@ -343,7 +343,7 @@ def _prove(x, why, now):
 
 def judge(led, peer, now):
     """Marks what the ledger proves lost. `peer`: the process that runs the session, or None."""
-    proc, since = proc_of(peer), _since(peer) if peer else 0.0
+    proc, since = proc_of(peer), took_up(peer) if peer else 0.0
     for x in led["sent"]:
         if proc and x["proc"] != proc and since > x["t0"] and not x.get("blind"):
             _prove(x, "restarted", now)

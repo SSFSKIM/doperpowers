@@ -209,7 +209,7 @@ class Session(unittest.TestCase):
         self.fake.stop_bridge()
 
     def subscribe(self, agent=None, bridge=True, fake=None, clock=None, received=None, redial=0.0, host=None,
-                  standing=None):
+                  standing=None, began=lambda: 0.0):
         """A subscription on the test's clock, which stands for the wall
         clock too: the subscribe's arrival (`received`, by default now) and
         the reader's stamps read it, and so does its redial window (`redial`,
@@ -225,7 +225,7 @@ class Session(unittest.TestCase):
                                  presence=lambda: {"record": {"status": "busy"}, "bridge": bridge},
                                  alive=lambda: self.alive, clock=clock, transcripts=self.transcripts,
                                  disk=self.disk, received=received, wall=clock, host=host,
-                                 standing=standing)
+                                 standing=standing, began=began)
         self.subs.append(sub)
         return sub, dx4_consumer.Consumer(agent)
 
@@ -1636,9 +1636,11 @@ class WhereItStands(Session):
         super().setUp()
         self.t = Thread()
         self.launch, self.rest = "launch-1", True
+        self.child, self.began = os.getpid(), 0.0   # the scripted endpoint's own pid
 
     def open(self, **kw):
-        sub, _ = self.subscribe(standing=lambda: (self.launch, self.rest), **kw)
+        sub, _ = self.subscribe(standing=lambda: (self.launch, self.rest, self.child),
+                                began=lambda: self.began, **kw)
         got = []
         self.take(sub, got, lambda: got)
         return sub, got
@@ -1733,6 +1735,75 @@ class WhereItStands(Session):
         fresh, again = self.open()
         self.take(fresh, again)
         self.assertEqual(self.said(again), second, "a new subscription reads the same from the file")
+
+    def test_a_rewind_and_what_follows_it_in_one_read_are_taken_in_the_files_order(self):
+        """Else the rewind is noted from the row after it, and a second one to the same place, from there, is no news."""
+        sub, got = self.begin()
+        target = self.t.leaf
+        def rewind():
+            self.line(type="last-prompt", rewound=True, explicit=True, leafUuid=target, sessionId=self.sid)
+        self.write(self.t.prompt("two"))
+        self.take(sub, got)
+        def both():
+            rewind()
+            self.write(self.t.prompt("again", parent=target))
+        _, first = self.after(sub, got, both)
+        _, second = self.after(sub, got, rewind)
+        self.assertNotEqual(second["name"], first["name"])
+        self.assertEqual(second["mark"], first["mark"])
+
+    def test_a_move_past_the_bridges_cut_stays_told(self):
+        """The build has read the rows past the cut, and the move after them: they are drawn after, and not read again."""
+        self.write(self.t.prompt("one"))
+        self.fake.start_bridge()
+        self.line(**{k: v for k, v in self.t.answer("1", "m1").items()})
+        self.line(type="continued-in", sessionId=self.sid, continuedInSessionId=new_session())
+        sub, got = self.open()
+        self.clock.advance(plane.UNNAMED_WAIT + 1)
+        self.take(sub, got)
+        self.assertIn("row", [m["kind"] for m in got], "the answer went out live")
+        held = plane.Transcript(self.fake.path(None))
+        held.extended()
+        self.assertTrue(held.point.moved)
+        self.assertEqual(self.said(got), held.point.said(self.sid, self.launch, True))
+
+    def test_a_cut_the_disk_never_showed_leaves_the_mark_unsaid(self):
+        self.write(self.t.prompt("one"))
+        self.fake.start_bridge()
+        self.fake.seen(self.t.prompt("not flushed")["uuid"])
+        sub, got = self.open()
+        self.assertIsNone(self.said(got)["mark"])
+        self.clock.advance(plane.NOTICE_WAIT + 1)
+        self.take(sub, got)
+        self.assertIsNone(self.said(got)["mark"], "nothing drawn waits for it any more; it was in the conversation all the same")
+        self.write(self.t.prompt("two"))
+        self.take(sub, got)
+        self.assertIsNotNone(self.said(got)["mark"])
+
+    def test_what_the_engines_queue_holds_leaves_the_mark_unsaid(self):
+        """A peer's message goes to the engine's inbox past the bridge, and waits there with a panel open."""
+        sub, got = self.begin()
+        def queue(op, **kw):
+            self.line(type="queue-operation", operation=op, sessionId=self.sid, timestamp="2026-12-27T00:00:00.000Z", **kw)
+        was, now = self.after(sub, got, lambda: queue("enqueue", content="from a peer"))
+        self.assertEqual(now, {"name": was["name"], "mark": None})
+        cold, again = self.open()
+        self.assertIsNone(self.said(again)["mark"], "a build reads it too")
+        self.began = 2e9
+        self.take(sub, got)
+        self.assertEqual(self.said(got), was, "one an ended process held went with it")
+        self.began = 0.0
+        queue("remove", content="from a peer")
+        self.take(cold, again)
+        self.assertEqual(self.said(again), was)
+
+    def test_only_the_child_the_stream_came_from_speaks_for_it(self):
+        sub, got = self.begin()
+        was, now = self.after(sub, got, lambda: setattr(self, "child", 1))
+        self.assertEqual(now, {"name": None, "mark": None})
+        self.child = None
+        _, got = self.open()
+        self.assertEqual(self.said(got), {"name": None, "mark": None})
 
     def test_a_move_is_told_from_the_transcript_until_the_session_goes_on_itself(self):
         sub, got = self.begin()
