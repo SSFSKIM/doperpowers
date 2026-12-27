@@ -164,6 +164,57 @@ class Records(Two):
     def test_nor_one_an_older_sminos_wrote(self):
         self.retired_meanwhile(0)
 
+    def test_a_retirement_is_said_again_once_however_often_it_is_looked_at(self):
+        self.retired_meanwhile(1)
+        self.at("mb")
+        first = next(e for e in self.own(self.sid) if e["kind"] == "joined" and e["writer"].startswith("mb/"))
+        S.write_json(marker.path_of(self.sid), dict(marker.read(self.sid), after=first["ts"]))
+        before = len(self.own(self.sid))
+        for _ in range(4):
+            S.forget_caches()
+            time.sleep(0.002)
+            H.rejoin(self.p, self.sid, first)
+        self.assertEqual(len(self.own(self.sid)), before)
+
+    def test_what_the_hub_refused_is_not_forgotten_while_its_own_events_do_not_read(self):
+        self.begin()
+        self.sync()
+        self.move()
+        self.at("mb")
+        H.let_up(self.sid, OP)
+        self.up("mb")
+        self.up("ma")
+        real = S._own_events
+
+        def torn(*a, unread=None, **k):
+            if unread is not None:
+                unread.append("x.jsonl")
+            return []
+        H._LIFECYCLE.clear()
+        with mock.patch.object(S, "_own_events", torn):
+            H._lifecycle(self.p, self.sid)
+            with self.assertRaisesRegex(H.Refused, "cannot be read"):
+                self.down("mb")
+        self.assertIs(S._own_events, real)
+        self.at("mb")
+        self.assertEqual(marker.read(self.sid)["late"], [1])
+        self.assertTrue(H._lifecycle(self.p, self.sid), "an unread file is kept for no answer")
+        self.down("mb")
+        self.assertEqual([e["kind"] for e in self.own(self.sid) if threads.home_of(e) == 1
+                          and e["writer"].startswith("mb/")].count("joined"), 2)
+
+    def test_evidence_that_does_not_read_keeps_it_from_being_stopped(self):
+        self.begin()
+        arrival = S.sibling_module("sminos_arrival")
+        path = arrival._path(self.sid)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        S.write_json(path, {**arrival._empty(), "v": 1})
+        os.chmod(path, 0)
+        with self.assertRaisesRegex(H.Refused, "cannot be read"):
+            H.hold(self.sid, OP, {"machine": "mb", "ref": "r"})
+        self.assertEqual(marker.read(self.sid), {})
+        os.chmod(path, 0o600)
+
     def test_a_retirement_written_while_its_joined_is_said_again_stands(self):
         self.begin()
         self.sync()
@@ -207,6 +258,14 @@ class Records(Two):
                 H.export(self.sid, OP)
             H.retake(self.sid, OP)
             H.release(self.sid, OP)
+        begun()
+        path = records_of.record_path(self.sid)
+        with mock.patch.object(records_of, "read", return_value=None), \
+                cutting(lambda: S._write_record(path, {**records_of.read_strictly(self.sid), "access": "private"})), \
+                self.assertRaisesRegex(H.Refused, "who may reach it was changed"):
+            H.export(self.sid, OP)
+        H.retake(self.sid, OP)
+        H.release(self.sid, OP)
         begun()
         path = records_of.record_path(self.sid)
         inside, go = threading.Event(), threading.Event()
@@ -1438,6 +1497,12 @@ class Board(Two):
         self.sync()
         with mock.patch.object(tasks, "step", side_effect=tasks.Refused(1, "busy")):
             self.move()
+        self.sync()
+        with self.on("mb"):   # its thread goes on in another session there before the board is asked again
+            job = str(uuid.uuid4())
+            S.lifecycle(self.p, job, "joined", alias="alpha", name_source="user", thread=self.tid, machine="mb")
+            S.lifecycle(self.p, self.sid, "retired", reason="continued", to=job, thread=self.tid)
+        self.sync()
         self.at("ma")
         self.assertIsNone(sent())
         self.assertEqual(marker.read(self.sid)["owes"], ["board"])
@@ -1504,6 +1569,7 @@ class Board(Two):
         t = threads.get(self.tid)
         path = threads._human_path(self.tid)
         S.write_json(path, {**t, "current": job, "sessions": [first, job]})
+        S.write_json(records.record_path(job), {**records.read(first), "session": job})
         S.lifecycle(self.p, job, "joined", alias="alpha", name_source="user", thread=self.tid, machine="ma")
         S.lifecycle(self.p, first, "retired", reason="continued", to=job, thread=self.tid)
         self.sid, self.proc = job, proc
