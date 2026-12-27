@@ -14,7 +14,7 @@ import os
 import re
 import subprocess
 
-from sminos_move_wire import Refused
+from sminos_move_wire import ABSENT, Refused
 
 TIMEOUT = 600
 OID = re.compile(r"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
@@ -60,8 +60,10 @@ def slurp(path, limit=1 << 20):
     try:
         with open(path, "rb") as f:
             return f.read(limit).decode("utf-8", "replace")
-    except OSError:
+    except ABSENT + (IsADirectoryError,):
         return None
+    except OSError as e:
+        raise Refused("%s cannot be read: %s" % (path, e.strerror or e))
 
 
 def locate(folder):
@@ -116,7 +118,7 @@ def admin_of(common, path):
     want = os.path.join(os.path.realpath(path), ".git")
     try:
         names = os.listdir(root)
-    except OSError:
+    except ABSENT:
         return None
     for name in names:
         said = slurp(os.path.join(root, name, "gitdir"), 4096)
@@ -199,9 +201,9 @@ def staged_blobs(top):
     if born:
         fields = git(top, "diff-index", "--cached", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none",
                      "-z", "HEAD").split(b"\0")
-        for f in fields:
-            if f.startswith(b":"):
-                p = f[1:].decode().split(" ")
+        for row in fields[::2]:   # each followed by its path, which may begin like one
+            if row:
+                p = row[1:].decode().split(" ")
                 if p[1] not in ("160000", "000000"):
                     out.add(p[3])
         listing = git(top, "ls-files", "-u", "-z")
@@ -266,13 +268,26 @@ def merge_memory(gitdir):
 
 # -------------------------------------------------------------------- objects
 
-def tips(common):
-    """Every object a ref of the clone names. A shallow clone promises nothing behind them."""
-    if os.path.exists(os.path.join(common, "shallow")):
-        return []
+def named(common):
+    """Every object a ref of the clone names."""
     said = git(common, "for-each-ref", "--format=%(objectname)").decode().split()
     head = subprocess.run(command(common, ["rev-parse", "-q", "--verify", "HEAD"]), capture_output=True, env=environment())
-    return sorted(set(said) | set(head.stdout.decode().split()))
+    return set(said) | set(head.stdout.decode().split())
+
+
+def tips(common, theirs):
+    """What the clone's refs name, and what of `theirs`, the other clone's, it has with all behind them: a clone that is
+    only newer names none the other knows. Where that is nothing, the first commits, which tell one repository from
+    another. A shallow clone promises nothing behind them."""
+    if os.path.exists(os.path.join(common, "shallow")):
+        return []
+    ours = named(common)
+    has = set(existing(common, set(theirs) - ours))
+    if has and not whole(common, has):
+        has = set()
+    if not has and not ours & set(theirs):
+        has = set(git(common, "rev-list", "--max-parents=0", "HEAD", ok=(0, 128)).decode().split())   # 128: no commit yet
+    return sorted(ours | has)
 
 
 def missing_list(wants, haves):

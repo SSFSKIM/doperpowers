@@ -1805,6 +1805,222 @@ class Shared(Case):
             self.assertEqual("reached cargo\n", subprocess.run(["sh", "-c", cargo.FAR], capture_output=True, text=True).stdout)
 
 
+class CannotTell(Case):
+    """Absent, there, and nobody could tell are three answers; and what was looked at once is looked at again before it
+    is acted on."""
+
+    def setUp(self):
+        super().setUp()
+        self.rig.clones()
+        self.w = self.rig.worktree("one")
+        self.path = self.rig.session(self.w)
+        self.job = os.path.join(self.A.config, "jobs", SESSION[:8])
+
+    def closed(self, path, *files):
+        for name in files:
+            write(os.path.join(path, name), "work\n")
+        os.chmod(path, 0)
+        return path
+
+    def there(self):
+        self.copy()
+        self.depart()
+        self.arrive()
+
+    def flags(self, *flags):
+        write(os.path.join(self.job, "state.json"), json.dumps({"sessionId": SESSION, "cwd": self.w, "respawnFlags": list(flags)}))
+
+    def test_taking_back_without_its_records_refuses_and_lets_nothing_go(self):
+        self.there()
+        d = os.path.join(self.B.state, "moves", OP, "cargo")
+        with self.B.here():
+            for name in ("place.json", "meta.json"):
+                said = read(os.path.join(d, name))
+                for damage in ("gone", "cut", "closed"):
+                    if damage == "gone":
+                        os.unlink(os.path.join(d, name))
+                    elif damage == "cut":
+                        write(os.path.join(d, name), said[:20])
+                    else:
+                        os.chmod(os.path.join(d, name), 0)
+                    with self.assertRaises(cargo.Refused, msg="%s %s" % (name, damage)):
+                        cargo.take_back(OP)
+                    if damage != "gone":
+                        with self.assertRaises(cargo.Refused):
+                            cargo.clean(OP)
+                        os.chmod(os.path.join(d, name), 0o600)
+                    write(os.path.join(d, name), said)
+                self.assertTrue(os.path.exists(self.rig.there(self.path)))
+            self.assertTrue(cargo.take_back(OP)["back"])
+            self.assertFalse(os.path.exists(self.rig.there(self.path)))
+
+    def test_nothing_began(self):
+        with self.B.here():
+            os.makedirs(os.path.join(self.B.state, "moves", OP, "cargo"))
+            self.assertEqual({"back": False, "aside": []}, cargo.take_back(OP))
+
+    def test_a_link_in_the_place_of_a_folder_is_kept_and_not_followed(self):
+        self.there()
+        mine = self.B.at("mine")
+        write(os.path.join(mine, "deep", "work"), "somebody's\n")
+        write(os.path.join(mine, "f"), "somebody's\n")
+        before = snapshot(mine)
+        spots = [self.rig.there(p) for p in (self.path[:-len(".jsonl")], self.w, os.path.join(self.job, "tmp"))]
+        for spot in spots:
+            shutil.rmtree(spot)
+            os.symlink(mine, spot)
+        with self.B.here():
+            said = dict(cargo.take_back(OP)["aside"])
+        self.assertEqual(before, snapshot(mine))
+        self.assertEqual([mine] * 3, [os.readlink(said[spot]) for spot in spots])
+        os.makedirs(os.path.dirname(spots[0]), exist_ok=True)
+        os.symlink(mine, spots[0])
+        with self.A.here():
+            cargo.unfence(SESSION, OP)
+        self.assertIn("no folder of its own", " ".join(r["why"] for r in self.plan()["refused"]))
+
+    def test_a_folder_nobody_can_look_through_is_kept_whole(self):
+        self.there()
+        there, tmp = self.rig.there(self.job), os.path.join(self.rig.there(self.job), "tmp", "deep")
+        new = self.closed(os.path.join(there, "closed"), "one", "below/two")
+        write(os.path.join(tmp, "three"), "work\n")
+        os.chmod(tmp, 0)   # one that came, and was closed since
+        with self.B.here():
+            said = dict(cargo.take_back(OP)["aside"])
+            self.assertEqual(0, os.stat(said[new]).st_mode & 0o777)
+            os.chmod(said[new], 0o700)
+            self.assertEqual([b"work\n"] * 3, [read(p) for p in (
+                os.path.join(said[new], "one"), os.path.join(said[new], "below/two"), said[os.path.join(tmp, "three")])])
+
+    def test_only_a_closed_folder_is_kept_too(self):
+        self.there()
+        new = self.closed(os.path.join(self.rig.there(self.job), "closed"), "one")
+        with self.B.here():
+            said = dict(cargo.take_back(OP)["aside"])
+            self.assertTrue(os.path.lexists(said[new]))
+
+    def test_what_cannot_be_looked_at_there_refuses(self):
+        self.closed(os.path.join(self.rig.there(self.job), "closed"), "one")
+        self.assertIn("cannot be looked at there", " ".join(r["why"] for r in self.plan()["refused"]))
+        os.chmod(os.path.join(self.rig.there(self.job), "closed"), 0o700)
+        shutil.rmtree(self.rig.there(self.job))
+        self.there()
+        new = self.closed(os.path.join(self.rig.there(self.w), "closed"), "one")
+        with self.B.here():
+            self.assertIn([new, "cannot be looked at"], cargo.verify(OP)["outside"])
+            self.assertIsNone(wire.look_at(os.path.join(self.B.root, "nothing", "here")))
+            with self.assertRaises(cargo.Refused):
+                wire.lexists(os.path.join(new, "one"))
+
+    def test_a_record_of_who_has_a_part_that_cannot_be_read(self):
+        self.there()
+        with self.B.here():
+            unit = {"shape": "tree", "path": self.rig.there(self.job)}
+            write(landing.known_file(unit), "{")
+            cargo.settle(OP)
+            self.assertIsNone(landing.known_of(unit, SESSION))
+            self.assertEqual(["", SESSION], landing.known_of(unit)["sessions"])
+
+    def test_a_clone_that_is_newer_or_went_another_way_is_the_same_project(self):
+        def on(m, name):
+            with m.here():
+                write(os.path.join(m.repo, name), "more\n")
+                git(m.repo, "add", "-A")
+                git(m.repo, "commit", "-qm", name)
+                for ref in git(m.repo, "for-each-ref", "--format=%(refname)", "refs/remotes").splitlines():
+                    if not ref.endswith("/HEAD"):
+                        git(m.repo, "update-ref", ref, "HEAD")
+        on(self.B, "newer")
+        self.assertEqual([], self.plan()["refused"])
+        with self.A.here():
+            write(os.path.join(self.w, "new"), os.urandom(200))
+            git(self.w, "add", "-A")
+            git(self.w, "commit", "-qm", "new")
+        on(self.A, "other")   # now no ref of either is a commit the other has
+        said = self.plan()
+        self.assertEqual([], said["refused"])
+        self.assertLess(said["worktrees"][0]["commits_bytes"], 3000)
+        self.move()
+        self.same_tree(self.w, but=[".git"])
+
+    def test_another_project_in_the_same_place_refuses(self):
+        shutil.rmtree(self.B.repo)
+        with self.B.here():
+            git(self.B.root, "init", "-q", self.B.repo)
+            write(os.path.join(self.B.repo, "x"), "another\n")
+            git(self.B.repo, "add", "-A")
+            git(self.B.repo, "commit", "-qm", "another")
+        self.assertIn("no commit in common", " ".join(r["why"] for r in self.plan()["refused"]))
+
+    def test_launch_files_in_either_spelling(self):
+        at = lambda name: write(self.A.at("conf", name), "{}")
+        beside = write(os.path.join(self.w, "..", "beside.md"), "x")
+        self.flags("--settings=" + at("s.json"), "--mcp-config", at("m1.json"), at("m2.json"), "--model", "opus",
+                   "--append-system-prompt-file=../beside.md", "--mcp-config={\"mcpServers\": {}}", "--plugin-dir=" + os.path.dirname(at("plug/p.json")))
+        self.assertEqual({self.A.at("conf", n) for n in ("s.json", "m1.json", "m2.json", "plug")} | {os.path.realpath(beside)},
+                         {i["path"] for i in self.plan()["items"] if i["kind"] == "launch"})
+
+    def test_launch_files_inside_what_comes_anyway(self):
+        share = os.path.join(self.A.home, ".local/share/shared")
+        self.flags("--settings", write(os.path.join(self.w, "conf/s.json"), "{}"), "--plugin-dir", os.path.join(self.w, "plug"),
+                   "--mcp-config", write(os.path.join(share, "m.json"), "{}"))
+        write(os.path.join(self.w, "plug", "p.json"), "{}")
+        said = self.plan(options={"with": [share]})
+        self.assertEqual(([], []), (said["refused"], [i for i in said["items"] if i["kind"] == "launch"]))
+        self.assertEqual([share], [i["path"] for i in self.plan(options={"with": [share], "without": [self.w]})["items"] if i["kind"] == "outside"])
+        self.copy(options={"with": [share]})
+        self.depart()
+        self.arrive()
+        self.same_tree(self.w, but=[".git"])
+        self.same_tree(share)
+
+    def test_a_launch_file_does_not_stay_behind_with_its_folder(self):
+        share = os.path.join(self.A.home, ".local/share/shared")
+        self.flags("--settings", write(os.path.join(share, "s.json"), "{}"))
+        write(self.rig.there(os.path.join(share, "s.json")), "another\n")
+        self.assertEqual([os.path.join(share, "s.json")], [r["path"] for r in self.plan(options={"with": [share]})["refused"]])
+
+    def test_results_of_older_sessions_that_no_link_leads_to(self):
+        named = [os.path.join(self.A.config, "projects", slug, OLDER, "tool-results", "t9.txt") for slug in ("one-slug", "two-slug")]
+        for path in named:
+            write(path, path)
+        self.rig.session(self.w, extra="".join('{"x": "%s"}\n' % p for p in named + [self.A.at("projects/x/%s/tool-results/no.txt" % OLDER)]))
+        self.there()
+        for path in named:
+            self.assertEqual(path.encode(), read(self.rig.there(path)))
+
+    def test_a_staged_name_that_begins_with_a_colon(self):
+        with self.A.here():
+            for name in (":notes", ":1 2 3 4"):
+                write(os.path.join(self.w, name), name)
+            git(self.w, "add", "-A")
+        self.there()
+        self.same_tree(self.w, but=[".git"])
+
+    def test_taking_a_swap_back_twice(self):
+        src, final, before = (self.B.at("swap", n) for n in ("src", "final", "before"))
+        write(src, "came")
+        write(final, "stood here")
+        step = ["swap", src, final, before, wire.mark(wire.look_at(final))]
+        landing.do(step)
+        os.unlink(final)   # a start did away with it
+        for _ in range(2):
+            landing.undo(step, self.fail)
+            self.assertEqual((b"stood here", False), (read(final), os.path.exists(src)))
+
+    def test_a_branch_checked_out_right_before_its_update(self):
+        with self.B.here():
+            old = git(self.B.repo, "rev-parse", "HEAD")
+            new = git(self.B.repo, "commit-tree", "-m", "x", "-p", old, old + "^{tree}")
+            git(self.B.repo, "worktree", "add", "-q", "-b", "taken", self.B.at("elsewhere"))
+            step = ["ref", os.path.join(self.B.repo, ".git"), "refs/heads/taken", new, old, "sminos move " + OP, [self.B.at("mine")]]
+            with self.assertRaisesRegex(cargo.Refused, "checked out elsewhere"):
+                landing.do(step)
+            self.assertEqual(old, git(self.B.repo, "rev-parse", "taken"))
+            landing.do(step[:6] + [[self.B.at("elsewhere")]])
+            self.assertEqual(new, git(self.B.repo, "rev-parse", "taken"))
+
+
 class Wire(unittest.TestCase):
     def test_whoever_waits_for_an_answer_waits_for_what_it_does(self):
         echo = "import sys; sys.path.insert(0, %r); import sminos_move_wire as w\nwhile True:\n" \

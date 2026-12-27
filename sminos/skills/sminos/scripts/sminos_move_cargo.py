@@ -49,7 +49,7 @@ import sminos_move_find as finding
 import sminos_move_git as gitside
 import sminos_move_landing as landing
 from sminos_move_landing import fresh, place, take_back, verify  # noqa: F401  (the destination's part of X4)
-from sminos_move_wire import (ANCHOR, BLOCK, V, Cancelled, FarError, LinkLost, Lock, Refused, at, blob_id, block_id, cargo_dir,
+from sminos_move_wire import (ABSENT, ANCHOR, BLOCK, V, Cancelled, FarError, LinkLost, Lock, Refused, at, blob_id, block_id, cargo_dir,
                               clone, digest, entry_of, file_id, grid_from, grid_id, lexists, look_at, read_frame, read_json, remove,
                               squeeze, state_root, tells, unchanged, walk, write_frame, write_json)
 
@@ -374,7 +374,7 @@ class Pass:
         if not wants:
             return
         if common not in self.tips:
-            said = self.far.call({"do": "tips", "repo": common})["tips"]
+            said = self.far.call({"do": "tips", "repo": common, "ours": sorted(gitside.named(common))})["tips"]
             self.tips[common] = sorted(gitside.existing(common, said))
         haves = set(self.tips[common]) | set(gitside.existing(common, done))
         edge = gitside.severed(common, wants, haves)
@@ -857,7 +857,7 @@ def ask_look(source, far, found, only=None):
     for w in worktrees:
         reserved, own, _ = branches_of(w)
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
-                       "reserved": reserved})
+                       "reserved": reserved, "tips": sorted(gitside.named(w["repo"]))})
     said, unsure = far.call({"do": "look", "session": source.session, "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
     for u in units:
         if u["rule"] == "own":   # the same size at both ends: whether it is the same file only its content says
@@ -884,7 +884,9 @@ def weigh(source, found, said, only=None):
         if only is not None and u["key"] not in only:
             continue
         there, shut = said["units"][u["key"]], unreadable(u, listed(found, u))
-        bad = [(p, "may not be read") for p in shut]
+        bad = [(p, "may not be read") for p in shut] + [(at(u["path"], rel), "cannot be looked at there") for rel in there["closed"]]
+        if there["odd"]:
+            bad.append((u["path"], "is there, and is no folder of its own"))
         if not there["writable"] and not there["there"]:
             bad.append((u["path"], "cannot be made there: its folder is not writable"))
         if there["there"]:
@@ -900,7 +902,7 @@ def weigh(source, found, said, only=None):
                                 .get(what, "changed there since the last move")))
                 elif u["rule"] == "own" and now and not ours_yields(source, u, rel, base, now, said["ids"].get(u["key"], {}).get(rel)):
                     bad.append((path, "is there with other content" if base is None else "changed at both ends since the last move"))
-        if bad and u["kind"] in ("outside", "tmp"):
+        if bad and u["kind"] in ("outside", "tmp") and not u.get("starts"):
             dropped.append((u, "%s %s" % bad[0]))
         else:
             for path, why in bad[:20]:
@@ -947,7 +949,7 @@ def ours_yields(source, unit, rel, base, now, there):
     path = at(src_of(unit), rel)
     try:
         st = os.lstat(path)
-    except OSError:
+    except ABSENT:
         return True
     if stat.S_ISLNK(st.st_mode):
         return os.readlink(path) in (base, now[1])
@@ -1208,7 +1210,9 @@ def changed_since(op, folders=None):
     for u in units:
         if folders is not None and not any(finding.inside(u["path"], f) or finding.inside(f, u["path"]) for f in folders):
             continue
-        found, have = walk(u, src_of(u)), source.entries(u["key"])
+        unread = []
+        found, have = walk(u, src_of(u), unread), source.entries(u["key"])
+        out += [{"path": at(u["path"], rel), "what": "not to be looked at", "bytes": 0} for rel in unread if wanted(at(u["path"], rel))]
         for rel in sorted(set(found) | set(have)):
             what, e, path = found.get(rel), have.get(rel), at(u["path"], rel)
             if not wanted(path) or (what or e)[0] == "d" or what and tells(what, e):
@@ -1220,9 +1224,11 @@ def changed_since(op, folders=None):
     for f in folders or ():
         if any(finding.inside(f, u["path"]) for u in units):
             continue
-        for rel, what in walk({"kind": "outside", "shape": "tree", "except": [os.path.relpath(u["path"], f) for u in units if u["path"].startswith(f + "/")]}, f).items():
+        unread = []
+        for rel, what in walk({"kind": "outside", "shape": "tree", "except": [os.path.relpath(u["path"], f) for u in units if u["path"].startswith(f + "/")]}, f, unread).items():
             if what[0] == "f" and what[1].st_mtime > final_["when"]:
                 out.append({"path": at(f, rel), "what": "changed", "bytes": what[1].st_size})
+        out += [{"path": at(f, rel), "what": "not to be looked at", "bytes": 0} for rel in unread]
     return sorted(out, key=lambda r: r["path"])
 
 
