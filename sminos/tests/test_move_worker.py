@@ -427,6 +427,15 @@ class SlowWord(unittest.TestCase):
             self.proven(lambda n: 0.2)
         self.assertLess(self.asked, 9)
 
+    def test_a_look_is_as_old_as_its_answer(self):
+        ran = []
+        aside = W.Aside(lambda: (time.sleep(0.2), ran.append(1)))
+        aside.end(0.1)
+        self.assertEqual(len(ran), 1, "slow, and fresh")
+        time.sleep(0.15)
+        aside.end(0.1)
+        self.assertEqual(len(ran), 2, "grown old")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

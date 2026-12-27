@@ -218,7 +218,8 @@ class Lease(threading.Thread):
 
 class Aside:
     """Something done beside the work, since the session stands still for either: `end` waits for it and raises what it
-    raised. `lasts`: it is done again where it began longer ago than that."""
+    raised. `lasts`: it is done again where it was over longer ago than that, however long it took: a slow machine's
+    answer is not to be asked for once more because it was slow."""
 
     def __init__(self, fn):
         self.fn, self.at, self.failed = fn, None, None
@@ -226,11 +227,11 @@ class Aside:
         self.thread.start()
 
     def _do(self):
-        self.at = time.monotonic()
         try:
             self.fn()
         except (Exception, SystemExit) as e:  # noqa: BLE001 — raised where it is waited for
             self.failed = e
+        self.at = time.monotonic()
 
     def end(self, lasts=None):
         self.thread.join()

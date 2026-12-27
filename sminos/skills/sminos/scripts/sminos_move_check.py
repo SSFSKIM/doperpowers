@@ -56,7 +56,8 @@ LIMIT = 120.0            # the whole check, a trial start at a busy machine incl
 TRIAL_TAKEN = 20.0       # for that machine's daemon to take the trial up
 SCAN_S = 15.0            # reading the session's own calls
 SCAN_BYTES = 4 << 30     # and at most this much of them
-AGAIN_S = 30.0           # at the cut: as long as a busy machine may take to answer, since no answer calls the move off
+AGAIN_S = 90.0           # at the cut, beside the coming to rest: no answer calls the move off, and a machine short of
+                         # memory was measured to take over 30 s for one, more than once
 SKEW_WARN, SKEW_REFUSE = 5.0, 60.0
 GB = 10 ** 9
 DISK_LEFT = 5 * GB       # what stays free there after the cargo, or a tenth of a disk smaller than 50 GB
