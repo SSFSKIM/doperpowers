@@ -35,9 +35,10 @@ def finished(d):
         open_ = [n for n in ["main", *d["loops"]] if n not in loops or not loops[n]["done"]]
         if d["scenario"] in ("asks", "dialog") and open_ == ["main"]:
             open_ = []       # it has no end of its own: its question is answered or not
-        if not left and not open_:
-            return "done"
         still = max([x["to"] for x in loops.values() if x["to"]], default=None)
+        if not left and not open_ and (home["status"] != "busy" and still and time.time() - judge.epoch(still) > 15
+                                       or d.get("writers")):
+            return "done"    # main may say its last words before the reports it asked for have come
         if still and time.time() - judge.epoch(still) > 100 and home["status"] != "busy":
             return "at rest with %s not finished" % ", ".join(sorted(set(left + open_)))
         return None
