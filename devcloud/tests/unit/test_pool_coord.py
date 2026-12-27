@@ -171,6 +171,17 @@ class TestRecord(Pool):
             self.now += 10
         self.assertEqual(seen, [0, 0, first + 10, first + 10, 0])
 
+    def test_a_build_sent_to_a_graphics_card_that_others_wait_for_is_told(self):
+        self.report(facts=dict(os="linux", cores=8, gb=60, reserve_gb=2, gpus=[dict(index=0, gb=20)]),
+                    now=dict(open=True, busy_cores=0, pool_cores=0, free_gb=60, disk_free_gb=80, people=0, gpus=[dict(index=0, use=0, used_gb=0, pool_gb=0)]))
+        self.store.planner = lambda now, jobs, machines, history: []
+        needs, card = (dict(cores=4, gb=1, gpu=gpu, gpu_gb=2 if gpu else None, alone=False, risky=False, os="linux") for gpu in (False, True))
+        note = lambda **given: self.store.submit(self.submission(**given), self.pack).get("note")
+        self.assertIsNone(note(needs=needs, on="one"))
+        self.assertIsNone(note(needs=card, on="one"))
+        self.assertIn("one is there for its graphics card, and 1 job waits", note(needs=needs, on="one"))
+        self.assertIsNone(note(needs=needs))
+
     def test_a_job_is_given_the_store_of_compiled_files(self):
         self.assertNotIn("cache", self.grant())
         self.report(ended(self.wait()["grants"][0]))

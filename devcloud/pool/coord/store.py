@@ -495,15 +495,27 @@ class Store(fleet.Fleet):
                 self._row(dep["job"])
             prev = self._row(s["in"]) if s.get("in") else None
             required = prev["machine"] if prev and prev["state"] not in ("queued", "granted") else None
-            _, why = eligible(s, required, [*self._places({}), *self._kind_places()])
+            places = [*self._places({}), *self._kind_places()]
+            _, why = eligible(s, required, places)
             if why and why["kind"] in ("none-fits", "project"):       # neither ends by itself
                 fail(409, "none-fits", why["text"], reason=why)
             job = self._meta()["next_id"]
             self._run("UPDATE meta SET next_id=next_id+1")
             self._run("INSERT INTO jobs(id,key,submission,submitted,state) VALUES(?,?,?,?,'queued')",
                       job, s["key"], encode(s), self.clock())
+            note = self._takes_from_a_card(s, places)
             self._plan()
-            return self._job(job)
+            return self._job(job) | ({"note": note} if note else {})
+
+    def _takes_from_a_card(self, s, places):
+        """What to say to a job that was sent to a machine with a graphics card, needs none, and keeps processors from those that wait for it."""
+        m = next((m for m in places if m.name == s.get("on")), None)
+        if not m or not m.facts or not m.facts.get("gpus") or s["needs"].get("gpu") or s.get("in") or s["needs"]["cores"] < 2:
+            return ""
+        waiting = self._one("SELECT count(*) FROM jobs WHERE state='queued' AND json_extract(submission,'$.needs.gpu')")[0]
+        return waiting and (f"{m.name} is there for its graphics card, and {waiting} {'jobs wait' if waiting > 1 else 'job waits'} for one. This job needs none and takes "
+                            f"{s['needs']['cores']:g} of its {m.facts['cores']:g} processors from them. Run it without --on, and bring what it makes to a GPU job with "
+                            "--after <id>:<path>")
 
     def source(self, machine, project, commit, have, token=None):
         with self._tx(False):

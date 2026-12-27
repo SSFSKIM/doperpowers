@@ -275,6 +275,8 @@ def run(args, command):
             job = link.call("GET", f"/v1/jobs/{job['id']}")
         if args.within is not None:
             say(f"in the tree of job {args.within} as that job left it: edits made here since are not in it")
+        if job.get("note"):
+            say(job["note"])
         if args.detach:
             print(json.dumps(job) if args.json else job["id"], flush=True)
             say(standing(job))
