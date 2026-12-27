@@ -144,7 +144,7 @@ class Looks:
 def sentence(e):
     """An exception as a person reads it: a part's own words, or the error's."""
     text = " ".join(str(e).split())
-    if type(e).__name__ in ("Refused", "NoRoute", "NoFar", "Broken", "RuntimeError") and text:
+    if type(e).__name__ in ("Refused", "NoRoute", "NoFar", "Broken", "LinkLost", "RuntimeError") and text:
         return text
     return "%s%s" % (type(e).__name__, ": " + text if text else "")
 

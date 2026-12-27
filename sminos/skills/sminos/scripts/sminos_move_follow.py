@@ -283,7 +283,7 @@ def main(argv):
     text = tail.decode(errors="replace").strip()
     result = "\n\n".join(t for t in (("The end of its output:\n%s" % text) if text else "It printed nothing." if order["output"] else "Its output went to a place of its own.", changed(order)) if t)
     _write(end, {"task": order["task"], "status": "completed", "result": result,
-                 "summary": 'Background command "%s" ended%s; its exit code is not known, the process that started it being gone'
+                 "summary": 'Background command "%s" ended%s; whether it finished or was cut off, and its exit code, is not known, the process that started it being gone'
                             % (name, " on " + where if order.get("reach") else "")})
     print("\n[sminos] It ended on %s." % where, flush=True)
     return 0

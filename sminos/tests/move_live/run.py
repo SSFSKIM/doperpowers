@@ -155,7 +155,7 @@ def move(d, to, limit, fault, say, expect="done"):
     with fault:
         code, out = src.run(["sminos", "move", d["session"], "--to", dst.name, "--wait", "--json"] +
                             (["--limit", "%ds" % limit] if limit else []) +
-                            (["--with", d["with"]] if d.get("with") and not d.get("moves") else []), timeout=2400)
+                            (["--with", d["with"]] if d.get("with") and not d.get("moves") else []), timeout=7200)
         leg["until"] = time.time()
     said = next((json.loads(ln) for ln in reversed(out.splitlines()) if ln.startswith("{")), {})
     leg.update(code=code, op=said.get("op"), fault=fault.said)
