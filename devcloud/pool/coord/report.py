@@ -563,7 +563,8 @@ def _asked(past):
     runs = defaultdict(list)
     for u in past.used:
         job = past.jobs.get(u["job"])
-        if job and job.runs and past.since < job.runs[-1].end <= past.until:
+        # A run that failed, or ended at once, says nothing of what the work takes.
+        if job and job.runs and past.since < job.runs[-1].end <= past.until and u["exit"] == 0 and u["seconds"] >= 5:
             runs[job.project, job.name].append((job, u))
     found = []
     for (project, name), those in runs.items():

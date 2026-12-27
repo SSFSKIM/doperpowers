@@ -320,6 +320,8 @@ class Else(Record):
             self.job("one", n * H, (n + 1) * H, cores=8, gb=32, peak=(7, 3 + n))
             self.job("one", n * H, (n + 1) * H, cores=2, gb=4, peak=(.1, .1), name="small")
         self.job("one", 3 * H, 4 * H, cores=16, gb=32, peak=(1, 1), name="twice")
+        for n in range(3):
+            self.job("one", 4 * H + n, 4 * H + n + 1, cores=16, gb=32, peak=(0, 0), name="ended at once")
         self.assertEqual(self.report()["asked"], [dict(project="example/p", name="build", runs=3, gb=[32, 4])])
 
     def change(self, machine, what, made, ended, state="done", error="", why=""):
