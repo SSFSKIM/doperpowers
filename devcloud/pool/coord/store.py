@@ -848,8 +848,10 @@ class Store(fleet.Fleet):
                 waiting = reason("workspace", "Waiting for its workspace.", prev["machine"], [prev["id"]])
             else:
                 j.machine, j.workspace = prev["machine"], self._workspace(prev)
-                if not j.workspace or prev["submission"]["project"] != s["project"]:
-                    fail(410, "gone", f"Job {prev['id']}'s workspace is not available to this project.")
+                if prev["submission"]["project"] != s["project"]:
+                    fail(410, "gone", f"Job {prev['id']} is another project's.")
+                if not j.workspace:
+                    fail(410, "gone", f"A later job works in job {prev['id']}'s checkout by now. Run without --in; name what this job needs of it with --after.")
         # Claim *all* the named outputs now. Another predecessor may take longer than their retention.
         for dep in s.get("after", []):
             prev = self._row(dep["job"])

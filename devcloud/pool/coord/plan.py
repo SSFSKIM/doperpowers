@@ -297,11 +297,11 @@ class _Calendar:
         base = self.spans[-1]
         seconds = forecast.length.get((*q.key, self.name), q.seconds)
         if not ws:
-            for name, w in self.idle.items():
-                if w["project"] == s["project"]:
-                    ws = name
-                    if w["worktree"] == s["worktree"]:
-                        break
+            # The worktree's own latest, else the one left alone longest: a session may come back to a newer one with `--in`.
+            ours = [w for w in self.idle.values() if w["project"] == s["project"]]
+            same = [w for w in ours if w["worktree"] == s["worktree"]]
+            if ours:
+                ws = max(same, key=lambda w: w["job"] or 0)["id"] if same else min(ours, key=lambda w: w["job"] or 0)["id"]
         # A long parallel build can spend minutes bringing a toolchain
         # up cold; another checkout on a warm host costs about 14 s.
         if (not d.gpu and d.cores >= 2 and seconds >= SHORT_S and not q.job.inputs

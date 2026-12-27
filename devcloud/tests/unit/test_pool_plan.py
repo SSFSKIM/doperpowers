@@ -199,6 +199,13 @@ class Placement(unittest.TestCase):
         a, b = host(cards=[24]), host("b")
         self.assertEqual(self.decide([job(3)], [a, b])[3].machine, "b")
 
+    def test_the_own_checkout_else_the_one_left_alone_longest(self):
+        a = host()
+        a.workspaces = [workspace() | dict(id=f"w{n}", job=n, worktree=tree) for n, tree in ((5, "x"), (3, "y"), (9, "z"), (4, "tree"), (6, "tree"))]
+        self.assertEqual(self.decide([job(10)], [a])[10].workspace, "w6")
+        a.workspaces = a.workspaces[:3]
+        self.assertEqual(self.decide([job(10)], [a])[10].workspace, "w3")
+
     def test_wait_twenty_seconds_for_the_build_not_minutes(self):
         a, b = host(), host("b")
         a.workspaces = [workspace()]
