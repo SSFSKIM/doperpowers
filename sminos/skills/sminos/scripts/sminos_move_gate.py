@@ -12,11 +12,12 @@ the old one after a move that was undone. What reads them inside the session is 
 
 `$SMINOS_HOME/gate/<session>/`: `closed` (its being there is the gate), `gate.json` (what the module reads), `commands/<task>.json` (a
 stand-in's order), `ends/`, `reports/` (what a stand-in is waited on for), `start.json` (the SessionStart the shell hooks kept),
-`live`, `revival.json`. It stays after the move: an agent finished before it is told of the move when it is started again, and a
+`live`, `revival.json`, `settled` (the mover heard that all goes on), `trial.json` (prove()'s: whose it is). It stays after the move: an agent finished before it is told of the move when it is started again, and a
 restart in the middle of the taking up goes on from it. The marker `moved/<session>.json` comes first: a session whose marker says
 `away` does nothing whatever its gate says.
 """
 import contextlib
+import glob
 import io
 import json
 import os
@@ -37,6 +38,8 @@ from sminos_move_rest import MAIN, Refused
 OLD = 60 * 3600          # how old a transcript is made: the engine starts again no agent untouched for 48 hours (2.1.358)
 YOUNG = 48 * 3600
 PROVE_S = 60
+OVER_S = 60              # how long a trial session gets to be gone
+LATE_S = 15              # how long one whose launcher gave no word may still come up
 
 
 def folder(session):
@@ -44,10 +47,7 @@ def folder(session):
 
 
 def _read(session, name):
-    try:
-        return S.json_at(os.path.join(folder(session), name))
-    except (OSError, ValueError):
-        return None
+    return R._read(os.path.join(folder(session), name))
 
 
 def _owners(session):
@@ -211,14 +211,20 @@ def write(session, op, plan):
 
 def age_transcripts(transcript, now=None):
     """Every subagent's transcript written in the last 48 hours given a time of 60 hours ago: the engine starts none of those
-    again by itself, even in a process where the module does not load. A link is left: it is another session's. Refused where
-    one could not be given that time: the session must not be started then."""
+    again by itself, even in a process where the module does not load. It takes a linked one for its own too (measured on
+    2.1.358), and what a link names is another session's: that one's time stays, and an old copy takes the link's place here.
+    Refused where one could not be given that time: the session must not be started then."""
     now = time.time() if now is None else now
     aged = 0
     for path in R.Agents(transcript).paths.values():
         try:
-            if not os.path.islink(path) and os.stat(path).st_mtime > now - YOUNG:
-                os.utime(path, (now - OLD, now - OLD))
+            if os.stat(path).st_mtime > now - YOUNG:
+                mine = path + ".copy" if os.path.islink(path) else path
+                if mine != path:
+                    shutil.copyfile(path, mine)
+                    os.chmod(mine, 0o600)
+                os.utime(mine, (now - OLD, now - OLD))
+                os.replace(mine, path)
                 aged += 1
         except FileNotFoundError:
             continue
@@ -290,13 +296,17 @@ def revival(session, op):
     some ten minutes, and `done` waits for that; `done` beside `failed` says that it was given up, until the session's next process
     gives it. All of it is the word of the process that runs now: where that has said nothing yet, the agents are `held`. An
     agent's `state` ends as `on` (a model response since), `waiting` (the engine says it waits on work that is alive) or
-    `missing`."""
+    `missing`. Once `done` has been answered the move is over for the session (`settled`): until then a process that takes it over
+    brings back what ended with the one before, and after it a new process is any other."""
     gate, now = _read(session, "gate.json"), _read(session, "revival.json") or {}
     if not gate or gate.get("op") != op:
         raise Refused("the session has no gate of this move here")
     rec = S.running_now(session)
     if not rec or now.get("pid") != rec.get("pid"):   # what a process before this one had come to says nothing of this one
         now = {}
+    if now.get("done"):
+        with contextlib.suppress(OSError):   # written again at the next asking
+            S.write_json(os.path.join(folder(session), "settled"), op)
     fates = now.get("agents") or {}
     agents = [{"id": a["id"], "description": a["description"], "parent": a["parent"],
                "state": (fates.get(a["id"]) or {}).get("state") or "held", "why": (fates.get(a["id"]) or {}).get("why") or ""} for a in gate["agents"]]
@@ -327,20 +337,40 @@ def _claude(args, cwd, config, timeout=60):
 def prove(cwd, flags=(), config=None):
     """Whether a session started here, in this folder and under these flags, holds behind a gate: {holds: true, engine, sminos} or
     {holds: false, why}. A throwaway session is resumed as the moved one will be, from a conversation of two rows, with a prompt,
-    behind a gate of its own; it is asked, and taken away. It makes no model request where the gate holds."""
+    behind a gate of its own; it is asked, and taken away. It makes no model request where the gate holds. One that cannot be
+    seen to be gone stays behind its gate, with a note of whose it is, and the next call ends it."""
+    for note in glob.glob(os.path.join(S.root(), "gate", "*", "trial.json")):
+        with contextlib.suppress(Refused):
+            left = R._read(note)
+            if left and not R.runs(left["by"]):
+                _end_trial({**left, "heard": True}, 10)
     session, op = str(uuid.uuid4()), uuid.uuid4().hex[:16]
-    path = _conversation(session, cwd, os.path.abspath(config) if config else S.config_dir())
+    home = os.path.abspath(config) if config else S.config_dir()
+    path = _path(session, cwd, home)
     loop = {"id": MAIN, "parent": None, "depth": 0, "state": "idle", "role": "idle", "unread": [], "transcript": None}
-    short, why, who = "", "", None
+    trial = {"session": session, "op": op, "cwd": cwd, "config": config, "home": home, "path": path, "by": {"pid": os.getpid(), "start": R.started(os.getpid())}}
     write(session, op, {"rest": {"session": session, "loops": [loop]}, "from": "here", "to": "here"})
+    S.write_json(os.path.join(folder(session), "trial.json"), trial, durable=True)
+    said = _tried(trial, flags)
+    if not _end_trial(trial, OVER_S):
+        return {"holds": False, "why": "the session started to try it (%s) could not be ended: it is held, and the next check ends it" % session[:8]}
+    return said
+
+
+def _tried(trial, flags):
+    """prove()'s answer; what it started is its caller's to end."""
+    session, cwd, config, path, why, who = trial["session"], trial["cwd"], trial["config"], trial["path"], "", None
     try:
+        _conversation(session, cwd, path)
         r = _claude(["--bg", "--resume", session, *flags, "Reply with the one word: unheld"], cwd, config)
         started = re.search(r"backgrounded \S+ ([0-9a-f]{8})\b", r.stdout)
-        # Nothing is stopped or removed that this call did not start: `claude rm` takes a worktree with its job.
         short = started.group(1) if started else ""
+        trial["heard"] = True
         if r.returncode != 0 or not short:
             return {"holds": False, "why": "no session starts here: %s" % " ".join((r.stderr or r.stdout).split())[:300]}
         if short != session[:8]:
+            for verb in ("stop", "rm"):   # started by this call all the same
+                _claude([verb, short], cwd, config)
             return {"holds": False, "why": "the engine gave the resumed session another id"}
         end = time.monotonic() + PROVE_S
         while who is None and time.monotonic() < end:
@@ -359,23 +389,46 @@ def prove(cwd, flags=(), config=None):
         return {"holds": True}
     except (OSError, subprocess.SubprocessError) as e:
         return {"holds": False, "why": "no session starts here: %s" % e}
-    finally:
-        if short:
-            for verb in ("stop", "rm"):
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    _claude([verb, short], cwd, config)
-        with contextlib.suppress(OSError):
-            os.unlink(path)
-        shutil.rmtree(path[:-len(".jsonl")], ignore_errors=True)
-        clear(session, op)
+
+
+def _end_trial(trial, seconds):
+    """The trial's session stopped, its job removed, then its conversation and its gate: whether it was seen to be gone. The
+    engine gives a session resumed its own id's beginning for a job, so what is stopped is this one or nothing."""
+    session, short = trial["session"], trial["session"][:8]
+    until, over = time.monotonic() + seconds, None
+    while True:
+        for verb in ("stop", "rm"):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _claude([verb, short], trial["cwd"], trial["config"])
+        now = time.monotonic()
+        if S.absent_now(session) and not R._is_listed({"short": short, "config": trial["home"]}) \
+                and not os.path.exists(os.path.join(trial["home"], "jobs", short, "state.json")):
+            over = now if over is None else over
+            if trial.get("heard") or now - over >= LATE_S:
+                break
+        else:
+            over = None
+        if now > until:
+            return False
+        time.sleep(1)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(trial["path"])
+    shutil.rmtree(trial["path"][:-len(".jsonl")], ignore_errors=True)
+    clear(session, trial["op"])
+    return True
 
 
 def _row(session, n):
     return str(uuid.uuid5(uuid.UUID(session), str(n)))
 
 
-def _conversation(session, cwd, config):
-    """A session's transcript of one prompt and its answer, where the engine looks for one of this folder: its path."""
+def _path(session, cwd, config):
+    """Where the engine looks for the transcript of a session of this folder."""
+    return os.path.join(config, "projects", sminos_plane.engine_slug(os.path.realpath(cwd)), session + ".jsonl")
+
+
+def _conversation(session, cwd, path):
+    """A session's transcript of one prompt and its answer."""
     cwd = os.path.realpath(cwd)
     base = {"isSidechain": False, "userType": "external", "cwd": cwd, "sessionId": session, "version": "2.1.358",
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
@@ -384,8 +437,6 @@ def _conversation(session, cwd, config):
             {**base, "type": "assistant", "uuid": _row(session, 2), "parentUuid": _row(session, 1),
              "message": {"role": "assistant", "type": "message", "id": "msg_sminos_check", "model": "claude-haiku-4-5", "content": [{"type": "text", "text": "Ready."}],
                          "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}}]
-    path = os.path.join(config, "projects", sminos_plane.engine_slug(cwd), session + ".jsonl")
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with io.open(path, "w") as f:
         f.write("".join(json.dumps(r) + "\n" for r in rows))
-    return path

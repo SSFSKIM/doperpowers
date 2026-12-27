@@ -26,6 +26,7 @@ After a day (LOST_S, of this machine's waking time) with no answer the stand-in 
 command is not known, and this same command line goes on following it. An agent then decides, rather than wait for ever unseen.
 """
 import base64
+import contextlib
 import json
 import os
 import select
@@ -80,8 +81,8 @@ while True:
 '''.replace("BEAT", str(BEAT_S))
 
 
-def follow(order, write, say=lambda text: None, sleep=time.sleep, clock=time.monotonic):
-    """The log written as it grows, until the command has ended: (whether it has, its last SHOWN bytes). Not ended: the machine
+def follow(order, write, say=lambda text: None, sleep=time.sleep, clock=time.monotonic, keep=lambda data, at: None):
+    """The log written as it grows (`keep`: with where in it each piece begins), until the command has ended: (whether it has, its last SHOWN bytes). Not ended: the machine
     gave no answer for LOST_S."""
     at, tries, tail, heard, is_said = 0, 0, b"", clock(), False
     while True:
@@ -125,6 +126,7 @@ def follow(order, write, say=lambda text: None, sleep=time.sleep, clock=time.mon
                         data, at = base64.b64decode(said["o"]), said["at"]
                         tail = (tail + data)[-SHOWN:]
                         write(data)
+                        keep(data, at - len(data))
                     if said.get("end"):
                         _close(p)
                         return True, tail
@@ -236,20 +238,30 @@ def main(argv):
     if order.get("copy"):
         try:
             os.makedirs(os.path.dirname(order["copy"]), exist_ok=True)
-            copy = open(order["copy"], "wb", buffering=0)
+            copy = os.fdopen(os.open(order["copy"], os.O_RDWR | os.O_CREAT, 0o600), "r+b", buffering=0)
         except OSError:
             copy = None
 
     def write(data):
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
-        if copy is not None:
-            copy.write(data)
+
+    def keep(data, at):
+        """The log that came with the session stays as it is until the same bytes have come from the command's machine: what
+        is there and the same is passed over, and only where the two part is it written on from there."""
+        if copy is None:
+            return
+        with contextlib.suppress(OSError):
+            copy.seek(at)
+            if copy.read(len(data)) != data:
+                os.ftruncate(copy.fileno(), at)
+                copy.seek(at)
+                copy.write(data)
 
     def say(text):
         print("\n[sminos] %s\n" % text, flush=True)
     name = order.get("description") or order.get("command") or order["task"]
-    has_ended, tail = follow(order, write, say)
+    has_ended, tail = follow(order, write, say, keep=keep)
     if not has_ended:
         summary = 'Background command "%s" can no longer be followed: %s did not answer for a day. Whether it still runs there, or how it ended, is not known' \
             % (name, where)

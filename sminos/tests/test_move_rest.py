@@ -239,6 +239,45 @@ class Stop(Rig):
         with mock.patch.object(R, "_table", lambda: next(tables)), mock.patch.object(R, "started", lambda pid: "now"):
             self.assertEqual(R._pinned(table, [7, 8]), {8: "now"})
 
+    def test_a_command_that_ended_after_the_answer_is_said_to_have(self):
+        ended = {"taskId": "b9", "kind": "shell", "status": "completed", "description": "x", "command": "y", "endedAt": "1970-01-01T00:00:02.000Z"}
+        ledger = mock.Mock(jobs_body=lambda _: [ended, {**ended, "taskId": "b8", "endedAt": "1970-01-01T00:00:00.500Z"}])
+        said = "<task-notification>\n<task-id>b9</task-id>\n<status>completed</status>\n</task-notification>"
+        self.write(self.transcript, {"type": "queue-operation", "operation": "enqueue", "content": said})
+        self.write(self.transcript, {"type": "queue-operation", "operation": "enqueue", "content": said.replace("b9", "b8")})
+        ask = self.ask
+        with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)), \
+                mock.patch.object(R, "ask", lambda *a, **k: {**ask(*a, **k), "since": 1000}):
+            self.assertEqual([(u["loop"], u["from"], u["text"]) for u in R.state(self.session, self.op)["unread"]], [("a1", "b9", said)])
+            self.write(self.agent, {"type": "user", "message": {"role": "user", "content": said}})
+            self.write(self.agent, self.rows[self.agent])
+            self.assertEqual(R.state(self.session, self.op)["unread"], [], "its loop has read it")
+
+    def test_what_is_there_and_cannot_be_read_is_not_taken_for_nothing(self):
+        self.frozen()
+        with open(R._note_path(self.op)) as f:
+            whole = f.read()
+        with open(R._note_path(self.op), "w") as f:
+            f.write("{")
+        with mock.patch.object(R.time, "sleep"), self.assertRaisesRegex(R.Refused, "cannot be read"):
+            R.thaw(self.session, self.op)
+        os.unlink(R._note_path(self.op))
+        with self.assertRaisesRegex(R.Refused, "stands frozen"):
+            R.thaw(self.session, self.op)
+        with open(R._note_path(self.op), "w") as f:
+            f.write(whole)
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
+        path = os.path.join(os.path.dirname(R._note_path(self.op)), "caught.json")
+        with open(path, "w") as f:
+            f.write("[{")
+        with mock.patch.object(R.time, "sleep"), self.assertRaisesRegex(R.Refused, "caught.json cannot be read"):
+            R.stop(self.session, self.op)
+        with open(path, "w") as f:
+            json.dump([{"text": "late", "at": 1500}], f)
+        self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
+        with mock.patch.object(R.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "")), self.assertRaisesRegex(R.Refused, "could not be listed"):
+            R._table()
+
     def test_what_was_caught_after_the_last_answer_is_kept(self):
         path = os.path.join(os.path.dirname(R._note_path(self.op)), "caught.json")
         os.makedirs(os.path.dirname(path))
@@ -285,7 +324,7 @@ class Stop(Rig):
         said = {"loop": "a1", "kind": "notice", "from": "b9", "text": "ended"}
         ask = self.ask
         with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)), \
-                mock.patch.object(R, "_ended_unread", lambda t, task: "ended"):
+                mock.patch.object(R, "_ended_unread", lambda t, task, own: "ended"):
             self.assertEqual([(u["loop"], u["from"]) for u in R.state(self.session, self.op)["unread"]], [("a1", "b9")])
             with mock.patch.object(R, "ask", lambda *a, **k: {**ask(*a, **k), "unread": [said]}):
                 self.assertEqual(R.state(self.session, self.op)["unread"], [said])
@@ -386,6 +425,25 @@ class Bare(Rig):
         self.assertIn("sleep 67", [p["command"] for p in got["left"]])
         self.assertIn("67", self.alive())
         self.assertFalse({"61", "68"} & self.alive(), "what the engine reads is its own")
+
+
+class Runs(Rig):
+    """Asked while the session works: a background command, and one a call is waiting for."""
+    extra = ("true shell-snapshots/snapshot-x && eval 'sleep 71; echo done' && pwd -P >| /dev/null",)
+
+    def test_what_a_stop_now_would_leave_running(self):
+        ask = self.ask
+        call = {"id": "t", "tool": "Bash", "what": "sleep 71; echo", "begun": True}
+        with mock.patch.object(R, "ask", lambda *a, **k: {"loops": [{**x, "calls": [call]} for x in ask(*a, **k)["loops"]]}):
+            got = R.running(self.session)
+        self.assertEqual([(c["task"], c["loop"]) for c in got["commands"]], [("b1", "main")])
+        self.assertLess(abs(got["commands"][0]["since"] - time.time()), 60)
+        self.assertEqual((got["unknown"], got["monitors"]), ([], []))
+        self.assertIn("60", self.alive())
+        self.engine.kill()
+        self.engine.wait()
+        with self.assertRaisesRegex(R.Refused, "does not run"):
+            R.running(self.session)
 
 
 class Again(unittest.TestCase):

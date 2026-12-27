@@ -201,6 +201,19 @@ class Files(Home):
             self.assertEqual((got["running"], got["tree"], got["done"], got["main"], [a["state"] for a in got["agents"]], got["commands"]),
                              (is_running, False, False, "held", ["held"], {}))
 
+    def test_the_mover_that_heard_done_leaves_word_that_the_move_is_over(self):
+        G.write(self.session, "op1", self.plan([MAIN]))
+        path, settled = (os.path.join(G.folder(self.session), n) for n in ("revival.json", "settled"))
+        with mock.patch.object(S, "running_now", lambda s: {"pid": 1}):
+            for now, is_over in (({"pid": 1, "tree": True}, False), ({"pid": 2, "tree": True, "done": True}, False), ({"pid": 1, "tree": True, "done": True}, True)):
+                S.write_json(path, now)
+                G.revival(self.session, "op1")
+                self.assertEqual(os.path.exists(settled), is_over)
+            with open(path, "w") as f:
+                f.write("{")
+            with self.assertRaisesRegex(G.Refused, "cannot be read"):
+                G.revival(self.session, "op1")
+
     def transcript(self, *rows):
         path = os.path.join(self.dir, "p", self.session + ".jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -221,8 +234,13 @@ class Files(Home):
         other = os.path.join(self.dir, "other.jsonl")
         open(other, "w").close()
         os.symlink(other, link)
-        self.assertEqual(G.age_transcripts(path), {"aged": 2})
-        self.assertLess(max(os.stat(f).st_mtime for f in files), time.time() - G.YOUNG)
+        with open(other, "w") as f:
+            f.write("a row\n")
+        self.assertEqual(G.age_transcripts(path), {"aged": 3})
+        # The engine starts one it reaches by a link too: what is there now is this session's own copy, as old as the rest.
+        self.assertLess(max(os.stat(f).st_mtime for f in [*files, link]), time.time() - G.YOUNG)
+        with open(link) as f:
+            self.assertEqual((f.read(), os.path.islink(link)), ("a row\n", False))
         self.assertGreater(os.stat(other).st_mtime, time.time() - 60, "another session's transcript is not touched")
         self.assertEqual(G.age_transcripts(path), {"aged": 0})
         os.utime(files[0])
@@ -249,6 +267,52 @@ class Files(Home):
             who["session"] = "another"
             with self.assertRaisesRegex(G.Refused, "is session another"):
                 G.proof(self.session, "op1")
+
+
+class Prove(Home):
+    """The trial's session, whose launcher, stop and removal are stand-ins."""
+
+    def setUp(self):
+        super().setUp()
+        self.ran, self.is_up, self.launch = [], False, lambda: (_ for _ in ()).throw(subprocess.TimeoutExpired("claude", 60))
+        self.stuck = 0
+        for obj, name, value in ((G, "_claude", self.claude), (G, "LATE_S", 0.1), (G, "OVER_S", 5), (S, "absent_now", lambda s: not self.is_up),
+                                 (S, "running_now", lambda s: {"pid": 1} if self.is_up else None), (R, "_is_listed", lambda note: False), (S, "config_dir", lambda: self.dir)):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def claude(self, args, cwd, config, timeout=60):
+        self.ran.append(args[0])
+        if args[0] == "--bg":
+            self.is_up = True
+            return self.launch()
+        if args[0] == "stop":
+            self.stuck -= 1
+            self.is_up = self.is_up and self.stuck >= 0
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def gates(self):
+        root = os.path.join(S.root(), "gate")
+        return [n for n in os.listdir(root) if os.path.exists(os.path.join(root, n, "closed"))] if os.path.isdir(root) else []
+
+    def test_one_whose_launcher_gave_no_word_is_ended_too(self):
+        self.stuck = 2
+        got = G.prove(self.dir)
+        self.assertFalse(got["holds"])
+        self.assertGreaterEqual(self.ran.count("stop"), 3)
+        self.assertEqual((self.is_up, self.gates()), (False, []))
+
+    def test_one_that_does_not_end_stays_held_until_the_next_check(self):
+        self.stuck = 99
+        with mock.patch.object(G, "OVER_S", 0):
+            self.assertIn("could not be ended", G.prove(self.dir)["why"])
+        self.assertEqual(len(self.gates()), 1)
+        note = os.path.join(S.root(), "gate", self.gates()[0], "trial.json")
+        self.stuck = 0
+        S.write_json(note, {**S.json_at(note), "by": {"pid": 1, "start": "another time"}})
+        G.prove(self.dir)
+        self.assertEqual(self.gates(), [])
 
 
 class Follow(Home):
@@ -344,6 +408,22 @@ class Follow(Home):
         self.assertIn("out.txt", end["result"])
         with open(self.copy) as f:
             self.assertEqual(f.read(), "made\n")
+
+    def test_the_log_that_came_along_stays_until_the_same_has_come_from_the_other_machine(self):
+        _, order = self.command("echo one; echo two; sleep 1; echo three")
+        os.makedirs(os.path.dirname(self.copy))
+        with open(self.copy, "w") as f:
+            f.write("one\ntwo\n")
+        open(self.down, "w").close()
+        open(os.path.join(self.gate, "live"), "w").close()
+        p = self.run_order(order)
+        time.sleep(1)
+        with open(self.copy) as f:
+            self.assertEqual(f.read(), "one\ntwo\n", "the other machine has not answered yet")
+        os.unlink(self.down)
+        p.communicate(timeout=20)
+        with open(self.copy) as f:
+            self.assertEqual(f.read(), "one\ntwo\nthree\n")
 
     def test_a_command_whose_output_went_elsewhere(self):
         _, order = self.command("sleep 1")
