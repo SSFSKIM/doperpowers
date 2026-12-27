@@ -798,7 +798,7 @@ class Store(fleet.Fleet):
                 if (w["job"], w["attempt"]) == (row["id"], row["attempt"]):
                     return w["id"]
 
-    def _ticket(self, row, path, start=True):
+    def _ticket(self, row, path):
         job, n, machine = row["id"], row["attempt"], row["machine"]
         expires = int(self.clock()) + 600
         self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
@@ -820,8 +820,6 @@ class Store(fleet.Fleet):
             if self._is(m) == "off":
                 if not m["config"]["permissions"].get("start") or m["config"]["cloud"]["account"] not in self.accounts:
                     fail(410, "gone", f"{path} is on {machine}, which is switched off and which the pool may not start.")
-                if not start:
-                    return f"{machine} is switched off and has {path}; it is not started for background work"
                 paused = (m["power"] or {}).get("paused", 0)
                 if paused > self.clock():
                     return f"{machine} has {path} and could not be started: {m['power'].get('error', '')[:200]}. It is tried again"
@@ -860,7 +858,7 @@ class Store(fleet.Fleet):
             elif prev["state"] != "finished" or prev["end"]["exit"] != 0:
                 fail(410, "gone", f"Job {prev['id']} did not succeed.")
             if dep.get("path") is not None:
-                ticket = self._ticket(prev, dep["path"], start=not s.get("background"))
+                ticket = self._ticket(prev, dep["path"])
                 if not isinstance(ticket, dict):
                     text = (f"Keeping {dep['path']}." if not ticket else ticket + "." if ticket != "starting" else
                             f"Starting {prev['machine']}, which has {dep['path']}.")

@@ -65,7 +65,7 @@ class _Request:
         # Neither kind of memory gets this discount. A job can still peak.
         share = GPU_PRIOR if gpu is None else min(1, max(.1, gpu * 1.15))
         return _Demand(j.id, cores, n["gb"], share if n.get("gpu") else 0,
-                       n.get("gpu_gb") or 4, n.get("risky", False), n.get("alone", False))
+                       n.get("gpu_gb") or 4, n.get("risky", False), n.get("alone", False), j.submission.get("background", False))
 
 
 @dataclass(slots=True)
@@ -77,6 +77,7 @@ class _Demand:
     gpu_gb: float
     risky: bool
     alone: bool
+    aside: bool = False
 
 
 @dataclass(slots=True)
@@ -88,9 +89,11 @@ class _Span:
     cards: dict
     occupants: tuple = ()
     alone: bool = False
+    aside: float = 0        # processors of background work, which its runner gives next to none when others want them
 
     def take(self, d, card):
         self.cores -= d.cores
+        self.aside += d.cores * d.aside
         self.gb -= d.gb
         self.alone |= d.alone
         self.occupants += ((d, card),)
@@ -104,7 +107,7 @@ class _Span:
             return "alone"
         if d.gb > self.gb:
             return "memory"
-        if d.cores > self.cores + 1e-8:
+        if d.cores > self.cores + (0 if d.aside else self.aside) + 1e-8:
             return "cores"
         if card is not None:
             free, gb, count = self.cards[card]
@@ -119,6 +122,8 @@ class _Span:
             return [u.job for u, c in self.occupants if c == card]
         if kind == "alone" and not d.alone:
             return [u.job for u, _ in self.occupants if u.alone]
+        if kind == "cores" and not d.aside:
+            return [u.job for u, _ in self.occupants if not u.aside]
         return [u.job for u, _ in self.occupants]
 
 
@@ -250,7 +255,7 @@ class _Calendar:
         i = bisect_left(spans, when, key=lambda s: s.start)
         if i == len(spans) or spans[i].start != when:
             s = spans[i - 1]
-            spans.insert(i, _Span(when, s.cores, s.gb, s.cards.copy(), s.occupants, s.alone))
+            spans.insert(i, _Span(when, s.cores, s.gb, s.cards.copy(), s.occupants, s.alone, s.aside))
         return i
 
     def book(self, start, end, d, card):

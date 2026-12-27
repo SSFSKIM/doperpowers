@@ -203,7 +203,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
   ten minutes earlier.
 - Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by their figure before; for
-  memory and GPU memory always by their limit. Load not from the pool is taken off first.
+  memory and GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
+  free for foreground work, which its runner puts before it.
 - Expected length: the job's history, else its limit, else the project's median. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".
 - Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
@@ -320,7 +321,7 @@ is committed before the first request, a machine has at most one open, and it st
   one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping.
 - **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
   `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
-  the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for that some machine there could run. By hand,
+  the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,
   `down --delete --force` skips the consent.
 
 **A confirmed loss**: the machine has not been heard for 45 s and the cloud has said twice, 15 s apart, that it is off or not there; or a full report with another boot id does not carry the attempt on. A suspended machine is

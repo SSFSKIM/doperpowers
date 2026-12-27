@@ -98,15 +98,26 @@ class Cost(Record):
         self.assertEqual((m["on_h"], m["jobs_h"], m["idle_h"], m["off_h"], m["off_cost"], m["cores"]), (4, 2, 2, 10, {"USD": 1}, [8.5, 16]))
 
     def test_the_times_add_up_and_only_what_lies_in_them_counts(self):
-        self.machine("one", made=-60)
+        self.machine("one", made=-60, kind="big")
         self.billed("one", 0, 5 * H)
         self.job("one", H, 4 * H)
         parts = [self.report(a * H, b * H)["cost"]["USD"] for a, b in ((0, 2), (2, 5), (0, 5))]
         self.assertEqual([p["jobs"] for p in parts], [2, 4, 6])
         self.assertEqual(self.report(-H, 5 * H)["cost"]["USD"]["total"], 10.0333)         # with the minute before it was first seen
 
+    def test_a_machine_added_by_hand_costs_the_pool_nothing_before_that(self):
+        self.machine("one", made=-9 * 24 * H, on=[(-2 * H, H)])
+        self.billed("one", 0, H)
+        m, = self.report(-7 * 24 * H, H)["machines"]
+        self.assertEqual((m["on_h"], m["unpriced_h"], m["cost"]), (3, 2, {"USD": 2}))        # what it told before its price was known
+
+    def test_one_the_pool_made_has_no_time_before_it_was_made(self):
+        self.machine("one", made=30, kind="big", on=[(0, H)])         # a sample stands for its whole minute
+        self.billed("one", 40, None)
+        self.assertEqual(self.report(-H, H)["unpriced"], [])
+
     def test_an_hour_begun_is_a_whole_one_where_the_cloud_says_so_and_only_in_the_time_it_ended_in(self):
-        self.machine("one", power="gone", made=0)
+        self.machine("one", power="gone", made=0, kind="big")
         self.billed("one", 30, 90 * M, price=dict(USD, currency="EUR", hourly=True, stops=False, on=1.0, off=1.0))
         self.job("one", 0, 90 * M)
         self.assertEqual(self.report()["cost"], {"EUR": dict(total=2, jobs=1.5, idle=.5, off=0)})

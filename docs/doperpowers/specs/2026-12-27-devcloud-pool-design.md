@@ -37,8 +37,9 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) Phase 1 built (coordinator, planner, runner, client), one review at high with its fixes.
 - [x] (2026-12-27) The coordinator has its machine; its record is copied to an always-on Mac every minute.
 - [x] (2026-12-27) Phase 1: first release (devcloud 0.21.1).
-- [x] (2026-12-27) Phase 2: growth, shrinking, reruns, cost, `report` (devcloud 0.22.0), tried on a real account of Hetzner; the Google provider
-      has not met its real API yet.
+- [x] (2026-12-27) Phase 2: growth, shrinking, reruns, cost, `report` (devcloud 0.22.0), tried on real accounts of Hetzner
+      and Google.
+- [x] (2026-12-27) The pool takes jobs of two projects and makes machines for them (devcloud 0.23).
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
@@ -178,7 +179,8 @@ never with a guess.
 - No clock bookings. `--alone` waits for its turn and then has the machine, of one kind when a kind is named, so that timings
   compare. `hold <machine>` is for measuring by hand and ends by itself when unused: it is a job that runs alone there and does
   nothing but look whether the machine is used.
-- Background work takes what is left and stands aside for foreground.
+- Background work takes what is left and stands aside for foreground: its processors count as free for foreground, its memory
+  does not.
 - On Linux a job runs inside its own limits, so an overrun of memory ends that job alone, and the record says that this is
   what happened. macOS has no such enforcement: there the runner measures, and ends a job that exceeds its figure.
 - A GPU fault ends everybody's work on that card and cannot be contained. So a program not yet seen to run clean on a card is
@@ -196,9 +198,10 @@ never with a guess.
 
 No money limit and no approval. In their place, rules that stop runaway, each binding:
 
-- A new machine must answer waiting foreground work that neither the running nor the starting machines can take in time.
-  Background work, a continuation, and a request no machine kind could satisfy never start one; the last is refused at
-  submission.
+- A new machine must answer waiting work that neither the running nor the starting machines can take in time. For background
+  work there is one at a time, and only while no foreground work asks for one. (Until 27 December it started none; hundreds of
+  core-hours of renders that nobody waits for by the minute showed that they would then never run.) A continuation and a request
+  no machine kind could satisfy never start one; the latter is refused at submission.
 - The intent to create is committed before the request is sent, and the machine's name and label carry the intent's id. An
   unclear answer is not a failure, and a listing without the machine is not either: until the cloud has said that the request
   failed or the machine is found, its capacity counts as starting, and only a request that cannot make a second machine (the
