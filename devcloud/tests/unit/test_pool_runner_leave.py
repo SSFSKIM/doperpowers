@@ -339,6 +339,22 @@ class Store(unittest.TestCase):
     def paths(self):
         return [urllib.parse.parse_qs(call.args[3].partition("?")[2])["path"][0] for call in self.sent.call_args_list]
 
+    def test_short_of_room_the_old_outputs_go_to_the_coordinator_first(self):
+        r, free = self.runner(), [20]
+        r.config["disk_wanted_gb"] = 60
+        for job, ago in ((1, 9 * 3600), (2, 8 * 3600), (3, 7 * 3600), (4, 2 * 3600), (5, 60)):
+            self.ended(r, job, f"of {job}", ago=ago)
+        r.keeping = {"2-1": {"of 2"}}
+        changed = r.changed
+        r.changed = lambda a: (changed(a), setattr(a, "told", a.version), free.__setitem__(0, free[0] + gained))
+        with mock.patch.object(loop.machine, "disk_free", lambda _: free[0]):
+            for gained, expected in ((70, ["of 1"]), (1, ["of 1", "of 3", "of 4"])):
+                free[0] = 20
+                r.send_off()
+                self.assertEqual(self.paths(), expected)
+        self.assertEqual([(a.at / "out").exists() for a in r.attempts.values()], [False, True, False, False, True])
+        self.assertEqual(r.attempts["1-1"].outputs, [])
+
     def test_what_is_owed(self):
         r = self.runner()
         for job, ago in ((1, 4 * DAY), (2, 4 * DAY), (3, DAY)):

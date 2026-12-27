@@ -1021,9 +1021,18 @@ class Store(fleet.Fleet):
             workspaces = [dict(w, busy=True) if held.get((m["name"], w["id"]), 0) is None else w
                           for w in m["workspaces"] or []]
             yield Machine(m["name"], facts, m["load"] or {}, projects, cfg["state"],
-                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]),
+                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]), emptied=self._emptied(m["name"]),
                           reserved={ws for host, ws in held if host == m["name"]}, ready=ready, away=away,
                           goes=bool(cfg.get("cloud") and (cfg["permissions"].get("stop") or cfg["permissions"].get("delete"))))
+
+    def _emptied(self, machine):
+        since = 0
+        for granted, alone in self._run("SELECT a.granted,json_extract(j.submission,'$.needs.alone') FROM attempts a JOIN jobs j ON j.id=a.job "
+                                        "WHERE a.machine=? ORDER BY a.granted DESC,a.rowid DESC", machine):
+            if not alone:
+                break
+            since = granted
+        return since
 
     def tick(self):
         with self._tx():

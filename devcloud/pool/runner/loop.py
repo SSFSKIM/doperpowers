@@ -33,6 +33,8 @@ FORGOTTEN = f"what is left of a job is kept for {wire.KEEP_ENDED_S // 86400} day
 # it, and what is added. On 27 December jobs used 15 % of the memory, all of it was kept for them, and others waited with a third of the
 # processors idle.
 SETTLED = {True: (180, 1.5, .5), False: (480, 2, 2)}
+REFETCHED_S = 1200        # and how long at least before build trees go for it: it may have come from another continent
+OLD_OUTPUT_S = 6 * 3600   # when an output is seldom asked for any more: of 1700 that jobs asked for, 9 in 10 were under 5 hours old
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
@@ -526,7 +528,7 @@ class Runner:
             with self.lock:
                 if a.stopped.is_set():
                     raise Stopped()
-                short = machine.disk_free(self.base) < machine.disk_wanted(self.base)
+                short = machine.disk_free(self.base) < self.disk_wanted()
                 w = self.spaces.choose(a.grant, a.key, time.time(), short)
                 if not w and (made_room or not short):
                     w = self.spaces.make(a.grant, a.key, time.time())
@@ -545,7 +547,7 @@ class Runner:
         if here and (here.at / "out" / path).exists():
             outputs.copy(here.at / "out" / path, tree, path, a.stopped)
             return
-        if machine.disk_free(self.base) < machine.disk_wanted(self.base):       # no room for a second copy
+        if machine.disk_free(self.base) < self.disk_wanted():       # no room for a second copy
             return self.fetch(a, given, name, tree, path)
         with self.from_elsewhere(a, f"{given['job']}-{given['attempt']}-{wire.digest(path)[:16]}") as kept:
             if not os.path.lexists(kept / path):
@@ -575,9 +577,11 @@ class Runner:
                 if not turn[1]:
                     del self.fetching[key]
 
-    def drop_fetched(self, unused_s):
-        """What nobody asked for in that time goes. It is still where it came from."""
-        for at in list(self.fetched_at.iterdir()):
+    def drop_fetched(self, unused_s, short=False):
+        """What nobody asked for in that time goes, `short`: until there is room. It is still where it came from."""
+        for at in sorted(self.fetched_at.iterdir(), key=lambda at: at.lstat().st_mtime):
+            if short and self.roomy():
+                return
             with self.lock:
                 if at.name in self.fetching or time.time() - at.lstat().st_mtime < unused_s:
                     continue
@@ -880,7 +884,7 @@ class Runner:
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
                     "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(free_gb, 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
-                            "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
+                            "disk_wanted_gb": round(self.disk_wanted(), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
 
     def card_gb(self, c):
@@ -1272,8 +1276,7 @@ class Runner:
 
     def make_room(self):
         with self.room_lock:
-            if not self.roomy():
-                self.drop_fetched(0)
+            self.drop_fetched(REFETCHED_S, short=True)
             for a in sorted(list(self.attempts.values()), key=lambda a: (a.job, a.attempt)):
                 if self.roomy():
                     return
@@ -1291,28 +1294,53 @@ class Runner:
                         gone = self.spaces.drop(idle[0])
                     say(f"{gone.name[6:]} is deleted to make room")
                     outputs.delete(gone)
+            self.drop_fetched(0, short=True)
 
-    def roomy(self):
-        return machine.disk_free(self.base) >= machine.disk_wanted(self.base)
+    def disk_wanted(self):
+        """What is to stay free, in GB: `disk_wanted_gb` of its config where others need the room."""
+        return float(self.config.get("disk_wanted_gb") or machine.disk_wanted(self.base))
 
-    def expire(self, a):
-        """The attempt's outputs go, and whoever asks for one is told so."""
+    def roomy(self, times=1.0):
+        return machine.disk_free(self.base) >= times * self.disk_wanted()
+
+    def send_off(self):
+        """Outputs that are seldom asked for any more go to the coordinator's disk, from where whoever wants one gets it: the old
+        ones before room is made of build trees, younger ones when that was not enough."""
+        for old, times in (OLD_OUTPUT_S, 1.5), (OLD_OUTPUT_S / 6, 1.0):
+            for a in sorted((a for a in list(self.attempts.values()) if a.state == "ended" and a.outputs), key=lambda a: a.end["ended"] or 0):
+                if self.roomy(times):
+                    return
+                ended = a.end["ended"] or 0
+                if not old < time.time() - ended < wire.KEEP_OUTPUT_S or a.key in self.keeping:
+                    continue
+                if why := self.leaving.send_off(a):
+                    say(f"{a.key}: its outputs stay here: {why}")
+                    return
+                self.expire(a, ended + wire.KEEP_OUTPUT_S)
+
+    def expire(self, a, there_until=None):
+        """The attempt's outputs go from here, and whoever asks for one is told so, or has it from the coordinator until then."""
         with a.kept_at:
             if not a.outputs or a.key in self.keeping:
                 return
-            until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+            until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(there_until))
             a.not_kept = {**a.not_kept, **dict.fromkeys(a.outputs, f"kept until {until}")}
             a.outputs = []
             wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
+            self.changed(a)
+            for _ in range(60 if there_until else 0):       # until the coordinator sends nobody here for it any more
+                if a.told == a.version:
+                    break
+                time.sleep(.5)
             outputs.delete(a.at / "out")
-        self.changed(a)
 
     def housekeeping(self):
         self.drop_fetched(0)        # what a runner that was killed left here may be half of it
         for gone in [*self.retired_at.iterdir(), *(self.base / "ws").glob(".gone-*"), *(self.base / "repos").glob("*/.gone-*")]:
             outputs.delete(gone)
         while True:
-            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.make_room, lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
+            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.send_off, self.make_room,
+                         lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
                 try:
                     work()
                 except Exception:
