@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 
 import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
 import type { Scheduled } from './move-state'
-import { NOT_REPORTED, NO_REPORT } from './move-rest'
+import { NOT_REPORTED, NO_REPORT, owe } from './move-rest'
 import { runCli } from './run'
 
 /**
@@ -103,6 +103,8 @@ type GateState = {
   standIns: Map<string, { task: string }>
   /** Agents whose report goes to a parent the engine cannot name: by id, the parent. */
   detours: Map<string, string>
+  /** The reports being sent on to a parent as messages, by their text: owed to it already (takeReport). */
+  rerouted: Set<string>
   isReviving: boolean
   /** What reached the engine while the gate was closed, by this process or one before it: `caught.json` beside the gate. */
   caught?: { text: string; origin: string }[]
@@ -111,7 +113,7 @@ type GateState = {
   pid?: number
   failures: number
 }
-const fresh = (): GateState => ({ parked: new Set(), revived: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), isReviving: false, isGiving: false, failures: 0 })
+const fresh = (): GateState => ({ parked: new Set(), revived: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), rerouted: new Set(), isReviving: false, isGiving: false, failures: 0 })
 export let gating: GateState = fresh()
 export function resetGate() {
   gating = fresh()
@@ -238,7 +240,10 @@ async function readGate($: EngineInterface): Promise<Gate> {
       return { kind: 'none', session }
     }
     const revival = kept?.op === plan.op ? kept : emptyRevival(plan.op)
-    return { kind: 'gated', session, dir, phase: isClosed ? 'closed' : revival.done ? 'live' : 'reviving', plan, revival }
+    // Done is the word of the process that said it. Until the mover has heard it (`settled`, sminos_move_gate.revival), a process that
+    // takes the session over has yet to bring back what ended with that one; after, it is the session's next process, as any.
+    const isDone = revival.done && ((await $.fs.exists(`${dir}/settled`)) || [undefined, revival.pid].includes(await enginePid($)))
+    return { kind: 'gated', session, dir, phase: isClosed ? 'closed' : isDone ? 'live' : 'reviving', plan, revival }
   } catch (error) {
     if (isMoved) {
       return closed(`its gate cannot be read: ${errorText(error)}`)
@@ -381,7 +386,7 @@ async function enginePid($: EngineInterface): Promise<number | undefined> {
 /** A turn of main's is over: the one of its word to go on, once that is in. */
 export async function mainOver($: EngineInterface): Promise<void> {
   const gate = gating.gate
-  if (gate?.kind === 'gated' && gate.revival.main === 'prompted' && !gate.revival.done && gate.revival.isMainOver !== true) {
+  if (gate?.kind === 'gated' && gate.revival.main === 'prompted' && gate.revival.isMainOver !== true) {
     gate.revival.isMainOver = true
     await keep($, gate)
   }
@@ -390,17 +395,36 @@ export async function mainOver($: EngineInterface): Promise<void> {
 type Gated = Extract<Gate, { kind: 'gated' }>
 
 let keeping: Promise<void> = Promise.resolve()
-/** `revival.json`, whole or not at all: the mover reads it while this writes. One write after the other, each of what stands by then. */
+/** The gate whose record the last write did not bring to disk, while it is tried again. */
+let unkept: Gated | undefined
+/**
+ * `revival.json`, whole or not at all: the mover reads it while this writes. One write after the other, each of what stands by
+ * then. The mover waits for what it says, so one that fails is made again until one lands.
+ */
 function keep($: EngineInterface, gate: Gated): Promise<void> {
   keeping = keeping.then(async () => {
     try {
       gate.revival.pid = await enginePid($)
       await writeWhole($, `${gate.dir}/revival.json`, JSON.stringify(gate.revival, null, 1))
+      unkept = unkept === gate ? undefined : unkept
     } catch (error) {
       $.ui.log(`move: what became of the agents was not written: ${errorText(error)}`, { to: 'debug' })
+      if (unkept !== gate) {
+        unkept = gate
+        void keepAgain($, gate).catch(() => undefined)
+      }
     }
   })
   return keeping
+}
+
+async function keepAgain($: EngineInterface, gate: Gated) {
+  for (let tries = 0; unkept === gate && gating.gate === gate; tries++) {
+    await $.clock.sleep(Math.min(30_000, 1_000 * 2 ** tries))
+    if (unkept === gate && gating.gate === gate) {
+      await keep($, gate)
+    }
+  }
 }
 
 async function until($: EngineInterface, isSo: () => boolean, ms: number): Promise<boolean> {
@@ -495,6 +519,15 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
     return
   }
   const isSame = gating.pid !== undefined && revival.pid === gating.pid
+  if (!isSame) {
+    // One whose report is filed has reported, though the process ended before it could say so.
+    for (const a of plan.agents) {
+      const report = parsed<{ isLost?: boolean }>(await textAt($, `${gate.dir}/reports/${a.id}.json`).catch(() => undefined))
+      if (report !== undefined && report.isLost !== true) {
+        revival.agents[a.id] = { ...(revival.agents[a.id] ?? { state: 'on', tries: 0 }), hasReported: true }
+      }
+    }
+  }
   const isOver = (f: AgentFate | undefined) => f !== undefined && (f.hasReported === true || (isSame && (f.state === 'on' || f.state === 'waiting')))
   const isDue = (a: PlanAgent): boolean => !isOver(revival.agents[a.id]) || plan.agents.some((b) => b.parent === a.id && isDue(b))
   const agents = [...plan.agents].sort((a, b) => a.depth - b.depth).filter(isDue)
@@ -517,6 +550,7 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
     await $.fs.remove(`${gate.dir}/live`).catch(() => undefined)
   }
   revival.tree = false
+  revival.done = false
   revival.commands = stood
   for (const a of agents) {
     delete revival.agents[a.id]
@@ -903,7 +937,7 @@ async function watch($: EngineInterface, gate: Gated, agents: PlanAgent[], said:
 async function endWait($: EngineInterface, gate: Gated, agent: PlanAgent, fate: AgentFate): Promise<boolean> {
   if (gate.revival.commands[`report-${agent.id}`]?.id !== undefined) {
     const name = agent.description ?? agent.id
-    const report = { status: 'failed', task: agent.id, summary: `Agent "${name}" did not go on after this session's move`, result: `${fate.why}. MessageAgent to ${agent.id} may still bring it back with its context.` }
+    const report = { isLost: true, status: 'failed', task: agent.id, summary: `Agent "${name}" did not go on after this session's move`, result: `${fate.why}. MessageAgent to ${agent.id} may still bring it back with its context.` }
     if (!(await writeWhole($, `${gate.dir}/reports/${agent.id}.json`, JSON.stringify(report)).then(() => true, () => false))) {
       return false
     }
@@ -1034,11 +1068,18 @@ export async function takeReport($: EngineInterface, agentId: string, to: string
     return false
   }
   if (!isFollowed) {
-    const r = await $.session.send({ to: { agentId: parent }, text: `${report.summary}. Its report:\n${text}` })
+    // Delivered is not read: that is told by the row of the parent's that brings it (rowShows, tookIn).
+    const lead = `${report.summary}. Its report:`
+    const words = `${lead}\n${text}`
+    const loop = loopOf(parent)
+    gating.rerouted.add(words)
+    owe(loop, { kind: 'message', mark: lead, text: words, from: agentId })
+    const r = await $.session.send({ to: { agentId: parent }, text: words }).catch(() => ({ isDelivered: false }))
+    gating.rerouted.delete(words)
     if (!r.isDelivered) {
+      loop.owed = loop.owed.filter((o) => o.text !== words)
       return false
     }
-    await tookIn($, [agentId])
   }
   // Its next report, should somebody start it again, is main's or whoever's asked for it.
   if (fate !== undefined) {
@@ -1052,7 +1093,7 @@ export async function takeReport($: EngineInterface, agentId: string, to: string
 /** A loop has read these, by the engine's ids: an agent's report, or the end of a stand-in. Of use to a process that takes the revival up. */
 export async function tookIn($: EngineInterface, ids: string[]): Promise<void> {
   const gate = gating.gate
-  if (ids.length === 0 || gate?.kind !== 'gated' || gate.revival.done) {
+  if (ids.length === 0 || gate?.kind !== 'gated') {
     return
   }
   const { revival } = gate

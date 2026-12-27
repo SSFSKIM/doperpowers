@@ -4,7 +4,7 @@ import { movingRefusal } from '../../hooks/mods/move'
 import { PARKED } from '../../hooks/mods/move-gate'
 import type { Plan, Revival } from '../../hooks/mods/move-gate'
 import { NOT_REPORTED, ended, notRun } from '../../hooks/mods/move-rest'
-import { loopOf, moving } from '../../hooks/mods/move-state'
+import { loopOf, moving, writeList } from '../../hooks/mods/move-state'
 import { HOME, OP, SID, gateFile, markerFile, moveHarness } from './move-harness'
 
 tier('user')
@@ -142,6 +142,79 @@ describe('coming to rest', () => {
     await h.start()
     await h.op('move-rest', REST)
     expect((await h.op('move-state', { sealMs: 1_000 })).result?.scheduled).toEqual([{ id: 'a', prompt: 'remind', isRecurring: false, at: 5 }])
+  })
+
+  test('a call that was answered never runs afterwards, whatever becomes of the move', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.turn(undefined, 'go')
+    let run: () => Promise<Record<string, unknown>> = async () => ({})
+    let isRun = false
+    const e = { tool: 'Bash', tool_use_id: 'toolu_01late', command: 'rm x' }
+    let end: (r: unknown) => void = () => undefined
+    const said = h.raise('tool.call', e, async () => {
+      run = () => h.raise('tool.run', e, () => ((isRun = true), { text: 'ran' }))
+      return new Promise((resolve) => (end = resolve))
+    })
+    await h.settle()
+    await h.op('move-rest', REST)
+    expect(await said).toEqual({ deny: notRun('bee') })
+    await h.op('move-release')
+    expect(await run()).toEqual({ deny: notRun('bee') })
+    expect(isRun).toBe(false)
+    end({ text: '' })
+    await h.settle()
+    // Another call of that id is none of its business.
+    expect(await run()).toEqual({ text: 'ran' })
+  })
+
+  test('no number of a monitor\'s events pushes out what somebody waits for, nor does one stand for its end', async () => {
+    const h = moveHarness()
+    await h.start()
+    const watch = await h.call('Monitor')
+    await watch.end({ text: 'watching', result: { taskId: 'm1' } })
+    await h.raise('agent.report', { agentId: A, status: 'completed' }, () => ({ text: 'A is done' }))
+    const notice = (body: string) => `<task-notification>\n<task-id>m1</task-id>\n${body}\n</task-notification>`
+    for (let i = 1; i <= 250; i++) {
+      await h.append('queue', notice(`<event>tick ${i}</event>`))
+    }
+    await h.append('queue', notice('<status>completed</status>'))
+    expect(loopOf(undefined).owed.map((o) => o.kind)).toEqual(['report', 'event', 'event', 'event', 'event', 'event', 'notice'])
+    for (let i = 1; i <= 9; i++) {
+      await h.append('prompt', notice(`<event>tick ${i}</event>`))
+    }
+    expect(loopOf(undefined).owed.map((o) => o.kind)).toEqual(['report', 'notice'])
+  })
+
+  test('of two writers of a list at once the later one\'s stands', async () => {
+    const files = new Map<string, string>()
+    const waits: (() => void)[] = []
+    const fs = {
+      write: async (path: string, text: string) => {
+        if (waits.length === 0) {
+          await new Promise<void>((resolve) => waits.push(resolve))
+        }
+        files.set(path, text)
+      },
+      rename: async (from: string, to: string) => void files.set(to, files.get(from) as string),
+    }
+    const list = ['one']
+    const first = writeList({ fs } as never, '/x', list)
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    list.push('two')
+    const second = writeList({ fs } as never, '/x', list)
+    let isSecond = false
+    void second.then(() => (isSecond = true))
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve()
+    }
+    expect(isSecond).toBe(false)
+    waits[0]?.()
+    await first
+    await second
+    expect(files.get('/x')).toBe('["one","two"]')
   })
 
   test('under a seal not even what is unread lets a request go, until the seal is over', async () => {
@@ -460,8 +533,13 @@ describe('behind the gate', () => {
     await open(h)
     const sent = () => h.calls.filter((c) => c.op === 'send').map((c) => c.args as { to: { agentId: string }; text: string })
     const before = sent().length
+    h.queues.add(A)
     expect(await h.raise('agent.report', { agentId: B, status: 'completed' }, () => ({ text: 'B is done' }))).toEqual({ consumed: 'given to the agent that waits for it' })
     expect(sent().slice(before)).toMatchObject([{ to: { agentId: A }, text: expect.stringContaining('B is done') }])
+    // Sent on is not read: that it is once a row of A's brings it.
+    expect(revivalOf(h).read ?? []).toEqual([])
+    await h.append('prompt', sent()[before]?.text ?? '', A)
+    expect(revivalOf(h).read).toEqual([B])
     expect(await h.raise('agent.report', { agentId: B, status: 'completed' }, () => ({ text: 'again' }))).toEqual({ text: 'again' })
     expect(await h.raise('agent.report', { agentId: C, parentAgentId: B, status: 'completed' }, () => ({ text: 'C is done' }))).toEqual({ text: 'C is done' })
   })
@@ -521,6 +599,18 @@ describe('behind the gate', () => {
     await two.start()
     await two.pass(2_000)
     expect(texts(two)).toEqual(['main: moved'])
+  })
+
+  test('a state the mover waits for is written until it is there', async () => {
+    const h = moveHarness({ files: gated(plan({ agents: [], commands: [] })) })
+    await h.start()
+    h.failing.add(gateFile('revival.json'))
+    await open(h)
+    await h.pass(60_000, 1_000)
+    h.failing.clear()
+    expect(h.files.has(gateFile('revival.json'))).toBe(false)
+    await h.pass(31_000, 1_000)
+    expect(revivalOf(h)).toMatchObject({ done: true, main: 'prompted' })
   })
 
   test('what came behind the gate outlives the process that took it in', async () => {
@@ -628,7 +718,7 @@ describe('behind the gate', () => {
       ...over,
     })
     const taken = (r: Partial<Revival>, pid: number) => {
-      const files = gated(plan(), { [gateFile('revival.json')]: JSON.stringify(r), [gateFile(`reports/${C}.json`)]: '{}' })
+      const files = gated(plan(), { [gateFile('revival.json')]: JSON.stringify(r), [gateFile(`reports/${C}.json`)]: JSON.stringify({ isLost: r.agents?.[C]?.hasReported !== true }) })
       delete (files as Record<string, string>)[gateFile('closed')]
       return moveHarness({ files, pid })
     }
@@ -640,6 +730,29 @@ describe('behind the gate', () => {
       expect(h.spawned.map((s) => s.id)).toEqual([A, D, B, C])
       expect(h.shells.map((s) => [s.loop, s.command])).toEqual([[D, 'follow b1']])
       expect(revivalOf(h)).toMatchObject({ pid: 4001, tree: true, commands: { b1: { loop: D, id: 'bg1' } } })
+    })
+
+    test('by a second process after all had shown that they go on, until the mover has heard it; then it is any other process', async () => {
+      const files = () => ({ ...gated(plan(), { [gateFile('revival.json')]: JSON.stringify(half({ done: true, isMainOver: true, agents: { ...half().agents, [C]: { state: 'on', tries: 1 } } })) }) }) as Record<string, string>
+      for (const isHeard of [false, true]) {
+        const there = files()
+        delete there[gateFile('closed')]
+        const h = moveHarness({ files: { ...there, ...(isHeard && { [gateFile('settled')]: '' }) }, pid: 4001 })
+        await h.start()
+        expect(h.spawned.length === 0).toBe(true)
+        await h.pass(2_000)
+        expect(h.spawned.map((s) => s.id)).toEqual(isHeard ? [] : [A, D, B, C])
+        expect(revivalOf(h)).toMatchObject({ pid: 4001, done: isHeard, tree: true })
+      }
+    })
+
+    test('by a second process: one whose report was filed and not noted has reported', async () => {
+      const h = taken(half({ agents: { ...half().agents, [C]: { state: 'on', tries: 1, hasReported: true } } }), 4001)
+      h.files.set(gateFile('revival.json'), JSON.stringify(half({ agents: { ...half().agents, [C]: { state: 'on', tries: 1 } } })))
+      await h.start()
+      await h.pass(2_000)
+      expect(h.spawned.map((s) => s.id)).toEqual([A, D, B])
+      expect(h.shells.map((s) => s.command)).toContain('follow report-C')
     })
 
     test('by a second process: one that had reported is not, and the report its parent waited for is there again', async () => {
@@ -770,6 +883,7 @@ describe('behind the gate', () => {
     // A later process of the session, its move long done: one that did not come back then did not.
     await h.append('response', 'C goes on', C)
     await h.pass(2_000)
+    h.files.set(gateFile('settled'), '')
     const later = moveHarness({ files: Object.fromEntries(h.files), pid: 4001 })
     await later.start()
     await later.append('prompt', orphan)

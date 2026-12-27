@@ -79,9 +79,14 @@ export function limitOf(rest: Rest): number {
   return held === undefined ? rest.limitAt : Math.min(rest.limitAt, held + Math.max(0, rest.stallMs - STALL_MARGIN_MS))
 }
 
+/** What each cut call was answered with, by its id, until the engine is done with it: one that comes to run only then is not let. */
+export const answered = new Map<string, string>()
+
+/** The engine ends what a call still runs as its hook answers (a shell's command by SIGKILL, measured on 2.1.358). */
 function cutCall(call: MoveCall, how: 'not-run' | 'ended', words: string) {
   if (call.wasCut === undefined) {
     call.wasCut = how
+    answered.set(call.id, words)
     call.cut(words)
   }
 }
@@ -190,8 +195,10 @@ export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
     return
   }
   loop.owed.push({ ...item, steps: 0 })
-  if (loop.owed.length > 200) {
-    loop.owed.shift()
+  if (item.kind === 'event') {
+    // Only these may be dropped: the rest somebody waits for.
+    const old = loop.owed.filter((o) => o.kind === 'event' && o.from === item.from).slice(0, -EVENTS_KEPT)
+    loop.owed = loop.owed.filter((o) => !old.includes(o))
   }
   // A loop held for the move looks again: this is what it is let read.
   if (moving.rest !== undefined && item.kind !== 'event') {
@@ -216,6 +223,12 @@ function standsIn(row: string, words: string, isCut: boolean): number {
 /** A report shorter than this says little by itself: its agent's id must stand beside it. */
 const SHORT = 80
 
+/** How many of a monitor's events (not its end) a row holds, by the mark of its task. */
+const eventsIn = (row: string, mark: string) => (row.match(NOTIFICATION) ?? []).filter((n) => n.includes(mark) && isEvent(n)).length
+/** One task's notice; a row, or a record of the queue, may carry several, among other words. */
+export const NOTIFICATION = /<task-notification>[\s\S]*?<\/task-notification>/g
+export const isEvent = (notice: string) => notice.includes('<event>') && !notice.includes('<status>')
+
 /** A report known by what carries it (a hand-back's sender, a notification's task), or by the whole of its text: an id alone stands in any list of agents. */
 function showsReport(row: string, o: Owed): number {
   const carried = row.split(`from="${o.mark}"`).length + row.split(`<task-id>${o.mark}</task-id>`).length - 2
@@ -234,16 +247,19 @@ export function rowShows(loop: Loop, door: string, text: string, result = ''): s
   const times = (o: Owed) =>
     o.kind === 'report'
       ? showsReport(result === '' ? text : result, o)
-      : o.kind !== 'prompt'
-        ? text.split(o.mark).length - 1
+      : o.kind === 'event'
+        ? eventsIn(text, o.mark)
+        : o.kind !== 'prompt'
+        ? text.split(o.mark).length - 1 - eventsIn(text, o.mark)
         : door === 'tool-result'
           ? 0
           : standsIn(text, o.mark, o.text.length > o.mark.length)
   const left = new Map<string, number>()
   const shown: string[] = []
   loop.owed = loop.owed.filter((o) => {
-    const n = left.get(o.mark) ?? times(o)
-    left.set(o.mark, n - 1)
+    const key = `${o.kind === 'event'} ${o.mark}`
+    const n = left.get(key) ?? times(o)
+    left.set(key, n - 1)
     if (n > 0 && o.from !== undefined) {
       shown.push(o.from)
     }
@@ -281,9 +297,7 @@ export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'pa
     const loop = moving.loops.get(id)
     const info = byId.get(id)
     const calls = [...(loop?.calls ?? [])].filter((c) => c.wasCut === undefined).map(({ id: callId, tool, what, begun, since }) => ({ id: callId, tool, what, begun, ...(since !== undefined && { since }) }))
-    const owed = loop?.owed ?? []
-    const isOld = (o: Owed, i: number) => o.kind === 'event' && owed.slice(i + 1).filter((x) => x.kind === 'event' && x.from === o.from).length >= EVENTS_KEPT
-    const unread = owed.filter((o, i) => !isOld(o, i)).map(({ kind, text, from }) => ({ kind, text, ...(from !== undefined && { from }) }))
+    const unread = (loop?.owed ?? []).map(({ kind, text, from }) => ({ kind, text, ...(from !== undefined && { from }) }))
     let state: LoopView['state']
     if (loop !== undefined && loop.compacting > 0) {
       state = 'compacting'

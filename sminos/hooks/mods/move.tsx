@@ -6,7 +6,7 @@ import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
 import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
-import { NOT_REPORTED, STALL_MS, cutWaiting, fileCaught, firstHeld, hold, inTurn, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
+import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
 import { ORPHAN, gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
 
 /**
@@ -201,8 +201,11 @@ export function registerMoveCalls(on: On) {
       const isHooks = e.tool.startsWith('mcp__')
       const call: MoveCall = { id: e.tool_use_id ?? '', tool: e.tool, what: whatOf(e as Record<string, unknown>), begun: isHooks, cut, ...(isHooks && { since: Date.now() }) }
       loop.calls.add(call)
+      const run = next(e)
+      const over = () => void answered.delete(call.id)
+      void run.then(over, over)
       try {
-        const first = await Promise.race([next(e).then((result) => ({ result })), isCut.then((deny) => ({ deny }))])
+        const first = await Promise.race([run.then((result) => ({ result })), isCut.then((deny) => ({ deny }))])
         if ('deny' in first) {
           return { deny: first.deny }
         }
@@ -217,8 +220,9 @@ export function registerMoveCalls(on: On) {
       if (isOwn(e, next.origin)) {
         return next(e)
       }
-      if (moving.rest !== undefined && !isHand(e.tool)) {
-        return { deny: notRun(moving.rest.to) }
+      const said = e.tool_use_id === undefined ? undefined : answered.get(e.tool_use_id)
+      if (said !== undefined || (moving.rest !== undefined && !isHand(e.tool))) {
+        return { deny: said ?? notRun((moving.rest as Rest).to) }
       }
       for (const call of loopOf(e.agentId).calls) {
         if (call.id === e.tool_use_id) {
@@ -413,7 +417,7 @@ export function registerMove(on: On) {
 
   on('session.send', { text: /^/ }, async ($, e, next) => {
     const sent = await next(e)
-    if (sent.isDelivered && /^a[0-9a-f]{16}$/.test(e.to)) {
+    if (sent.isDelivered && !gating.rerouted.has(e.text) && /^a[0-9a-f]{16}$/.test(e.to)) {
       owe(loopOf(e.to), { kind: 'message', mark: markOf(e.text), text: e.text, ...(e.agentId !== undefined && { from: e.agentId }) })
     }
     return sent
@@ -477,9 +481,6 @@ export function registerMove(on: On) {
 const GATE_UNREAD = 'whether this session may act here is not known yet'
 const markOf = (text: string) => (text.trim().split('\n')[0] ?? '').slice(0, 200)
 
-/** One task's notice; a row, or a record of the queue, may carry several, among other words. */
-const NOTIFICATION = /<task-notification>[\s\S]*?<\/task-notification>/g
-
 /** A row's text with each task's notice in it as it is true here (move-gate.tsx), the rest as it was. */
 async function rewordEach($: EngineInterface, text: string): Promise<string> {
   let said = ''
@@ -502,7 +503,7 @@ function noteQueued(text: string, said = text) {
   if (moving.noticed.size > 500) {
     moving.noticed.delete(moving.noticed.values().next().value as string)
   }
-  owe(loopOf(owner === MAIN ? undefined : owner), { kind: text.includes('<event>') && !text.includes('<status>') ? 'event' : 'notice', mark: `<task-id>${id}</task-id>`, text: said, from: id })
+  owe(loopOf(owner === MAIN ? undefined : owner), { kind: isEvent(text) ? 'event' : 'notice', mark: `<task-id>${id}</task-id>`, text: said, from: id })
 }
 
 function taskStarted(agentId: string | undefined, result: { result?: unknown }) {
