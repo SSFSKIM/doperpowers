@@ -150,7 +150,7 @@ def parser():
     shows(p)
     p = verb("pool", "set up the coordinator and this Mac to use it, say which machines it may make, copy its record here, look for "
                      "machines the record doesn't know, or say how a project's jobs run",
-             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool profile [--file FILE]"
+             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] [--cache GB] | devcloud pool profile [--file FILE]"
                    " | devcloud pool backup|sweep [--install] | devcloud pool project <owner/repo> --toml FILE|none")
     p.add_argument("action", choices=("coordinator", "profile", "backup", "sweep", "project"))
     p.add_argument("target", metavar="ssh-target|owner/repo", nargs="?")
@@ -158,6 +158,8 @@ def parser():
     p.add_argument("--install", action="store_true", help="from now on by itself, on a Mac that is always on: backup every minute, sweep every ten")
     p.add_argument("--file", help="profile, sweep: another file than pool.toml in the private profile")
     p.add_argument("--listen", metavar="ADDRESS:PORT", help="else its tailnet address, port 8733")
+    p.add_argument("--cache", metavar="GB", type=float, help="coordinator: how much of its disk is for what jobs compiled, shared by all machines on the next "
+                                                             "port; 0 ends it, and without this it stays as it is")
     return top
 
 

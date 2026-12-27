@@ -171,6 +171,14 @@ class TestRecord(Pool):
             self.now += 10
         self.assertEqual(seen, [0, 0, first + 10, first + 10, 0])
 
+    def test_a_job_is_given_the_store_of_compiled_files(self):
+        self.assertNotIn("cache", self.grant())
+        self.report(ended(self.wait()["grants"][0]))
+        self.store.cache = "http://10.0.0.1:8734"
+        given = self.grant(project="test")["cache"]
+        self.assertEqual(given["url"], "http://10.0.0.1:8734/test")
+        self.assertTrue(wire.ticket_holds(self.store.cache_key(), "cache/test", given["token"], self.now + 86400))
+
     def test_what_the_machine_says_it_keeps_for_a_job_is_kept(self):
         grant, second = self.grant(), self.submit()
         self.assertEqual(self.states(second), ["queued"])

@@ -102,7 +102,8 @@ elif order["do"] == "runner":
     answer = {"said": program("pool.runner", "install").strip()}
 else:
     state = os.path.join(base, "state")
-    program("pool.coord", "install", "--dir", state, "--listen", order["listen"])
+    program("pool.coord", "install", "--dir", state, "--listen", order["listen"],
+            *(["--cache", str(order["cache"])] if order.get("cache") is not None else []))
     said = program("pool.coord", "admin", "--dir", state, "token", "client", order["client"]) if order["client"] else ""
     answer = {"token": (said.split() or [""])[-1]}
 print(json.dumps(answer))

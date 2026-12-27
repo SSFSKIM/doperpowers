@@ -67,7 +67,7 @@ def report(store, since, until):
         "machines": sorted(machines, key=lambda m: (-sum(m["cost"].values()), -m["on_h"], m["name"])),
         "unpriced": sorted(m["name"] for m in machines if m["unpriced_h"]),
         "projects": _by(runs, "project"), "sessions": _by(runs, "project", "by"),
-        "used": _used(past, machines), "made": _made(past), "waits": waits, "waste": wasted, "cards": _cards(runs), "copied": _copied(runs), "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
+        "used": _used(past, machines), "made": _made(past), "waits": waits, "waste": wasted, "cards": _cards(runs), "copied": _copied(runs), "compiled": _compiled(store.path / "cache-use.json", since, until), "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
         "starts": _starts(past), "failed_starts": _failed(past),
         "cut_short": [dict(job=r.job.id, name=r.job.name, project=r.job.project, machine=r.machine, h=r.h, cost=r.cost)
                       for r in runs if r.cut],
@@ -602,6 +602,16 @@ def _copied(runs):
             found[1] += 1
     return dict(gb=sum(gb for gb, _ in by.values()), most=[
         dict(project=project, name=name, by=who, gb=gb, runs=n) for (project, name, who), (gb, n) in sorted(by.items(), key=lambda b: -b[1][0])[:20]])
+
+
+def _compiled(at, since, until):
+    """What the store of compiled files was asked for and had, from the hours it wrote down (cache.py)."""
+    try:
+        hours = json.loads(at.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+    mine = [n for hour, n in hours.items() if since - 3600 < int(hour) < until]
+    return {k: sum(n.get(k, 0) for n in mine) for k in ("asked", "had", "came", "out", "into")} if mine else None
 
 
 def _named(past, change):
