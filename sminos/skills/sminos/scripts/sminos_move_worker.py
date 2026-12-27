@@ -506,7 +506,7 @@ def other_options(proof, options):
 
 class Source(Worker):
     wake = lease = waits = None
-    told, sent = 0.0, 0
+    carried_at, gone = 0.0, 0   # when the copy was last said to be how far, and what this try of it has sent
 
     def run(self):
         j = self.j
@@ -573,7 +573,7 @@ class Source(Worker):
         link went, or sent much, got somewhere, and what it sent stands: the time begins anew. `name` is its fault point."""
         lost = None
         while True:
-            began, self.sent = time.monotonic(), 0
+            began, self.gone = time.monotonic(), 0
             try:
                 with timed(name):
                     got = fn(*a, **k)
@@ -582,7 +582,7 @@ class Source(Worker):
                 if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost":
                     raise
                 now = time.monotonic()
-                far = now - began > TIMES["link_wait"] or self.sent > PASS_BYTES
+                far = now - began > TIMES["link_wait"] or self.gone > PASS_BYTES
                 lost = began if lost is None or far else lost
                 if now - lost > TIMES["link_wait"] and not far:
                     raise
@@ -638,9 +638,9 @@ class Source(Worker):
 
     def carried(self, got):
         """moves/<op>/carried.json: how far the pass that runs is, for who looks on (sminos_move.waits)."""
-        now, self.sent = time.monotonic(), got["sent"]
-        if now - self.told > TIMES["silence"]:
-            self.told = now
+        now, self.gone = time.monotonic(), got["sent"]
+        if now - self.carried_at > TIMES["silence"]:
+            self.carried_at = now
             with contextlib.suppress(OSError):
                 J.put(J.files(self.op, "carried.json"), {**got, "at": time.time()}, durable=False)
 

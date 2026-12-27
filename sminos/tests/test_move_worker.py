@@ -438,7 +438,7 @@ class SlowWord(unittest.TestCase):
                 raise type("LinkLost", (Exception,), {})("gone")
         with unittest.mock.patch.dict(W.TIMES, {"poll": 0, "link_wait": 0.2, "silence": 9}), \
                 unittest.mock.patch.object(W.Source, "cancelled", lambda s: None), unittest.mock.patch("builtins.print"):
-            w.told = time.monotonic()
+            w.carried_at = time.monotonic()
             w.over("cargo.copy", one)
         return len(n)
 
