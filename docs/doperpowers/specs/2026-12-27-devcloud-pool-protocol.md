@@ -205,7 +205,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by their figure before; for
   memory and GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
   free for foreground work, which its runner puts before it.
-- Expected length: the job's history, else its limit, else the project's median. A reservation behind a job that outlives its expectation moves,
+- Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
+  had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".
 - Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
 
@@ -244,7 +245,8 @@ disk: no conversion of `.gitattributes` applies.
 A repository's `devenv/pool.toml` (optional): `wrap` (a command prefix the shell line runs under), `prepare` (a command run in a workspace before the
 job when one of `prepare_on`'s files changed), `outputs` (kept from every job). The job's environment has `DEVCLOUD_JOB`,
 `DEVCLOUD_CORES`, `DEVCLOUD_GB`, and the same number as `CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS` and `PYTEST_XDIST_AUTO_NUM_WORKERS`,
-since a tool that counts the machine's processors instead starts too much.
+since a tool that counts the machine's processors instead starts too much, and `SCCACHE_SERVER_UDS`, so that each job's compiles run in
+its own sccache server, inside its limits.
 
 # Phase 2: machines that come and go, reruns, cost
 
