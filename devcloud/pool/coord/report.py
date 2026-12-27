@@ -128,9 +128,12 @@ def _read(store, since, until):
     for m in machines:
         config, power = json.loads(m["config"]), json.loads(m["power"] or "{}")
         kind = kinds.get(config.get("kind"), {})
-        first = born.get(m["name"])      # paid from the moment it was made, which its first sign of life comes after
+        ours = (config.get("cloud") or {}).get("name", "").startswith("dcp-")
+        # Paid from the moment it was made, which its first sign of life comes after. What a machine cost before somebody added it
+        # is not the pool's.
+        first = born.get(m["name"])
         past.machines[m["name"]] = SimpleNamespace(
-            name=m["name"], config=config, power=power, facts=json.loads(m["facts"] or "{}"), born=first, made=first and min(first, power.get("made") or first), runs=[], spans=[],
+            name=m["name"], config=config, power=power, facts=json.loads(m["facts"] or "{}"), born=first, made=first and (min(first, power.get("made") or first) if ours else first), ours=ours, runs=[], spans=[],
             samples={minute: json.loads(sample) for minute, sample in samples[m["name"]]}, idle=kind.get("idle") or IDLE_S)
     for s in spans:
         past.machines[s["machine"]].spans.append(SimpleNamespace(
@@ -187,7 +190,7 @@ def _stretches(m, past):
     known = m.made or past.until
     seen = sorted([(minute * 60, minute * 60 + 60) for minute in m.samples] + [(r.start, r.end) for r in m.runs])
     before = []
-    for start, end in seen:
+    for start, end in seen if not (m.made and m.ours) else ():     # one the pool made has no time before it
         start, end = max(start, past.since), min(end, past.until, known)
         if start >= end:
             continue

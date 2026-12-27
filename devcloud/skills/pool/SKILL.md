@@ -31,12 +31,21 @@ machine, there is none for you to use; run the work as you did before.
   job of your project may lie there, as it would in your worktree; the end of the run
   says so. Where that must not be, begin the command with
   `git clean -xffdq &&`.
+- **A job may go to any machine, also one made a minute ago.** Only the
+  checkout, named outputs and what the repository's `devenv/pool.toml` prepares
+  are there; a file you once put into some machine's home directory isn't. Bring
+  such data as an output (`--out`, then `--after <id>:<path>`) or from where it
+  is published. `--on <machine>` works too, at the price of waiting for that one.
 - **State true figures.** The end of each run says what the job used. Too high
   makes it wait longer; memory is a limit, and a job over it is ended. Without
   figures it takes what the same job (`--name`, else the command) used before.
 - **Machines come when work waits** and go when they are idle, so a wait that
   says a machine is starting needs nothing from you. If a machine is taken away
   under a job, the job runs again by itself; `--once` is for one that must not.
+- **Work nobody waits for by the hour** (a sweep, a long series of renders):
+  `--background`. It gives its processors to whoever wants them, and gets a
+  machine made when none has room, one for all such work. Send it as jobs of
+  under an hour each: one whose machine is taken away begins again from nothing.
 - **Waiting is explained** by `devcloud top` and `ps`. A session can't move
   another aside, and asking one to isn't needed: for a real deadline,
   `devcloud first 2h --why "<what>"` puts your project's jobs ahead for that

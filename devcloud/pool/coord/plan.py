@@ -65,7 +65,7 @@ class _Request:
         # Neither kind of memory gets this discount. A job can still peak.
         share = GPU_PRIOR if gpu is None else min(1, max(.1, gpu * 1.15))
         return _Demand(j.id, cores, n["gb"], share if n.get("gpu") else 0,
-                       n.get("gpu_gb") or 4, n.get("risky", False), n.get("alone", False))
+                       n.get("gpu_gb") or 4, n.get("risky", False), n.get("alone", False), j.submission.get("background", False))
 
 
 @dataclass(slots=True)
@@ -77,6 +77,7 @@ class _Demand:
     gpu_gb: float
     risky: bool
     alone: bool
+    aside: bool = False
 
 
 @dataclass(slots=True)
@@ -88,9 +89,11 @@ class _Span:
     cards: dict
     occupants: tuple = ()
     alone: bool = False
+    aside: float = 0        # processors of background work, which its runner gives next to none when others want them
 
     def take(self, d, card):
         self.cores -= d.cores
+        self.aside += d.cores * d.aside
         self.gb -= d.gb
         self.alone |= d.alone
         self.occupants += ((d, card),)
@@ -99,12 +102,15 @@ class _Span:
             free, gb, count = self.cards[card]
             self.cards[card] = (free - (1 if d.risky else d.gpu), gb - d.gpu_gb, count + 1)
 
+    def room(self, d):
+        return self.cores if d.aside else self.cores + self.aside
+
     def blocker(self, d, card):
         if self.alone or d.alone and self.occupants:
             return "alone"
         if d.gb > self.gb:
             return "memory"
-        if d.cores > self.cores + 1e-8:
+        if d.cores > self.room(d) + 1e-8:
             return "cores"
         if card is not None:
             free, gb, count = self.cards[card]
@@ -119,6 +125,8 @@ class _Span:
             return [u.job for u, c in self.occupants if c == card]
         if kind == "alone" and not d.alone:
             return [u.job for u, _ in self.occupants if u.alone]
+        if kind == "cores" and not d.aside:
+            return [u.job for u, _ in self.occupants if not u.aside]
         return [u.job for u, _ in self.occupants]
 
 
@@ -250,7 +258,7 @@ class _Calendar:
         i = bisect_left(spans, when, key=lambda s: s.start)
         if i == len(spans) or spans[i].start != when:
             s = spans[i - 1]
-            spans.insert(i, _Span(when, s.cores, s.gb, s.cards.copy(), s.occupants, s.alone))
+            spans.insert(i, _Span(when, s.cores, s.gb, s.cards.copy(), s.occupants, s.alone, s.aside))
         return i
 
     def book(self, start, end, d, card):
@@ -292,11 +300,11 @@ class _Calendar:
         base = self.spans[-1]
         seconds = forecast.length.get((*q.key, self.name), q.seconds)
         if not ws:
-            for name, w in self.idle.items():
-                if w["project"] == s["project"]:
-                    ws = name
-                    if w["worktree"] == s["worktree"]:
-                        break
+            # The worktree's own latest, else the one left alone longest: a session may come back to a newer one with `--in`.
+            ours = [w for w in self.idle.values() if w["project"] == s["project"]]
+            same = [w for w in ours if w["worktree"] == s["worktree"]]
+            if ours:
+                ws = max(same, key=lambda w: w["job"] or 0)["id"] if same else min(ours, key=lambda w: w["job"] or 0)["id"]
         # A long parallel build can spend minutes bringing a toolchain
         # up cold; another checkout on a warm host costs about 14 s.
         if (not d.gpu and d.cores >= 2 and seconds >= SHORT_S and not q.job.inputs
@@ -323,7 +331,7 @@ class _Calendar:
         for i, span in enumerate(self.spans):
             if self.outside and span.start == start:
                 capacity = self.machine.facts["cores"]
-                stretch = max(1, (capacity - span.cores + self.outside + d.cores) / capacity)
+                stretch = max(1, (capacity - span.room(d) + self.outside + d.cores) / capacity)
             if span.start >= start + seconds * stretch and (self.guard is None or span.start > self.guard):
                 break
             if kind := span.blocker(d, card):

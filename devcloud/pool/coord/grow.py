@@ -2,7 +2,8 @@
 
 The planner's own answer is the measure: with one more machine, ready when such a machine is ready, how much sooner do the
 jobs end that somebody waits for? A machine already on its way is in that plan with its capacity, so work it can take in
-time never asks for a second one."""
+time never asks for a second one. Background work asks in the same way, by itself, for one machine; the caller sees to it that
+there is no more than one up for it."""
 
 import dataclasses
 
@@ -25,8 +26,8 @@ class Option:
     left: int = 1 << 30         # how many more of it there may be
 
 
-def _ends(now, jobs, machines, history, planner):
-    waited_for = {j.id for j in jobs if j.state == "queued" and not j.submission.get("background")}
+def _ends(now, jobs, machines, history, planner, background):
+    waited_for = {j.id for j in jobs if j.state == "queued" and bool(j.submission.get("background")) == background}
     return {d.job: d.finish for d in planner(now, jobs, machines, history) if d.job in waited_for}
 
 
@@ -39,15 +40,15 @@ def _gains(before, after):
             if end is not None and (before[job] is None or before[job] > end)}
 
 
-def grow(now, jobs, machines, history, options, planner=plan):
+def grow(now, jobs, machines, history, options, planner=plan, background=False):
     """[(option, the jobs it is for)…], the most useful first. No input is changed."""
     machines, options, found = list(machines), list(options), []
-    before = _ends(now, jobs, machines, history, planner)
-    while before and options and len(found) < AT_ONCE:
+    before = _ends(now, jobs, machines, history, planner, background)
+    while before and options and len(found) < (1 if background else AT_ONCE):
         tried = []
         for option in options:
             more = dataclasses.replace(option.machine, name=f"{option.name}+{len(found)}" if option.what == "create" else option.name)
-            after = _ends(now, jobs, _with(machines, more), history, planner)
+            after = _ends(now, jobs, _with(machines, more), history, planner, background)
             gains = _gains(before, after)
             total = sum(gains.values()) - sum(max(0, after[job] - end) for job, end in before.items()
                                               if end is not None and after.get(job) is not None)

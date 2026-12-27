@@ -184,12 +184,30 @@ class Placement(unittest.TestCase):
                      (job(1, background=True, seconds=15), job(2))):
             self.assertEqual(self.decide([a, b], [host(cores=1)])[2].machine, "a")
 
+    def test_background_work_keeps_its_memory_and_not_its_processors(self):
+        run = active(job(1, cores=8, gb=8, seconds=900, background=True), cores=8, gb=8)
+        d = self.decide([run, job(2, cores=8, gb=4), job(3, cores=2), job(4, background=True)])
+        self.assertEqual((d[2].machine, d[3].machine, d[4].machine), ("a", None, None))
+        self.assertEqual((d[3].reason["kind"], d[3].reason["holders"]), ("cores", [2]))
+        self.assertEqual(self.decide([run, job(2, gb=9)])[2].reason["kind"], "memory")
+        m = host()
+        m.now["load_cores"] = .4
+        self.assertAlmostEqual(self.decide([run, job(2, cores=8, gb=4)], [m])[2].stretch, 1.05)
+        self.assertEqual(self.decide([run, job(2, alone=True)])[2].reason["kind"], "alone")
+
     def test_do_not_spend_the_only_place_for_another_job(self):
         a, b = host("a", gb=40), host("b")
         d = self.decide([job(1, cores=8), job(2, gb=24)], [a, b])
         self.assertEqual((d[1].machine, d[2].machine), ("b", "a"))
         a, b = host(cards=[24]), host("b")
         self.assertEqual(self.decide([job(3)], [a, b])[3].machine, "b")
+
+    def test_the_own_checkout_else_the_one_left_alone_longest(self):
+        a = host()
+        a.workspaces = [workspace() | dict(id=f"w{n}", job=n, worktree=tree) for n, tree in ((5, "x"), (3, "y"), (9, "z"), (4, "tree"), (6, "tree"))]
+        self.assertEqual(self.decide([job(10)], [a])[10].workspace, "w6")
+        a.workspaces = a.workspaces[:3]
+        self.assertEqual(self.decide([job(10)], [a])[10].workspace, "w3")
 
     def test_wait_twenty_seconds_for_the_build_not_minutes(self):
         a, b = host(), host("b")

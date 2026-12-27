@@ -113,6 +113,18 @@ class Life(Fleet):
         self.assertEqual(self.states(job), ["granted"])
         self.assertEqual(self.machine()["ssh"], "dev@10.0.0.9")
 
+    def test_background_work_gets_one_machine_and_others_theirs(self):
+        aside = [self.submit(needs=dict(cores=8, gb=6), on=None, background=True, limit_s=3600) for _ in range(3)]
+        self.go(80)
+        self.assertEqual(sorted(self.states(*aside)), ["granted", "queued", "queued"])
+        self.assertEqual(len(self.cloud.machines), 1)
+        job = self.submit(needs=dict(cores=8, gb=6), on=None, limit_s=3600)         # beside it: its processors are to be had
+        self.go(5)
+        self.assertEqual((self.states(job), len(self.cloud.machines)), (["granted"], 1))
+        self.submit(needs=dict(cores=8, gb=6), on=None, limit_s=3600)
+        self.go(10)
+        self.assertEqual(len(self.cloud.machines), 2)
+
     def test_offers_in_order_and_a_pause_when_none_is_to_be_had(self):
         self.cloud.no = {("here", True), ("there", True)}
         job = self.submit(needs=dict(cores=8, gb=8), on=None)
@@ -614,10 +626,8 @@ class Outputs(Fleet):
     def test_one_that_only_the_stopped_machine_has_starts_it(self):
         name, g, token, end = self.sent()
         self.off(name, end)
-        idle = self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1), on=None, background=True)
-        self.assertIn("not started for background work", self.store.job(idle)["reason"]["text"])
-        self.assertEqual(self.machine()["power"]["is"], "off")
-        self.assertEqual(self.store.ticket(g["job"], "tree"), "starting")
+        self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1), on=None, background=True)
+        self.assertEqual(self.machine()["power"]["is"], "starting")
         self.go(80, end, incarnation="boot2/store")
         self.assertEqual(self.store.ticket(g["job"], "tree")["machine"], name)
 
@@ -630,23 +640,27 @@ class Outputs(Fleet):
         self.go(5, end, leaving=dict(change=leave["change"], ok=True, kept_until=self.now + 100))
         self.go(40, end)
         self.assertEqual(self.machine()["power"]["is"], "off")
-        job = self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1), on=None, background=True)
+        with self.store._tx():          # as after starts that failed
+            self.store._power(self.store._machine(name), paused=self.now + 300)
+        job = self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1), on=None)
         self.now += 200
         with self.assertRaisesRegex(wire.WireError, f"job {job} waits for an output"):
             self.store.by_hand("down", name, dict(how="delete"))
-        self.go(7300, end, incarnation="boot2/store")               # its day unused is over: it is started, and the job gets it
+        self.go(7300, end, incarnation="boot2/store")               # it is tried again, and the job gets it
         self.assertNotIn(("delete", name), self.cloud.asked)
         self.assertEqual(self.states(job), ["granted"])
 
-    def test_a_background_job_that_nothing_there_can_run_keeps_no_machine_on(self):
-        name, g = self.brought_up()
-        end = ended(g, outputs=["tree"])
-        self.go(10, end)
+    def test_background_work_goes_on_from_one_kind_to_another(self):
         self.clouds.set(dict(ssh_keys=[], tailnet="s", accounts=[dict(name="a", provider="p", secret="hidden")],
                              kinds=[KIND, KIND | dict(name="card", gpus=[dict(name="L4", gb=24)])]))
-        self.submit(after=[dict(job=g["job"], path="tree")], needs=dict(cores=1, gb=1, gpu=True, gpu_gb=8), on=None, background=True)
-        self.go(620, end)
-        self.assertEqual(self.machine()["power"]["is"], "leaving")
+        job = self.submit(needs=dict(cores=8, gb=8), on=None, background=True)
+        self.go(80)
+        [g] = self.wait(self.machine()["name"])["grants"]
+        self.submit(after=[dict(job=job, path="tree")], needs=dict(cores=1, gb=1, gpu=True, gpu_gb=8), on=None, background=True)
+        self.go(20)
+        self.assertEqual(len(self.cloud.machines), 1)
+        self.go(20, ended(g, outputs=["tree"]))
+        self.assertEqual(sorted(m["name"].split("-")[1] for m in self.store.machines() if m["state"] != "gone"), ["big", "card"])
 
     def test_machines_left_by_a_profile_without_kinds_still_join(self):
         self.clouds.set(dict(ssh_keys=[], tailnet="", accounts=[dict(name="a", provider="p", secret="hidden")], kinds=[]))
