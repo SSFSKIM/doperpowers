@@ -245,7 +245,8 @@ disk: no conversion of `.gitattributes` applies.
 A repository's `devenv/pool.toml` (optional): `wrap` (a command prefix the shell line runs under), `prepare` (a command run in a workspace before the
 job when one of `prepare_on`'s files changed), `outputs` (kept from every job). The job's environment has `DEVCLOUD_JOB`,
 `DEVCLOUD_CORES`, `DEVCLOUD_GB`, and the same number as `CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS` and `PYTEST_XDIST_AUTO_NUM_WORKERS`,
-since a tool that counts the machine's processors instead starts too much.
+since a tool that counts the machine's processors instead starts too much, and `SCCACHE_SERVER_UDS`, so that each job's compiles run in
+its own sccache server, inside its limits.
 
 # Phase 2: machines that come and go, reruns, cost
 
