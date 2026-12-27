@@ -111,9 +111,10 @@ class Store:
     def write_commit(self, tree, parent, date):
         """The snapshot's commit object, its name made by its content alone: the same worktree gives the same commit."""
         who = f"devcloud <devcloud@localhost> {date} +0000"
-        body = f"tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n\nThe worktree as devcloud run found it\n"
+        parents = f"parent {parent}\n" if parent else ""
+        body = f"tree {tree}\n{parents}author {who}\ncommitter {who}\n\nThe worktree as devcloud run found it\n"
         whole = f"commit {len(body)}\0{body}".encode()
-        name = (hashlib.sha1 if len(parent) == 40 else hashlib.sha256)(whole).hexdigest()
+        name = (hashlib.sha1 if len(tree) == 40 else hashlib.sha256)(whole).hexdigest()
         path = self.objects / name[:2] / name[2:]
         if not path.exists():
             path.parent.mkdir(exist_ok=True)
@@ -179,9 +180,9 @@ class Snapshot:
         return [line.split()[0] for line in done.stdout.decode().splitlines() if line.split()[1:2] == ["commit"]]
 
 
-def take(repo, store):
-    """The Snapshot of `repo`'s worktree at this moment."""
-    if os.path.exists(os.path.join(repo.common, "shallow")):
+def take(repo, store, only=()):
+    """The Snapshot of `repo`'s worktree at this moment; of these paths `only`, it is a commit without a history."""
+    if not only and os.path.exists(os.path.join(repo.common, "shallow")):
         raise ClientError(REFUSED, "this is a shallow clone, whose commits can't be sent whole. "
                                    "Fetch the rest once with: git fetch --unshallow")
     index = store.path / f"index.{os.getpid()}.{os.urandom(4).hex()}"
@@ -207,12 +208,30 @@ def take(repo, store):
         except _Failed as error:
             raise ClientError(REFUSED, f"git can't write the worktree as a tree ({said(error.stderr)}). `git fsck` "
                                        "tells what the repository misses") from None
+        if only:
+            part = store.write_commit(_part(repo, store, index, tree, only), None, repo.date)
+            return Snapshot(repo, store, part, part, dirty)
     finally:
         for path in (index, index.with_name(index.name + ".lock")):
             path.unlink(missing_ok=True)
     if tree == repo.tree:
         return Snapshot(repo, store, repo.head, repo.head, False)
     return Snapshot(repo, store, store.write_commit(tree, repo.head, repo.date), repo.head, dirty)
+
+
+def _part(repo, store, index, tree, only):
+    """The tree of these paths of `tree`, and of devenv/, which says how the repository's jobs run."""
+    only = [path for path in only if not any(path.startswith(other + "/") for other in only)]
+    _git(repo, store, index, "read-tree", "--empty")
+    for path in dict.fromkeys([*only, *([] if any(p.split("/")[0] == "devenv" for p in only) else ["devenv"])]):
+        entry = _git(repo, store, index, "ls-tree", "-z", tree, "--", path).rstrip(b"\0").partition(b"\t")[0].decode().split()
+        if entry and entry[1] == "tree":
+            _git(repo, store, index, "read-tree", f"--prefix={path}/", entry[2])
+        elif entry:
+            _git(repo, store, index, "update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[2]},{path}")
+        elif path in only:
+            raise ClientError(REFUSED, f"--only {path}: there is nothing here of that name that git doesn't ignore, seen from the checkout's root")
+    return _git(repo, store, index, "write-tree").decode().strip()
 
 
 class _Failed(Exception):

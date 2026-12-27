@@ -104,6 +104,11 @@ def request(args, command):
     for path in args.out:
         if not inside(path):
             raise ClientError(REFUSED, f"--out {path}: name a file or directory below the checkout, such as build/report")
+    for path in args.only:
+        if not inside(path):
+            raise ClientError(REFUSED, f"--only {path}: name a file or directory below the checkout, from its root")
+    if args.only and args.within is not None:
+        raise ClientError(REFUSED, "--in runs in the tree that job left, so there is nothing to send --only of")
     return {"command": shell_line(command), "name": args.name or "", "by": session(),
             "needs": {"cores": args.cores, "gb": args.gb, "gpu": args.gpu or args.risky or args.gpu_gb is not None,
                       "gpu_gb": args.gpu_gb, "alone": args.alone, "risky": args.risky, "os": args.os},
@@ -266,10 +271,12 @@ def run(args, command):
 
 def _submit(link, args, asked, reading):
     from . import snapshot
-    repo = reading.done()
+    repo, only = reading.done(), [os.path.normpath(path) for path in args.only]
+    if only and repo.cwd and not any(repo.cwd == path or repo.cwd.startswith(path + "/") for path in only):
+        raise ClientError(REFUSED, f"the command would start in {repo.cwd}, which --only leaves out")
     with snapshot.Store(repo.common) as store:
         # In another job's workspace the files are what that job left, so there is nothing to send.
-        snap = snapshot.take(repo, store) if args.within is None else snapshot.Snapshot(repo, store, None, None, False)
+        snap = snapshot.take(repo, store, only) if args.within is None else snapshot.Snapshot(repo, store, None, None, False)
         return _hand(Handover(link, submission(args, asked, repo, snap), snap))
 
 

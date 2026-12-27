@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from pool_standin import ClientBase, git
-from pool.client import index, snapshot
+from pool.client import common, index, snapshot
 from pool.client.repository import Repository
 
 
@@ -96,6 +96,29 @@ class SnapshotTest(ClientBase):
         self.pool.packs.clear()
         self.assertEqual(self.submit()["commit"], head)
         self.assertEqual(self.pool.packs, [b""])
+
+    def test_of_a_large_repository_a_part_alone_is_sent(self):
+        w = self.work
+        for path in ("white/box/a", "white/b", "docs/x/y", "large/z", "devenv/pool.toml", "Cargo.toml"):
+            (w / path).parent.mkdir(parents=True, exist_ok=True)
+            (w / path).write_text(path)
+        git(w, "add", "-A")
+        git(w, "commit", "-q", "-m", "second")
+        (w / "docs/x/new").write_text("not in git yet")
+        (w / "large/more").write_text("neither")
+        asked = self.submit("--only", "white/box", "--only", "./docs/", "--only", "docs/x", "--only", "Cargo.toml")
+        self.assertEqual(sorted(self.arrived(asked)), ["Cargo.toml", "devenv/pool.toml", "docs/x/new", "docs/x/y", "white/box/a"])
+        repo = self.pool.repo(asked["project"])
+        self.assertEqual((git(repo, "rev-list", "--count", asked["commit"]).strip(), asked["base"]), (b"1", asked["commit"]))
+        self.assertNotIn(b" large", git(repo, "cat-file", "--batch-all-objects", "--batch-check"))
+        self.assertEqual(git(w, "status", "--porcelain").decode().split(), ["??", "docs/x/new", "??", "large/more"])
+        self.assertEqual(self.submit("--only", "docs", "--only", "white/box", "--only", "Cargo.toml")["commit"], asked["commit"])
+        self.assertIn("large/z", self.arrived(self.submit()))       # and the whole after a part
+        for wrong, said in (("nothing", "nothing here of that name"), ("..", "below the checkout")):
+            code, _, err = self.client("run", "--only", wrong, "--", "true")
+            self.assertEqual((code, said in err), (common.REFUSED, True), err)
+        code, _, err = self.client("run", "--only", "docs", "--", "true", cwd=w / "large")
+        self.assertIn("would start in large", err)
 
     def test_the_same_files_make_the_same_commit_and_an_edit_sends_itself_alone(self):
         (self.work / "large").write_bytes(os.urandom(300_000))

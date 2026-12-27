@@ -451,7 +451,10 @@ class Store(fleet.Fleet):
             known = self._known(body)
             if known:
                 return known
-        check_submission(body)
+            check_submission(body)
+            _, why = eligible(self._fill(body), None, [*self._places({}), *self._kind_places()])     # before a history is sent for nothing
+            if why and why["kind"] in ("none-fits", "project"):
+                fail(409, "none-fits", why["text"], reason=why)
         # Index packs without holding up reports. Two concurrent submissions may have the same key.
         if not body.get("in"):
             self.sources.receive(body["project"], body["commit"], pack)

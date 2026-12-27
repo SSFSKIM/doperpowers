@@ -63,6 +63,8 @@ def parser():
     p.add_argument("--limit", metavar="DURATION", help="the longest it may run: 20m, 2h")
     p.add_argument("--out", action="append", default=[], metavar="PATH",
                    help="keep this file or directory, ignored by git or not, named from the checkout's root")
+    p.add_argument("--only", action="append", default=[], metavar="PATH",
+                   help="send this directory or file alone, and devenv/: for a large repository; the job has no git history then")
     p.add_argument("--name", metavar="TEXT", help="what the same work is called next time")
     p.add_argument("--background", action="store_true", help="give way to what someone waits for")
     p.add_argument("--detach", action="store_true", help="print the job's number and return")

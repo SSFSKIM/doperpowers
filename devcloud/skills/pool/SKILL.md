@@ -24,6 +24,9 @@ machine, there is none for you to use; run the work as you did before.
   tests of it are two jobs that may run in different checkouts. Put them in
   one command, or name the build with `--after <id>:<path>`. `--in <id>` goes
   on in that job's checkout as it left it, without your newer edits.
+- **The first job of a repository sends its whole history**, later ones only
+  what changed. Of a very large repository send what the job needs:
+  `--only <dir>`, as often as needed; the job then has no git history.
 - **A checkout is used again when it is free**, so a build tree of an earlier
   job of your project may lie there, as it would in your worktree; the end of the run
   says so. Where that must not be, begin the command with
