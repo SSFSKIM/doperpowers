@@ -111,9 +111,10 @@ class _Request:
     cores: float
     gpu_gb: float
 
-    def priority(self):
-        # A bounded head start, not a separate short queue.
-        return (not self.job.first, self.job.submission.get("background", False),
+    def priority(self, emptied=0):
+        # Emptying a machine is what an exclusive job costs: those that waited already when one began there come right after it.
+        # Else a bounded head start, not a separate short queue.
+        return (not self.job.first, self.job.submission.get("background", False), not (self.needs.get("alone") and self.job.submitted < emptied),
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
@@ -154,7 +155,7 @@ class _Demand:
 @dataclass(slots=True)
 class _Span:
     """Free until the next change. A card holds (time free, GB free, occupants, GB
-    that must stay free: the most that any one of them may still grow by beyond what is kept for it, whether they are risky)."""
+    that must stay free: the most that any one of them may still grow by beyond what is kept for it)."""
     start: float
     cores: float
     gb: float
@@ -172,8 +173,8 @@ class _Span:
         self.occupants += ((d, card),)
         # A card may have disappeared while its grant is still live.
         if card in self.cards:
-            free, gb, count, grows, risky = self.cards[card]
-            self.cards[card] = (free - d.gpu, gb - d.gpu_gb, count + 1, max(grows, d.gpu_most - d.gpu_gb), risky or d.risky)
+            free, gb, count, grows = self.cards[card]
+            self.cards[card] = (free - d.gpu, gb - d.gpu_gb, count + 1, max(grows, d.gpu_most - d.gpu_gb))
 
     def room(self, d):
         return self.cores if d.aside else self.cores + self.aside
@@ -186,10 +187,10 @@ class _Span:
         if d.cores > self.room(d) + 1e-8:
             return "cores"
         if card is not None:
-            free, gb, count, grows, risky = self.cards[card]
+            free, gb, count, grows = self.cards[card]
             if d.gpu_gb + max(grows, d.gpu_most - d.gpu_gb) > gb + 1e-8:
                 return "gpu-memory"
-            if count >= 10 or d.gpu > free + 1e-8 or count and risky != d.risky:       # who takes the risk shares it
+            if count >= 10 or d.gpu > free + 1e-8:
                 return "gpu"
         return None
 
@@ -284,7 +285,7 @@ class _Calendar:
             self.outside = 0
             self.projects, self.pinned, self.busy = {w["project"] for w in m.workspaces}, {w["id"]: w for w in m.workspaces}, {}
             self.idle = {k: w for k, w in self.pinned.items() if k not in reserved | m.reserved}
-            self.spans = [_Span(now, f["cores"], f["gb"] - f["reserve_gb"], {g["index"]: (1, g["gb"], 0, 0, False) for g in f["gpus"]})]
+            self.spans = [_Span(now, f["cores"], f["gb"] - f["reserve_gb"], {g["index"]: (1, g["gb"], 0, 0) for g in f["gpus"]})]
             return
         elif not _heard(m, now) or not m.facts:
             self.failure = ("unreachable", "no recent report")
@@ -313,7 +314,7 @@ class _Calendar:
             free = 1 - max(0, report["use"] - pool)
             promised = sum(max(q.needs.get("gpu_gb") or 4, q.job.use.get("gpu_gb") or 0) for q in active if q.job.gpu == i)
             other = max(0, report["used_gb"] - min(promised, report["pool_gb"]))
-            cards[i] = (free, g["gb"] - other, 0, 0, False)
+            cards[i] = (free, g["gb"] - other, 0, 0)
         self.spans = [_Span(now, cores, gb, cards, most=(f.get("share") or {}).get("jobs") or math.inf)]
         self.projects = {w["project"] for w in m.workspaces}
         reserved = reserved | m.reserved
@@ -396,7 +397,7 @@ class _Calendar:
         if not self.machine.facts.get("reserves"):      # its runner holds jobs to their limits alone
             d = replace(d, gb=q.needs["gb"])
         if d.gpu and not self.machine.facts.get("gpu_reserves"):
-            d = replace(d, gpu_gb=d.gpu_most, gpu=1 if d.risky else d.gpu)      # nor does it let two that are risky share one
+            d = replace(d, gpu_gb=d.gpu_most, gpu=1 if d.risky else d.gpu)      # nor does it let one that is risky share a card
         best, why = None, None
         for card in base.cards if d.gpu else (None,):
             if kind := base.blocker(d, card):
@@ -480,7 +481,8 @@ def plan(now, jobs, machines, history):
 
     calendars = {m.name: _Calendar(m, now, active[m.name], reserved[m.name], forecast) for m in machines}
     queue, scarce = [], Counter()
-    for q in sorted(waiting, key=_Request.priority):
+    emptied = max((q.job.began or now for some in active.values() for q in some if q.needs.get("alone")), default=0)
+    for q in sorted(waiting, key=lambda q: q.priority(emptied)):
         d = q.demand(now)
         candidates, reason = _candidates(q, d, calendars, by_name, now)
         if len(candidates) == 1:

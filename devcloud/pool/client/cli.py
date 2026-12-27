@@ -52,7 +52,7 @@ def parser():
     p.add_argument("--gpu", action="store_true")
     p.add_argument("--gpu-gb", type=figure, metavar="N")
     p.add_argument("--alone", action="store_true", help="nothing else on its machine, for timings")
-    p.add_argument("--risky", action="store_true", help="for a GPU program not yet seen to run clean: only others like it share its card")
+    p.add_argument("--risky", action="store_true", help="the same as --gpu now: a fault of a GPU ends the job that caused it and no other")
     p.add_argument("--on", metavar="MACHINE|KIND")
     p.add_argument("--os", choices=("linux", "macos"), default="linux")
     p.add_argument("--after", action="append", default=[], metavar="JOB[:PATH]",

@@ -59,9 +59,9 @@ machine, there is none for you to use; run the work as you did before.
   Build without `--gpu`, bring the result with `--after <id>:<path>`, and ask only
   for the cores and memory the GPU program itself takes. Give it a `--limit`: some
   machines with a card take only jobs that say they end soon.
-- **A GPU program that has not run clean before** on a card, or that hung one:
-  `--risky`. A card fault can end every job on that card, so these share a card
-  only with each other.
+- **A fault or a hang on a card** ends the job whose program caused it, and its
+  last line says so. The others on the card go on, so a program that has not run
+  clean before needs no card to itself.
 - What a job leaves outside its outputs may be gone: name what you need with
   `--out <path>` and fetch it with `devcloud get <id>`.
 

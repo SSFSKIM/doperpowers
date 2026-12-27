@@ -768,7 +768,7 @@ class Store(unittest.TestCase):
         self.assertIn("6.0 GB are left on card 0", why(attempt(9, False, gpu=0, gpu_gb=7.0)))
         on_card.gpu_gb = 8.0
         self.assertEqual(why(attempt(10, False, gpu=0, gpu_gb=7.0)), "")
-        self.assertIn("--risky", why(attempt(11, False, gpu=0, gpu_gb=1.0, risky=True)))
+        self.assertEqual(why(attempt(11, False, gpu=0, gpu_gb=1.0, risky=True)), "")
         for job, claim, kept, fits in ((13, 14.0, 2.0, True), (14, 15.0, 2.0, False), (15, 6.0, 6.0, True)):      # 14 are left
             a = attempt(job, False, gpu=0, gpu_gb=claim)
             a.grant["reserve_gpu_gb"] = kept
