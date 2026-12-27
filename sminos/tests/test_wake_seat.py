@@ -349,6 +349,10 @@ class Human(Wakers):
         self.switch("taken-spare", "0.6")
         got = self.wake(sid)
         self.assertEqual((got.live, self.removals()), (True, []), got)
+        code, out = self.cli("spawn", "fresh", "the task")   # and one spawned is registered by its own id
+        self.assertEqual(code, 0, out)
+        s = next(x for x in sminos.seats() if x["alias"] == "fresh")
+        self.assertEqual((s["current"][:8], self.job(s["short"])["sessionId"]), (s["short"], s["current"]))
 
     def test_an_unreadable_row_answered_with_a_copy_is_woken_again_with_no_flag_and_the_next_passes_none(self):
         tid, sid = self.human_thread()

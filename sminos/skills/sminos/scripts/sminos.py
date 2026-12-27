@@ -18800,16 +18800,22 @@ def wait_stopped(s, short, cur):
 
 def poll_uuid(short, max_iter=None):
     """Wait for the harness row of a just-launched short id to carry a session
-    id — the row can lag the banner by a beat. Returns (uuid, state, cwd) or None."""
+    id — the row can lag the banner by a beat. Returns (uuid, state, cwd) or None.
+    The id is the one the short is the beginning of: a waiting process the
+    engine takes for the session shows its own first id for some seconds on a
+    loaded machine. Any other id is taken only where the poll ends on it."""
     if max_iter is None:
         max_iter = int(os.environ.get("SMINOS_UUID_POLL") or os.environ.get("DAEMON_UUID_POLL") or "30")
+    got = None
     for _ in range(max_iter):
         agents_refresh()
         row = agent_row(short=short)
         if row and row.get("sessionId"):
-            return row["sessionId"], normalize_state(row), row.get("cwd") or ""
+            got = row["sessionId"], normalize_state(row), row.get("cwd") or ""
+            if got[0].startswith(short):
+                return got
         time.sleep(poll_interval())
-    return None
+    return got
 
 
 def poll_until_done(short, max_iter):
