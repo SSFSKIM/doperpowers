@@ -1282,7 +1282,7 @@ def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host=""):
             continue
         kinds.setdefault(state, []).append(h)
     if itself:
-        f.differ("%s led to this machine: run such commands here, without ssh." % some("`ssh %s`" % h for h in itself))
+        f.differ("%s means this machine: where such a command fails here, run it without ssh." % some("`ssh %s`" % h for h in itself))
     order = lambda names: some(sorted(names, key=lambda n: -use["hosts"].get(n, [0])[0]))  # noqa: E731
     for state, there_text, here_text in (
             ("unknown", "%s does not know these ssh hosts the session uses: %s.",

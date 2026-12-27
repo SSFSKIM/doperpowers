@@ -329,6 +329,15 @@ class Flags(unittest.TestCase):
                     got = parts.gate.proof("s", OP)
                     self.assertEqual((bool(got.get("holds")), bool(got.get("open")), bool(got.get("silent"))), (holds, opened, silent), got)
 
+    def test_a_checkout_that_did_not_come_is_told_by_both_machines_names(self):
+        """Read at either end, by the session and by who asked: neither is `here` to both."""
+        got = {"refused": [], "left": [], "items": [], "checkouts": [
+            {"path": "/w/app", "here": {"commit": "a" * 40}, "there": {"commit": "b" * 40}}]}
+        with mock.patch.dict(sys.modules, {"sminos_move_cargo": types.SimpleNamespace(plan=lambda *a, **k: got)}), \
+                mock.patch.object(parts._S(), "host_name", lambda: "alpha"):
+            self.assertEqual(parts.cargo.plan("s", types.SimpleNamespace(machine="beta"))["differs"], [
+                "The checkout /w/app, which other sessions use too, did not come: on beta it is at bbbbbbbbb, on alpha it was at aaaaaaaaa."])
+
     def test_the_second_comparison_leaves_out_what_the_engine_writes(self):
         said = {"equal": False, "differences": [["/job/x", "is missing"], ["/w/a", "is missing"]], "outside": [["/w/a", "is missing"]]}
         with mock.patch.dict(sys.modules, {"sminos_move_cargo": types.SimpleNamespace(verify=lambda op: said)}):
