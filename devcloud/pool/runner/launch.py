@@ -55,6 +55,15 @@ def weight(cores, background):
     return 1 if background else min(10000, max(1, round(100 * cores)))
 
 
+def hold_to(cores):
+    """No more processors than the pool's part of the machine for all its jobs together; None: as many as there are."""
+    quota = f"{100 * cores:g}%" if cores else ""
+    try:
+        subprocess.run(["systemctl", "--user", "set-property", SLICE, f"CPUQuota={quota}"], env=user_bus(), capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def start(at, unit_name, plan, background):
     """Starts a supervisor for the attempt's directory; more than one does no harm. A sentence when it failed."""
     program = [*SUPERVISE, str(at)]

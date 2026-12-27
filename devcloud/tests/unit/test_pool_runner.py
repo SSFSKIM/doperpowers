@@ -1034,6 +1034,25 @@ class Store(unittest.TestCase):
         with self.later(1):
             self.assertIsNone(r.owner(other.pid), "a number whose process is long gone")
 
+    def test_how_long_a_job_has_nothing_on_its_card(self):
+        r = self.runner()
+        r.take(self.grant(r, 1, gpu=0))
+        a = r.attempts["1-1"]
+        a.placed, now, programs = True, [100.0], {}
+        card = {"index": 0, "name": "Card", "gb": 24.0, "use": .5, "used_gb": 1.0, "programs": programs}
+        with mock.patch.object(loop.gpu, "cards", lambda: [dict(card)]), mock.patch.object(loop.gpu, "shares", lambda: {}), \
+                mock.patch.object(r, "owner", lambda pid: "1-1"), mock.patch.object(loop.time, "monotonic", lambda: now[0]):
+            r.look_at_cards()       # it is prepared: not its time yet
+            a.state = "running"
+            for passed, there in ((50, {}), (2, {}), (2, {}), (2, {7: 1.0}), (2, {7: 1.0}), (300, {})):
+                now[0] += passed
+                programs.clear()
+                programs.update(there)
+                r.look_at_cards()
+        self.assertEqual(record.read(a.at / "gpu.json"), {"peak_gb": 1.0, "used_s": 2.0, "off_s": 34.0})       # of a long gap no more than half a minute
+        again = loop.Attempt(a.at)
+        self.assertEqual((again.gpu_peak, again.gpu_s, again.gpu_off_s), (1.0, 2.0, 34.0))
+
     def test_a_card_fault_ends_the_job_it_names(self):
         r = self.runner()
         for job in (1, 2):

@@ -513,6 +513,10 @@ def account(job):
         used.append(f"{number(round(end['gpu_gb'], 1))} of {number(needs.get('gpu_gb'))} GPU GB")
     if used:
         parts.append("used " + ", ".join(used) + advice(job, end, ran))
+    off = end.get("gpu_off_s") or 0
+    if ran and off >= 120 and off >= ran / 4:
+        parts.append(f"nothing of it was on the card for {span(off)} of its {span(ran)}, which kept it from others: do what needs none, "
+                     "such as a build, in a job of its own without --gpu, and bring the result with --after")
     times = []
     if job.get("submitted") and job.get("granted"):
         times.append(f"waited {span(job['granted'] - job['submitted'])}")
