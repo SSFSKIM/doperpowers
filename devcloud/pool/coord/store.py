@@ -191,7 +191,7 @@ class Store(fleet.Fleet):
             if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 if column.startswith("asked_"):
-                    self.db.execute(f"UPDATE use_history SET {column}=(SELECT json_extract(submission,'$.needs.{column[6:]}') FROM jobs WHERE id=job)")
+                    self.db.execute(f"UPDATE use_history SET {column}=(SELECT json_extract(submission,'$.{'asked' if column == 'asked_gpu_gb' else 'needs'}.{column[6:]}') FROM jobs WHERE id=job)")
                 elif column == "exit":
                     self.db.execute("UPDATE use_history SET exit=(SELECT json_extract(a.end,'$.exit') FROM attempts a JOIN jobs j ON j.id=a.job "
                                     "AND j.attempt=a.attempt WHERE a.job=use_history.job)")
@@ -702,7 +702,8 @@ class Store(fleet.Fleet):
                       row["id"], s["project"], s.get("name") or s["command"], seconds, attempt["machine"],
                       max(u.get("cores") or 0, (end.get("cpu_s") or 0) / seconds), end.get("peak_gb") or 0,
                       min(1, end["gpu_s"] / seconds) if end.get("gpu_s") is not None else u.get("gpu") or 0, end.get("gpu_gb") or 0,
-                      s["needs"]["cores"], s["needs"]["gb"], end.get("exit"), s["needs"].get("gpu_gb"))
+                      s["needs"]["cores"], s["needs"]["gb"], end.get("exit"),
+                      (s.get("asked") or {}).get("gpu_gb"))         # none where the figure came from earlier runs already
 
     def _observe(self, machine, item, full):
         job, n, phase = item["job"], item["attempt"], item["state"]

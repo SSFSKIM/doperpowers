@@ -179,16 +179,16 @@ class Placement(unittest.TestCase):
         self.assertEqual(d[4].machine, "b")
         self.assertEqual(d[5].machine, "a")
 
-    def test_idle_cards_absorb_small_jobs_but_stop_at_ten(self):
+    def test_idle_cards_absorb_small_jobs_but_stop_somewhere(self):
         m = host(cores=32, gb=128, cards=[48])
-        running = [active(job(i, gpu_gb=1), card=0, gpu=.01) for i in range(9)]
+        running = [active(job(i, gpu_gb=1), card=0, gpu=.01) for i in range(15)]
         m.now["gpus"][0].update(used_gb=9, pool_gb=9, use=.09)
-        # With credit for the use we see, a tenth fits. An eleventh
+        # With credit for the use we see, a sixteenth fits. One more
         # waits even with plenty of memory and hardly any card activity.
         history = [History("p", "tiny", 30, "a", 1, 1, .01, 1)] * 20
-        d = self.decide(running + [job(i, gpu_gb=1, name="tiny") for i in (9, 10)], [m], history)
-        self.assertEqual(d[9].machine, "a")
-        self.assertEqual(d[10].reason["kind"], "gpu")
+        d = self.decide(running + [job(i, gpu_gb=1, name="tiny") for i in (15, 16)], [m], history)
+        self.assertEqual(d[15].machine, "a")
+        self.assertEqual(d[16].reason["kind"], "gpu")
 
     def test_aged_large_job_cannot_be_kept_out_by_repeatedly_overrunning_short_jobs(self):
         for alone in (True, False):
@@ -368,7 +368,7 @@ class Placement(unittest.TestCase):
         m = host(cards=[20])
         m.facts["gpu_reserves"] = True
         runs = [History("p", f"x{i}", 60, "a", 1, 1, .1, i / 4, asked_cores=1, asked_gb=1, asked_gpu_gb=10, exit=0) for i in range(20)]
-        self.assertAlmostEqual(self.decide([job(1, gpu_gb=8)], [m], runs)[1].reserve_gpu_gb, 8 * 3.75 / 10 * 1.1)
+        self.assertAlmostEqual(self.decide([job(1, gpu_gb=8)], [m], runs)[1].reserve_gpu_gb, 8 * 2.375 / 10 * 1.1)
 
     def test_the_emptiest_of_those_that_go_runs_dry(self):
         fixed, busy, idle = host("fixed"), host("busy"), host("idle")
