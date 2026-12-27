@@ -239,4 +239,9 @@ class InstallTest(ClientBase):
             with mock.patch.object(install.os, "execvp") as ran:
                 self.client("ssh", *argv)
             ran.assert_called_once_with("ssh", sent)
+        self.pool.machines["dcp-big-7"] = {"name": "dcp-big-7", "ssh": "dev@100.0.0.7", "cloud": {"name": "dcp-big-7"}}
+        with mock.patch.object(install.os, "execvp") as ran:
+            self.client("ssh", "dcp-big-7", "--", "ls")
+        sent = ran.call_args[0][1]
+        self.assertEqual((sent[-3:], "HostKeyAlias=dcp-big-7" in sent), (["--", "dev@100.0.0.7", "ls"], True))
         self.assertIn("there are: blue", self.client("ssh", "red")[2])

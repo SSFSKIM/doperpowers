@@ -260,7 +260,7 @@ The coordinator keeps accounts with their secrets in `clouds.json` (0600, beside
     [[account]]
     name = "a"; provider = "gce" | "hetzner"; secret = "<Secret Manager id>"; vars = {}
     [[kind]]
-    name = "big"; account = "a"; type = "<the cloud's>"; places = ["zone", …]; spot = true     # each place on Spot, then each on demand
+    name = "big"; account = "a"; type = "<the cloud's>"; places = ["zone", …]; spot = true     # each place on Spot, then each on demand; "only": never on demand
     cores = 48; gb = 188; gpus = [{name, gb}]    # until a machine of the kind has said it itself
     disk_gb = 300; image = "<optional>"; setup = "<a script beside this file, run as root at the first boot>"
     projects = ["owner/repo"] | "all"; idle = "15m"; delete_after = "1d"; most = <optional number>; price = <optional, per hour>

@@ -365,6 +365,14 @@ class Life(Fleet):
         row = self.store._row(g["job"])
         self.assertEqual((row["state"], row["reruns"], len(row["before"])), ("queued", 3, 1))
 
+    def test_a_kind_that_is_spot_only(self):
+        self.manage(spot="only")
+        self.cloud.no = {("here", True), ("there", True)}
+        self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(30)
+        self.assertEqual(self.cloud.asked, [("create", "here", True), ("create", "there", True)])
+        self.assertIn("no room", self.store.top()["kinds"][0]["error"])
+
     def test_a_yes_does_not_outlive_the_work_that_came_after_it(self):
         name, g = self.brought_up()
         self.go(10, ended(g))
