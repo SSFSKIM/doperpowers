@@ -18,7 +18,7 @@ class Attempt(types.SimpleNamespace):
 
 
 class Share(unittest.TestCase):
-    def caps(self, free, *jobs, new=None):
+    def caps(self, free, *jobs, new=None, part=None):
         """`jobs`: (kept, used, limit) each, all running; `free`: GB of the machine, 4 of them half the system's reserve."""
         with tempfile.TemporaryDirectory() as folder:
             attempts = {}
@@ -30,7 +30,7 @@ class Share(unittest.TestCase):
                 (at / "memory.events").write_text("oom 0\noom_kill 0\n")
                 attempts[str(i)] = Attempt(at=at, placed=True, state="running", reserve_gb=kept, use={"gb": used}, asked={"needs": {"gb": limit}})
             with mock.patch.object(machine, "free_gb", lambda: free):
-                runner = types.SimpleNamespace(attempts=attempts, facts={"reserve_gb": 8}, memory_lock=threading.Lock())
+                runner = types.SimpleNamespace(attempts=attempts, facts={"reserve_gb": 8, "gb": 8 + (part or 99)}, part=part and {"gb": part}, memory_lock=threading.Lock())
                 bound = loop.Runner.share_memory(runner, attempts[str(new)] if new is not None else None)
             if new is not None:
                 self.assertAlmostEqual(bound, new and jobs[new][0], 1)
@@ -42,6 +42,10 @@ class Share(unittest.TestCase):
     def test_what_is_kept_for_others_is_not_given_away(self):
         # 14 free, less 4 of the system, less the 6 the third has not used yet: 4 for the two that may go beyond
         self.assertEqual(self.caps(14, (4, 4, 20), (4, 6, 30), (16, 10, 16)), [6, 8, 16])
+
+    def test_of_a_part_of_a_machine_no_more_than_the_part_is_given(self):
+        self.assertEqual(self.caps(100, (4, 1, 8), (4, 0, 8), part=8), [4, 4])
+        self.assertEqual(self.caps(100, (4, 6, 20), (4, 0, 8), part=14), [8, 6])
 
     def test_with_nothing_free_only_the_one_beyond_its_share_is_held(self):
         self.assertEqual(self.caps(3, (4, 1, 20), (4, 6, 30)), [4, 6])

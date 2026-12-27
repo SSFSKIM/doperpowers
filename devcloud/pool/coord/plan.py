@@ -3,6 +3,7 @@ the grants. Each waiter takes its earliest useful finish on *one* calendar.
 The places in the future are also the explanation and ETA sent to the client.
 """
 
+import math
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
