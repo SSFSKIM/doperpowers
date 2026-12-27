@@ -126,6 +126,7 @@ class Scan(Machine):
         self.assertEqual({h: n for h, (n, _) in use["hosts"].items()}, {"longago": 1, "alpha": 2, "beta": 1, "gamma": 1})
         self.assertEqual((list(use["mcp"]), use["whole"], use["read"]), (["plan"], True, use["total"]))
         self.assertEqual(check.leaned_on(use)["hosts"], ["alpha", "gamma", "beta"])   # longago is no loss
+        self.assertEqual(check.leaned_on(use)["tools"], ["ssh"], "not gh, which it never ran")
         self.assertFalse(check.used("s", 0, main)["whole"])
         self.assertEqual(check.used("s", 9, "")["commands"], 0)
 
@@ -565,12 +566,12 @@ class Check(Stands):
                 ({"via": "Anthropic", "gateway": False, "account": "1"}, {"via": "Anthropic", "gateway": False, "account": "1"}, 0),
                 ({"via": "Anthropic", "gateway": False, "account": "1"}, {"via": "Anthropic", "gateway": False, "account": "2"}, 1),
                 ({"via": "this machine", "gateway": True, "account": "1"}, {"via": "this machine", "gateway": True, "account": "1"}, 1),
-                ({"via": "gw", "gateway": True, "account": ""}, {"via": "gw", "gateway": True, "account": ""}, 0)):
+                ({"via": "this machine", "gateway": True, "account": "1"}, {"via": "host.example", "gateway": True, "account": "", "is_here": True}, 0),
+                ({"via": "gw", "gateway": True, "account": ""}, {"via": "gw", "gateway": True, "account": "", "is_here": False}, 0),
+                ({"via": "gw", "gateway": True, "account": ""}, {"via": "gw2", "gateway": True, "account": "", "is_here": False}, 1)):
             f = check.Findings()
             check.judge_cache(f, "beta", {"route": a, "context": 123456}, {"route": b})
             self.assertEqual(len(f.warnings), said, (a, b))
-            check.judge_cache(f, "beta", {"route": a, "context": 123456}, {"route": b}, other=True)
-            self.assertIn("begins by naming the system", f.warnings[-1]["text"], "whichever account it is")
 
     def test_what_it_would_miss(self):
         self.program("gh", "#!/bin/sh\nexit 0\n")
@@ -579,6 +580,9 @@ class Check(Stands):
                                  "good": {"state": "silent", "named": True}, "off": {"state": "silent", "named": True},
                                  "nowhere": {"state": "unknown", "named": False},
                                  "good2": {"state": "unknown", "named": False}, "paid": {"state": "command", "named": True}}}
+        self.assertNotIn("gh", [w["code"] for w in self.run_check()["warnings"]], "a session that uses neither gh nor git")
+        with open(os.path.join(os.environ["HOME"], ".claude", "projects", "-w", self.sid + ".jsonl"), "a") as f:
+            f.write(json.dumps(call("gh pr list"), separators=(",", ":")) + "\n")
         report = self.run_check()
         self.assertEqual({w["code"]: w["text"] for w in report["warnings"]}, {
             "tools": "Not installed on beta: sometool.",

@@ -470,15 +470,14 @@ def stamp(text):
 
 def leaned_on(use, now=None):
     """What of `used` is worth asking the other machine for: used in the last
-    week, programs twice or more and found here. `own`: those of them that came with this system."""
+    week, programs found here and used twice or more, git and gh at the first use.
+    `own`: those of them that came with this system."""
     now = time.time() if now is None else now
     recent = {k: sorted((n for n, (_, at) in use[k].items() if now - at < RECENT_S), key=lambda n: -use[k][n][0])
               for k in ("programs", "hosts", "secrets", "mounts", "mcp", "models")}
     path = shell_path()
-    tools, own = [], []
-    for n in recent["programs"]:
-        if use["programs"][n][0] < 2:
-            continue
+    tools, own, first = [], [], [n for n in ("git", "gh") if n in recent["programs"]]
+    for n in first + [n for n in recent["programs"] if n not in first and use["programs"][n][0] > 1]:
         at = shutil.which(n, path=path)
         if at and "/plugins/" not in at:
             tools.append(n)
@@ -486,7 +485,7 @@ def leaned_on(use, now=None):
                 own.append(n)
     mounted = mounts_here()
     return {
-        "tools": list(dict.fromkeys([t for t in ("git", "gh") if shutil.which(t, path=path)] + tools))[:ASKED],
+        "tools": tools[:ASKED],
         "hosts": [h for h in recent["hosts"] if h.rpartition("@")[2] not in ("localhost", "127.0.0.1")][:ASKED],
         "secrets": [k for k in recent["secrets"] if secret_here(k)][:ASKED],
         "mounts": [m for m in recent["mounts"] if m in mounted][:ASKED],
@@ -1331,15 +1330,15 @@ def judge_memory(f, to, there_, rss):
                               size(rss or 300 * 10 ** 6)))
 
 
-def judge_cache(f, to, mine, there_, other=False):
-    """The prompt cache is kept for one account: what the first request may cost."""
+def judge_cache(f, to, mine, there_):
+    """The prompt cache is kept for one account: what the first request may
+    cost. Another system there changes nothing in it: the engine keeps the
+    beginning of its requests with the session."""
     a, b = mine.get("route") or {}, there_.get("route") or {}
     if not mine["context"] or not a or not b:
         return
-    if other:
-        why = "every request begins by naming the system, which is another there"
-    elif a["gateway"] or b["gateway"]:
-        if a == b and a["via"] != "this machine":
+    if a["gateway"] or b["gateway"]:
+        if a["gateway"] and b["gateway"] and (b.get("is_here") if a["via"] == "this machine" else a["via"] == b["via"]):
             return
         why = "the prompt cache is kept for one account, and which one the gateway there uses cannot be seen from here"
     elif a["via"] == b["via"] and a["account"] and a["account"] == b["account"]:
@@ -1498,7 +1497,8 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         got = link.call("facts", {"only": [], **{k: asked[k] for k in ("tools", "hosts", "secrets", "mounts")}, "gh": True}, looks.left())
         odd = [h for h, r in (got.get("hosts") or {}).items() if r.get("state") not in ("ok", "command", "self")]
         local = try_hosts(odd, timeout=min(12, max(1, looks.left())))
-        return asked, got, local, got.get("gh") is False and gh_signed_in() is not False
+        pushes = {"git", "gh"} & set(asked["tools"])
+        return asked, got, local, bool(pushes) and got.get("gh") is False and gh_signed_in() is not False
 
     def there_says(verb, req):
         got = link.call("facts", {"only": [], verb: req}, looks.left())
@@ -1591,7 +1591,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
             facts["leaned"] = {"asked": asked, "there": far, "here": local}
             judge_leaned(f, to, asked, far, use, local, gh_lost, getattr(link, "host", ""), other)
     if "there" in value:
-        judge_cache(f, to, mine, far_machine, other)
+        judge_cache(f, to, mine, far_machine)
     return {"refusals": f.refusals, "warnings": f.warnings, "differs": f.differs, "cargo": cargo, "facts": facts}
 
 
