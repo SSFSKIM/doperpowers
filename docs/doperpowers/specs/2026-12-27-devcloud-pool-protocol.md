@@ -84,6 +84,10 @@ the new address of a restored record without a new token, which recovery forbids
 while a grant is open, a recovery report is due or the machine was heard in the last 45 s, except for a machine declared lost
 or one already `out` with nothing open or due.
 
+`POST /v1/machines/<name>/login` `{"key": <the host's ed25519 public key>}` answers `{"certificate", "user", "address", "host_key"}`: the key signed by
+the coordinator for this machine's name as principal and an hour, and where to use it and what to expect there. `409 no-login` for a machine whose
+runner reports no `login`.
+
 A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
 directory as a tar stream with names relative to it. For a
 path that was not kept but may still be, `ticket` answers `202 {"code": "keeping"}` and asks the runner to keep it; ask again. For one that cannot be
@@ -96,7 +100,7 @@ The runner holds one `wait` open and posts a `report` whenever something of its 
 | Request | Meaning |
 |---|---|
 | `POST /v1/runner/report` (`Report`) | `{"generation": 7, "acked": [[412, 1]], "gaps": [{"job", "attempt", "at": <byte>}]}`: attempts done with, and logs to be sent again from a byte |
-| `POST /v1/runner/wait` `{"incarnation", "seen": <n>, "wait": 25}` | `{"generation": 7, "n": <n>, "grants": [Grant…], "stop": [[411, 1]…], "keep": [{"job", "attempt", "path"}…], "reserved": ["<workspace>"…]}`. The whole list as it stands, sent at once when it is not the one `seen`: nothing depends on a message having arrived |
+| `POST /v1/runner/wait` `{"incarnation", "seen": <n>, "wait": 25}` | `{"generation": 7, "n": <n>, "grants": [Grant…], "stop": [[411, 1]…], "keep": [{"job", "attempt", "path"}…], "reserved": ["<workspace>"…], "login_ca": "<public key>" or null}`. The whole list as it stands, sent at once when it is not the one `seen`: nothing depends on a message having arrived |
 | `POST /v1/runner/source` `{"project", "commit", "have": [<commit>…]}` | a pack |
 | `POST /v1/runner/log?job=&attempt=&at=<byte>` + bytes | `{"at": <next byte>}`; bytes the coordinator has already are dropped, a gap is refused with where it stands |
 
@@ -110,7 +114,7 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "serve": "http://<address>:<port>", "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
              "disk_wanted_gb": 30, "people": 1, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],

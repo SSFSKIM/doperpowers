@@ -198,6 +198,7 @@ class Store(fleet.Fleet):
         self.kept = self.path / "kept"
         self.kept.mkdir(exist_ok=True)
         self.url = None         # where the outputs kept here are served
+        self.login_ca = None    # whose logins the machines let in (login.py)
         with self._tx():
             disk = self.path / "disk_id"
             if not disk.exists():
@@ -400,6 +401,10 @@ class Store(fleet.Fleet):
     def machines(self):
         with self._tx(False):
             return list(self._machines(self.clock()))
+
+    def facts(self, name):
+        with self._tx(False):
+            return self._machine(name)["facts"] or {}
 
     def _waiting(self):
         return [r[0] for r in self._run("SELECT name FROM machines WHERE waiting ORDER BY name")] + [
@@ -906,7 +911,7 @@ class Store(fleet.Fleet):
             self._runner(machine, token)
             m = self._machine(machine)
             generation = self._meta()["generation"]
-            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[])
+            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[], login_ca=self.login_ca)
             if m["incarnation"] == incarnation and not m["waiting"]:
                 for row in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine):
                     stale = row["generation"] < generation

@@ -22,7 +22,7 @@ import time
 import traceback
 
 from .. import wire
-from . import gpu, hold, launch, machine, outputs, procs, record, supervise
+from . import gpu, hold, launch, login, machine, outputs, procs, record, supervise
 from .leave import Leaving
 from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_open, job_environment, login_environment,
                         pool_toml, preparation)
@@ -147,6 +147,7 @@ class Runner:
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
                       "reserves": self.systemd and launch.limits_memory()}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
+        self.login_ca = None
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
         self.attempts, self.fetching = {}, {}
@@ -249,6 +250,7 @@ class Runner:
                 record.replace(self.store / "wants.json", wants)
                 self.wanting(wants)
         self.leaving.hear(answer.get("leave"))
+        self.admit(answer.get("login_ca"))
         for grant in answer.get("grants", []):
             self.take(grant)
         for job, attempt in answer.get("stop", []):
@@ -262,6 +264,19 @@ class Runner:
                 self.news.set()
         for a in late:
             self.thread(self.keep_late, a)
+
+    def admit(self, ca):
+        if not ca or ca == self.login_ca:
+            return
+        self.login_ca = ca
+        try:
+            way = login.admit(ca, self.config["name"], self.base)
+        except (OSError, ValueError, KeyError) as error:         # nothing that a job depends on
+            way = None
+            say(f"the hosts' logins are not let in: {error}")
+        with self.lock:
+            self.facts["login"] = way
+        self.news.set()
 
     def wanting(self, wants):
         self.wants, self.spaces.reserved, self.keeping = wants, set(wants["reserved"]), {}

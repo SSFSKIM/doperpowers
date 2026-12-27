@@ -174,6 +174,8 @@ def here(given):
 def dispatch(argv):
     # What follows -- is the command's, whatever it looks like.
     cut = argv.index("--") if "--" in argv else len(argv)
+    if argv[:1] == ["ssh"] and len(argv) > 2 and argv[2] != "--" and not argv[1].startswith("-"):
+        argv, cut = [*argv[:2], "--", *argv[2:]], 2         # as ssh takes it, for what calls it in ssh's place: rsync -e "devcloud ssh"
     argv, command = argv[:cut], argv[cut + 1:]
     args = parser().parse_args(argv)
     if command and args.verb not in ("run", "ssh"):
@@ -224,7 +226,7 @@ def serve(link, args, command):
         from .install import remove
         return remove(link, args)
     if args.verb == "ssh":
-        from .install import shell
+        from .login import shell
         return shell(link, args.machine, command)
     if args.verb == "get":
         from .outputs import get
