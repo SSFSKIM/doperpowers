@@ -205,7 +205,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by their figure before; for
   memory and GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
   free for foreground work, which its runner puts before it.
-- Expected length: the job's history, else its limit, else the project's median. A reservation behind a job that outlives its expectation moves,
+- Expected length: the job's history, else its limit, else the project's median. What a running job has left is the median of what those of its runs
+  had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".
 - Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
 

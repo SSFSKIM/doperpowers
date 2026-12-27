@@ -3,7 +3,7 @@ the grants. Each waiter takes its earliest useful finish on *one* calendar.
 The places in the future are also the explanation and ETA sent to the client.
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from statistics import median
@@ -27,6 +27,7 @@ class _Forecast:
             if run.gpu or run.gpu_gb:
                 shares[key].append(run.gpu)
         self.length = {k: max(1, median(v)) for k, v in lengths.items()}
+        self.runs = {k: sorted(v) for k, v in lengths.items()}
         # A single unusually busy run shouldn't make a job exclusive.
         # Give the prior the weight of three observations.
         self.gpu = {k: (median(v) * len(v) + 3 * GPU_PRIOR) / (len(v) + 3) for k, v in shares.items()}
@@ -39,6 +40,20 @@ class _Forecast:
         # span or overflow on a busy host when multiplied by the slowdown.
         seconds = min(2 ** 31, max(1, seconds))
         return _Request(job, s["needs"], key, seconds, self.gpu.get(key))
+
+    def left(self, q, machine, elapsed):
+        """How much longer a job runs that has run for `elapsed`: as those did that ran longer than that. Lengths are spread so widely
+        that one past its median has more before it than behind it (Palladion's: 4 minutes at 2, 6 at 8)."""
+        def longer(key, least):
+            runs = self.runs.get(key, ())
+            i = bisect_right(runs, elapsed)
+            n = len(runs) - i
+            return (runs[i + (n - 1) // 2] + runs[i + n // 2]) / 2 - elapsed if n >= least else None
+        left = longer((*q.key, machine), 1) or longer(q.key, 1)
+        if left is None:
+            left = longer(q.key[0], 3) or (q.seconds - elapsed if q.seconds > elapsed else elapsed)
+        limit = q.job.submission.get("limit_s")
+        return max(10, min(left, limit - elapsed) if limit else left)
 
 
 @dataclass(slots=True)
@@ -242,12 +257,9 @@ class _Calendar:
         self.busy = {}
         for q in active:
             j = q.job
-            seconds = forecast.length.get((*q.key, m.name), q.seconds)
-            elapsed = max(0, now - j.began) if j.began is not None else 0
-            left = seconds - elapsed
-            # An overrun is still holding the machine. Re-estimate on
-            # each report rather than treating a missed end as a release.
-            end = now + (left if left > 0 else max(10, elapsed / 4))
+            # One that outlives every guess still holds the machine: it is
+            # guessed anew at each report.
+            end = now + forecast.left(q, m.name, max(0, now - j.began) if j.began is not None else 0)
             self.book(now, end, q.demand(now), j.gpu)
             if j.workspace:
                 self.idle.pop(j.workspace, None)
