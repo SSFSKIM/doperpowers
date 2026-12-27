@@ -20,7 +20,7 @@ rightly ended by the limit.
     history     the conversation at A, kept, is byte for byte the beginning of the one at B, for every loop
     trees       the run's worktrees are equal at both ends
     options     the options in effect, the permission mode changed before the move, are the same after it
-    clean       what the first move kept is cleaned away while the session works at home again
+    clean       what the first move kept is cleaned away while the session lives there by it, and refused once it moved on
     views       what `sminos list` of all three machines says of where the session lives
     asks        the question answered once, what became of the task told once to the agent that gave it, the scheduled
                 prompt fired once each time it was due
@@ -337,7 +337,9 @@ class Case:
 
     def clean(self):
         got = self.d["clean"]
-        return ([] if got["code"] == 0 else ["what the first move kept could not be cleaned away"]), {"said": got["said"]}
+        may = len(self.d["legs"]) == 1
+        return ([] if (got["code"] == 0) == may else ["what the first move kept %s" % (
+            "could not be cleaned away" if may else "was cleaned away, though the session moved on since")]), {"said": got["said"]}
 
     def moved(self):
         """The journals of this session's committed moves, the first one first."""
