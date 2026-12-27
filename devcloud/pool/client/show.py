@@ -144,11 +144,12 @@ def top(link, args):
         if kind.get("paused_until"):
             print(f"no more {kind['name']} until {clock(kind['paused_until'], now)}: {short(kind.get('error') or 'it failed', 200)}")
     waits = [job for job in active if job["state"] == "queued"]
-    print(f"waiting: {len(waits) or 'nothing'}")
+    aside = sum(bool(job.get("background")) for job in waits)
+    print(f"waiting: {len(waits) or 'nothing'}" + (f", {aside} of them in the background" if aside else ""))
     for job in waits:
         start = (job.get("estimate") or {}).get("start")
         when = f"; starts about {clock(start, now)}" if start and start > now + 60 else ""
-        print(f"  {job['id']}  {_what(job)}  ({', '.join(filter(None, [job.get('by'), _took(job, now)]))})\n"
+        print(f"  {job['id']}  {_what(job)}  ({', '.join(filter(None, [job.get('by'), 'background' if job.get('background') else '', _took(job, now)]))})\n"
               f"      {why(job.get('reason'), now)}{when}")
     for window in pool.get("first") or []:
         print(f"first until {clock(window['until'], now)}: {window['project']}, {window.get('why')} ({window.get('by')})")
