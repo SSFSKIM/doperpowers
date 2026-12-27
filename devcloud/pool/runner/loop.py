@@ -593,7 +593,8 @@ class Runner:
         begun = time.monotonic()
         while True:
             try:
-                outputs.fetch(given["url"], given["ticket"], root, path, a.stopped)
+                came = outputs.fetch(given["url"], given["ticket"], root, path, a.stopped)
+                a.origin = {**a.origin, "copied_gb": round(a.origin.get("copied_gb", 0) + came / 1e9, 3)}
                 return
             except Refused as error:
                 raise Refused(f"the input {name} cannot be had: {error.why}", error.job_fault) from None
@@ -1305,9 +1306,11 @@ class Runner:
 
     def send_off(self):
         """Outputs that are seldom asked for any more go to the coordinator's disk, from where whoever wants one gets it: the old
-        ones before room is made of build trees, younger ones when that was not enough."""
+        ones before it comes to build trees, younger ones when those were not enough."""
         for old, times in (OLD_OUTPUT_S, 1.5), (OLD_OUTPUT_S / 6, 1.0):
             for a in sorted((a for a in list(self.attempts.values()) if a.state == "ended" and a.outputs), key=lambda a: a.end["ended"] or 0):
+                if not self.roomy():
+                    self.make_room()        # sending takes long, and a tree may have become free
                 if self.roomy(times):
                     return
                 ended = a.end["ended"] or 0
@@ -1339,7 +1342,7 @@ class Runner:
         for gone in [*self.retired_at.iterdir(), *(self.base / "ws").glob(".gone-*"), *(self.base / "repos").glob("*/.gone-*")]:
             outputs.delete(gone)
         while True:
-            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.send_off, self.make_room,
+            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.make_room, self.send_off,
                          lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
                 try:
                     work()

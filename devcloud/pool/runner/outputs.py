@@ -177,35 +177,103 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send(at)
 
     def send(self, at):
-        zipped = "gzip" in self.headers.get("Accept-Encoding", "")
+        """Compressed where the other side can take it: half the bytes, each of which costs up to $0.12/GB between clouds."""
+        zipped = "zstd" in self.headers.get("Accept-Encoding", "") and shutil.which("zstd")
         self.send_response(200)
         if zipped:
-            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Encoding", "zstd")
         if at.is_dir():
             self.send_header("Content-Type", "application/x-tar")
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            sink = Chunked(self.wfile)
-            with tarfile.open(fileobj=sink, mode="w|gz" if zipped else "w|", bufsize=CHUNK, **({"compresslevel": 1} if zipped else {})) as tar:
+            with self.sink(zipped) as sink, tarfile.open(fileobj=sink, mode="w|", bufsize=CHUNK) as tar:
                 tar.add(at, arcname=".")
-            sink.close()
             return
         with open(at, "rb") as f:
             about = os.fstat(f.fileno())
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("X-Mode", f"{about.st_mode & 0o777:o}")
             if zipped:
-                import gzip
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                sink = Chunked(self.wfile)
-                with gzip.GzipFile(fileobj=sink, mode="wb", compresslevel=1) as out:
-                    shutil.copyfileobj(f, out, CHUNK)
-                sink.close()
+                with self.sink(zipped) as sink:
+                    shutil.copyfileobj(f, sink, CHUNK)
             else:
                 self.send_header("Content-Length", str(about.st_size))
                 self.end_headers()
                 shutil.copyfileobj(f, self.wfile, CHUNK)
+
+    @contextlib.contextmanager
+    def sink(self, zipped):
+        """What is written to it goes out as chunks. The last one, which says that all has come, is sent only if nothing failed."""
+        chunks = Chunked(self.wfile)
+        if zipped:
+            with through(["nice", "zstd", "-q", "-3", "-T4", "-c"], chunks.write) as sink:
+                yield sink
+        else:
+            yield chunks
+        chunks.close()
+
+
+@contextlib.contextmanager
+def through(argv, write):
+    """A file to write to, whose content goes through a command and then to `write`."""
+    failed = []
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        def carry():
+            try:
+                while piece := p.stdout.read1(CHUNK):
+                    write(piece)
+            except Exception as error:
+                failed.append(error)
+                p.kill()        # or it would wait for a reader, and whoever writes for it
+        carrier = threading.Thread(target=carry, daemon=True)
+        carrier.start()
+        try:
+            yield p.stdin
+            p.stdin.close()
+            carrier.join()
+        except BaseException:
+            p.kill()
+            carrier.join()
+            if failed:
+                raise failed[0] from None
+            raise
+    if failed:
+        raise failed[0]
+    if p.returncode:
+        raise OSError(f"{argv[0]} ended with {p.returncode}")
+
+
+@contextlib.contextmanager
+def unzipped(body):
+    """What `body` is when unpacked. An error in reading it is raised as such, not as the damage it did."""
+    failed = []
+    with subprocess.Popen(["zstd", "-dqc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+        def carry():
+            try:
+                shutil.copyfileobj(body, p.stdin, CHUNK)
+            except Exception as error:
+                failed.append(error)
+            finally:
+                with contextlib.suppress(OSError):
+                    p.stdin.close()
+        carrier = threading.Thread(target=carry, daemon=True)
+        carrier.start()
+        try:
+            yield p.stdout
+            while p.stdout.read(CHUNK):
+                pass
+            carrier.join()
+        except BaseException:
+            p.kill()
+            if failed:
+                raise failed[0] from None
+            raise
+    if failed:
+        raise failed[0]
+    if p.returncode:
+        raise OSError("what came could not be unpacked")
 
 
 class Unread(Exception):
@@ -335,38 +403,42 @@ class Reading:
     """An answer's body, given up when the attempt is refused meanwhile."""
 
     def __init__(self, answer, stopped):
-        self.answer, self.stopped = answer, stopped
+        self.answer, self.stopped, self.got = answer, stopped, 0
 
     def read(self, size=-1):
         if self.stopped.is_set():
             raise Stopped()
-        return self.answer.read(size)
+        piece = self.answer.read(size)
+        self.got += len(piece)
+        return piece
 
 
 def fetch(url, ticket, root, path, stopped):
-    """`path` below `root` becomes the output another worker keeps. Raises OSError or HTTPException when it cannot be
-    reached, Refused when it is there no longer."""
+    """`path` below `root` becomes the output another worker keeps. Returns how many bytes came. Raises OSError or HTTPException
+    when it cannot be reached, Refused when it is there no longer."""
     parts, to = urllib.parse.urlsplit(url), inside(root, path)
     with scratch(root) as aside, contextlib.closing(http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)) as connection:
         new = aside / "new"
-        connection.request("GET", parts.path, headers={"X-Ticket": ticket})
+        connection.request("GET", parts.path, headers={"X-Ticket": ticket, **({"Accept-Encoding": "zstd"} if shutil.which("zstd") else {})})
         answer = connection.getresponse()
         if answer.status != 200:
             answer.read()
             raise Refused(f"its worker answered {answer.status}", job_fault=answer.status in (404, 410))
-        body = Reading(answer, stopped)
-        if answer.headers.get("Content-Type") == "application/x-tar":
-            try:
-                with tarfile.open(fileobj=body, mode="r|", bufsize=CHUNK) as tar:
-                    tar.extractall(new, **({"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}))
-            except tarfile.TarError as error:
-                raise OSError(f"the archive was cut short: {error}") from None
-            while body.read(CHUNK):      # to the last chunk, which says that it was whole
-                pass
-        else:
-            with open(new, "wb") as f:
-                shutil.copyfileobj(body, f, CHUNK)
-                if f.tell() != int(answer.headers.get("Content-Length", f.tell())):
-                    raise OSError("the answer was cut short")
-                os.fchmod(f.fileno(), int(answer.headers.get("X-Mode", "644"), 8))
+        raw = Reading(answer, stopped)
+        with unzipped(raw) if answer.headers.get("Content-Encoding") == "zstd" else contextlib.nullcontext(raw) as body:
+            if answer.headers.get("Content-Type") == "application/x-tar":
+                try:
+                    with tarfile.open(fileobj=body, mode="r|", bufsize=CHUNK) as tar:
+                        tar.extractall(new, **({"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}))
+                except tarfile.TarError as error:
+                    raise OSError(f"the archive was cut short: {error}") from None
+                while body.read(CHUNK):      # to the last chunk, which says that it was whole
+                    pass
+            else:
+                with open(new, "wb") as f:
+                    shutil.copyfileobj(body, f, CHUNK)
+                    if body is raw and f.tell() != int(answer.headers.get("Content-Length", f.tell())):
+                        raise OSError("the answer was cut short")
+                    os.fchmod(f.fileno(), int(answer.headers.get("X-Mode", "644"), 8))
         put(new, to, aside / "old")
+        return raw.got

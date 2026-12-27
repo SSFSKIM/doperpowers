@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import tarfile
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from unittest import mock
 
 import pool_runner_standin as standin
 from pool import wire
-from pool.runner import gpu, launch, loop, machine, procs, record, workspace
+from pool.runner import gpu, launch, loop, machine, outputs, procs, record, workspace
 
 HOG = "python3 -c 'x = bytearray(%d * 2**20); x[::4096] = b\"1\" * len(x[::4096]); import time; time.sleep(%s)'"
 
@@ -1023,6 +1024,41 @@ class Store(unittest.TestCase):
         with self.later(8):
             r.repos.tidy(stopped, r.sources_in_use)
         self.assertFalse(repo.exists(), "a source that nothing asked for in days")
+
+    @unittest.skipUnless(shutil.which("zstd"), "no zstd")
+    def test_outputs_come_compressed_whole_or_not_at_all(self):
+        tree = self.base / "attempts/1-1/out/bin"
+        tree.mkdir(parents=True)
+        (tree / "tool").write_bytes(b"many times the same " * 400_000)
+        (tree / "tool").chmod(0o755)
+        (tree / "noise").write_bytes(os.urandom(3 << 20))
+        server = outputs.Server(("127.0.0.1", 0), self.base / "attempts", "key")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"{server.url}/out/1-1/"
+        root, never = self.base / "tree", threading.Event()
+        root.mkdir()
+
+        def fetch(path, to, stopped=never):
+            return outputs.fetch(url + path, wire.ticket("key", f"1-1/{path}", int(time.time()) + 60), root, to, stopped)
+        with mock.patch.object(shutil, "which", lambda _: None):
+            plain = fetch("bin", "plain"), fetch("bin/tool", "tool0")
+        for came, asked in zip(plain, (("bin", "bin"), ("bin/tool", "tool"))):
+            self.assertLess(fetch(*asked), came / 2)
+        for at in (root / "bin/tool", root / "tool", root / "tool0", root / "plain/tool"):
+            self.assertEqual((at.read_bytes(), at.stat().st_mode & 0o777), ((tree / "tool").read_bytes(), 0o755))
+        self.assertEqual((root / "bin/noise").read_bytes(), (tree / "noise").read_bytes())
+        whole = outputs.Chunked.write
+        for cut in (lambda *_: (_ for _ in ()).throw(OSError("the line broke")), lambda self, data: whole(self, data[:len(data) // 2])):
+            with mock.patch.object(outputs.Chunked, "write", cut), \
+                    self.assertRaises((OSError, http.client.HTTPException)):
+                fetch("bin", "cut")
+            self.assertFalse((root / "cut").exists())
+        stopped = threading.Event()
+        stopped.set()
+        with self.assertRaises(loop.Stopped):
+            fetch("bin", "cut", stopped)
 
     def test_a_number_of_a_process_is_not_the_process(self):
         r = self.runner()
