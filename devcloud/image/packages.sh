@@ -14,12 +14,34 @@
 set -euo pipefail
 [[ "$(id -u)" == 0 ]] || { echo "run as root" >&2; exit 1; }
 
+# Ubuntu 24.04 lets an unprivileged program make a user namespace, which a sandbox
+# needs, only through an AppArmor profile naming it: `allow_userns <name> <program>`
+# writes one, loaded now where AppArmor runs (a VM's setup) and at every boot by
+# apparmor.service. A container's runtime decides instead (Docker's default seccomp
+# profile refuses them).
+allow_userns() {
+  install -d -m 0755 /etc/apparmor.d
+  cat > "/etc/apparmor.d/devcloud-$1" <<PROFILE
+abi <abi/4.0>,
+include <tunables/global>
+
+profile devcloud-$1 $2 flags=(unconfined) {
+  userns,
+}
+PROFILE
+  if command -v apparmor_parser >/dev/null && [[ -d /sys/kernel/security/apparmor ]]; then
+    apparmor_parser -r "/etc/apparmor.d/devcloud-$1"
+  fi
+}
+
 part_apt() {
   apt-get update
   apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg git git-lfs build-essential python3 python3-venv jq ripgrep tmux mosh zsh \
     unzip xz-utils tzdata locales procps iproute2 iputils-ping openssh-client less file sudo perl xxd nftables \
-    poppler-utils
+    poppler-utils bubblewrap
+  # bubblewrap is what the cua plugin confines its JavaScript with.
+  allow_userns bwrap /usr/bin/bwrap
   sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
   locale-gen
 }
@@ -56,11 +78,7 @@ part_tools() {
 # WEB_CHROME): Playwright's Chrome Headless Shell, the build the Macs run,
 # pinned by playwright-core's version (1.64.1: chromium_headless_shell-1248),
 # with the libraries it links and nothing of a desktop. Node comes from part
-# tools. Its sandbox needs user namespaces, which Ubuntu 24.04 grants an
-# unprivileged program only through an AppArmor profile naming it, as Ubuntu's
-# own does for Google Chrome's: written here, loaded now where AppArmor runs (a
-# VM's setup) and at every boot by apparmor.service. A container's runtime
-# decides instead (Docker's default seccomp profile refuses them).
+# tools. Its sandbox needs user namespaces (allow_userns).
 part_chromium() {
   apt-get update
   # The libraries the binary links (readelf's NEEDED; the x86_64 build adds atk-bridge).
@@ -72,18 +90,8 @@ part_chromium() {
   shell="$(ls -d /opt/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell | sort -V | tail -n 1)"
   ln -sfn "$shell" /usr/local/bin/chrome-headless-shell
   chrome-headless-shell --version
-  install -d -m 0755 /etc/apparmor.d
-  cat > /etc/apparmor.d/devcloud-chrome-headless-shell <<PROFILE
-abi <abi/4.0>,
-include <tunables/global>
-
-profile devcloud-chrome-headless-shell $shell flags=(unconfined) {
-  userns,
-}
-PROFILE
-  if command -v apparmor_parser >/dev/null && [[ -d /sys/kernel/security/apparmor ]]; then
-    apparmor_parser -r /etc/apparmor.d/devcloud-chrome-headless-shell
-  fi
+  # As Ubuntu's own profile does for Google Chrome.
+  allow_userns chrome-headless-shell "$shell"
 }
 
 parts=("$@")

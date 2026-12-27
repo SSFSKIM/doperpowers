@@ -351,7 +351,7 @@ def _prepare(ctx, record, chan, keys, fresh=True):
     hostctl.install_recipe(ctx, record.address, record.name, ctx.profile.build, adopting=True)
     desc = compose.descriptor(name=record.name, profile=ctx.profile, projects=record.projects,
                               expires=record.expires, creator=f"@{record.creator}" if record.creator else None,
-                              spot=False, seed="file", adopted=True)
+                              spot=False, seed="file", adopted=True, timezone=ctx.timezone())
     hostctl.stage(ctx, record.address, record.name, desc)
 
 

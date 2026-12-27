@@ -400,6 +400,7 @@ the driver also passes `--dns 100.100.100.100`. Its entrypoint runs
     DEVCLOUD_MIRROR_DIR=<absolute path>        # optional; sandboxes: where the host's mirrors are mounted
     DEVCLOUD_MAWS_SECRET=<Secret Manager id>   # optional, persistent: MAWS's provisioning code (step 13)
     DEVCLOUD_MAWS_DELEGATION_ID=<32 hex>       # with it: the delegation the machine's ref is minted under
+    DEVCLOUD_TIMEZONE=<zone name>              # optional: the zone of the Mac that made it; before profile.env's TZ
 
 The seed is a Google Cloud service-account key file the driver mounts (or,
 on GCE, the VM's attached account through the metadata server). The boot
@@ -422,7 +423,7 @@ boot with the step named, and the next run starts again from the top:
 | 7 | `secrets` | materializes `secrets.toml` |
 | 8 | `home` | as the user: copies the profile's `home/`; the seed as gcloud's account and ADC, the Secret Manager project as gcloud's default; `gh auth setup-git` when gh has a `hosts.yml` |
 | 9 | `apply` | runs the configuration's `sync/apply.py` as the user |
-| 10 | `settings-and-env` | writes `/etc/claude-code/managed-settings.json` and `/etc/devcloud/env`; `TZ` sets the system time zone; seats the plugins from the marketplace copy (`/var/lib/devcloud/marketplaces/doperpowers`, at its declared source's head) and marks the directory marketplace `autoUpdate`; the reload mod updates its enabled user and managed installs in interactive sessions |
+| 10 | `settings-and-env` | writes `/etc/claude-code/managed-settings.json` and `/etc/devcloud/env`; the time zone is `DEVCLOUD_TIMEZONE`, else the profile's `TZ`; seats the plugins from the marketplace copy (`/var/lib/devcloud/marketplaces/doperpowers`, at its declared source's head) and marks the directory marketplace `autoUpdate`; the reload mod updates its enabled user and managed installs in interactive sessions |
 | 11 | `services` | installs or starts the services; restarts one whose unit or environment changed; on a persistent host that is a sminos machine, the sminos daemon (below); refuses a sandbox that carries a sminos machine identity |
 | 12 | `projects` | `devenv up` per `DEVCLOUD_PROJECTS` entry, as the user; `skipped` when none (see "Projects") |
 | 13 | `maws` | provisions MAWS's endpoint with the code `DEVCLOUD_MAWS_SECRET` names; `skipped` without it or without `mawsd`, `deferred` while its certificate is not yet listed (see "MAWS's endpoint") |
@@ -746,6 +747,7 @@ refuses with exit 6: hosts never drive. A session learns it from
     devcloud vm ls [--json]
     devcloud vm info [--within <seconds>] <name>...
     devcloud vm ssh <name> [--root] [-- command...]
+    devcloud vm compare <name>
     devcloud vm lease <name> <duration|keep>
     devcloud vm owner <name> <thread>
     devcloud vm down <name> [--force]
@@ -756,6 +758,13 @@ Exit codes: 0 ok, 1 failed, 2 usage, 3 the provider refused (or a capability
 the request needs is missing), 4 over a cap (needs `--confirmed`), 5 the down
 guard (unpushed work), 6 not a driver here (no seed key, or a devcloud host),
 7 the account's provider is not usable (not registered, or no passing copy).
+
+`compare` (`driver/compare.py`) starts a session on this Mac and one on the
+host, neither of which calls a model, and prints what differs between what
+the two loaded (tools, plugins, skills, agents, commands, MCP servers), their
+settings and instruction files, and exits 1 when something does that the
+profile's `compare.toml` does not explain; its docstring has the file's shape.
+`up` ends with the same comparison, which never fails it.
 
     devcloud vm owned-by <tag|short>...
 

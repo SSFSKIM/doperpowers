@@ -723,7 +723,7 @@ class Program(DriverBase):
         older = self.tmp / "older"
         shutil.copytree(_path.DEVCLOUD / "boot", older, ignore=shutil.ignore_patterns("__pycache__"))
         parser = older / "devcloudlib" / "descriptor.py"
-        parser.write_text(parser.read_text().replace(', "DEVCLOUD_CREATOR_PROJECT")', ")"))
+        parser.write_text(parser.read_text().replace(', "DEVCLOUD_CREATOR_PROJECT",', ","))
         self.devcloud = older / "devcloud"
         code, out, err = self.program("write", f"@{SHORT}", "p-7c1e9a")
         self.assertEqual(code, 0, err)

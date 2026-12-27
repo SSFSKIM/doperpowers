@@ -680,6 +680,9 @@ def settings_and_env(r):
     ledger.add(MANAGED_SETTINGS)
     settings_changed = write_file(MANAGED_SETTINGS, p.host_settings(copy), mode=0o644, dir_mode=0o755)
     pairs, ignored = host_env(_read_env(IDENTITY_ENV), p.env, r.secret_env)
+    tz = r.desc.timezone or p.env.get("TZ")
+    if tz:
+        pairs["TZ"] = tz
     r.env_changed = _write_env_file(pairs.items(), r.user.gid)
     if copy is not None:
         # The record moves after the managed declaration names the copy: the
@@ -693,7 +696,6 @@ def settings_and_env(r):
             # user tier, which keeps the guard and turns the bridge off.
             write_file(MANAGED_SETTINGS, p.host_settings(None), mode=0o644, dir_mode=0o755)
             state, seating = "missing", f"plugins in the user tier: the marketplace's record failed ({error})"
-    tz = p.env.get("TZ")
     if tz:
         zone = pathlib.Path("/usr/share/zoneinfo") / tz
         if ".." in pathlib.PurePosixPath(tz).parts or not zone.is_file():

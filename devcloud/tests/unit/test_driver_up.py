@@ -603,7 +603,7 @@ class ReadyLineReaderTest(UpBase):
         lines = (self.out.getvalue() + self.err.getvalue()).splitlines()
         ready = [i for i, line in enumerate(self.out.getvalue().splitlines()) if self.READY_RE.fullmatch(line)]
         self.assertEqual([self.READY_RE.fullmatch(lines[i]).group(1) for i in ready], ["dc-vm-7f3a"])
-        self.assertEqual(len(self.out.getvalue().splitlines()) - ready[0] - 1, 5)
+        self.assertEqual(len(self.out.getvalue().splitlines()) - ready[0] - 1, 6)
         self.assertTrue(any(line.startswith("maws      deferred") for line in lines))
         self.assertEqual([m.group(1) for line in self.out.getvalue().splitlines()
                           if (m := self.CREATED_RE.fullmatch(line))], ["dc-vm-7f3a"])
