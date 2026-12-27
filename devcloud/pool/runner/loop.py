@@ -33,6 +33,7 @@ SETTLED_S = 180        # after which a background job's peak so far tells what i
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
+STILL = 75             # with this status the machine's own rule asks that what runs stands still too, until it says otherwise
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
 BALLAST = 64 << 20     # let go when the disk is full, so that ends can be written and the room be made that a job took
 REPLAYS = 2            # logs of ended jobs that are sent at once; those of jobs that run come beside them
@@ -147,7 +148,7 @@ class Runner:
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
                       "reserves": self.systemd and launch.limits_memory()}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
-        self.login_ca = None
+        self.login_ca, self.still = None, False
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
         self.attempts, self.fetching = {}, {}
@@ -270,7 +271,7 @@ class Runner:
             return
         self.login_ca = ca
         try:
-            way = login.admit(ca, self.config["name"], self.base)
+            way = login.admit(ca, f"{self.config['name']}/{self.id}", self.base)
         except (OSError, ValueError, KeyError) as error:         # nothing that a job depends on
             way = None
             say(f"the hosts' logins are not let in: {error}")
@@ -922,6 +923,7 @@ class Runner:
             try:
                 ran = subprocess.run(["bash", "-c", self.config["rule"]], cwd=self.base, stdin=subprocess.DEVNULL, capture_output=True,
                                      text=True, timeout=20)
+                self.still = ran.returncode == STILL
                 if ran.returncode:
                     return (ran.stdout + ran.stderr).strip()[:300] or "the machine's own rule says no"
             except (OSError, subprocess.TimeoutExpired) as error:
@@ -1027,9 +1029,20 @@ class Runner:
                 if (now["open"], now["why"]) != (self.now["open"], self.now["why"]):
                     self.news.set()
                 self.now = now
+                self.stand_still()
             self.ballast()
             looks += 1
             time.sleep(wire.REPORT_S / 3)
+
+    def stand_still(self):
+        """The jobs' processes stop where they are, or go on. They keep their memory, and their time limits wait with them."""
+        for a in list(self.attempts.values()):
+            group = (record.read(a.at / "box.json") or {}).get("group") if a.state == "running" else None
+            try:
+                if group and (at := pathlib.Path(group) / "cgroup.freeze").read_text().strip() != str(int(self.still)):
+                    at.write_text(str(int(self.still)))
+            except OSError:
+                pass            # it has just ended
 
     def share_memory(self, new=None):
         """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. So a job may grow by its

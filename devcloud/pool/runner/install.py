@@ -139,7 +139,10 @@ def uninstall(config_path):
         if time.monotonic() > until:
             return 1, "the machine's older queue is still locked"
         time.sleep(0.1)
-    login.forget(config_path.parent)
+    try:
+        login.forget(config_path.parent)
+    except OSError as error:
+        notes.append(f"~/{login.FILE} may still let the pool's hosts in: {error}")
     return 0, "; ".join(["the runner is gone", *notes])
 
 

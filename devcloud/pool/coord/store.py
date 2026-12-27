@@ -402,9 +402,11 @@ class Store(fleet.Fleet):
         with self._tx(False):
             return list(self._machines(self.clock()))
 
-    def facts(self, name):
+    def to_log_in(self, name):
+        """The machine's facts, and whom it lets in: a name comes round again, a runner's store doesn't."""
         with self._tx(False):
-            return self._machine(name)["facts"] or {}
+            m = self._machine(name)
+            return m["facts"] or {}, f"{name}/{(m['incarnation'] or '/').split('/')[1]}"
 
     def _waiting(self):
         return [r[0] for r in self._run("SELECT name FROM machines WHERE waiting ORDER BY name")] + [

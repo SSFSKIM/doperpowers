@@ -26,15 +26,17 @@ class TestLogin(TestRequests):
         self.addCleanup(shutil.rmtree, self.home)
         self.base = self.home / runner.BASE
         self.base.mkdir(parents=True)
-        self.host_key = self.home / "host_key"
+        self.sshd_at = self.home / "etc"
+        self.sshd_at.mkdir()
+        self.host_key = self.sshd_at / "ssh_host_ed25519_key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.host_key], check=True)
         cache = mock.patch.object(client, "cache", lambda: self.home / "a cache")
         cache.start()
         self.addCleanup(cache.stop)
 
-    def admit(self, name="one", base=None):
-        ca = self.store.wait(name, "boot/store")["login_ca"]
-        return runner.admit(ca, name, base or self.base, self.home, self.host_key.with_suffix(".pub"))
+    def admit(self, principal="one/store", base=None):
+        ca = self.store.wait("one", "boot/store")["login_ca"]
+        return runner.admit(ca, principal, base or self.base, self.home, self.sshd_at)
 
     def tell(self, way):
         m = self.store.machines()[0]
@@ -75,13 +77,14 @@ class TestLogin(TestRequests):
             words = self.words()
 
         def go():
-            return subprocess.run([words[0], "-F", "none", "-p", str(port), "-o", "IdentityAgent=none", "-o", "BatchMode=yes", *words[1:]],
+            return subprocess.run([words[0], "-p", str(port), "-o", "IdentityAgent=none", "-o", "BatchMode=yes", *words[1:]],
                                   capture_output=True, text=True, stdin=subprocess.DEVNULL)
         done = go()
         self.assertEqual((done.returncode, done.stdout), (0, "let in\n"), done.stderr)
-        # The same signature on a machine of another name.
-        self.admit_as("two")
-        self.assertEqual(go().returncode, 255)
+        # The same signature on another machine, and on one that had the name before.
+        for principal in ("two/store", "one/earlier"):
+            self.admit(principal)
+            self.assertEqual(go().returncode, 255)
         # A machine that is not the one the coordinator knows by this name.
         self.admit()
         self.assertEqual(go().returncode, 0)
@@ -90,9 +93,6 @@ class TestLogin(TestRequests):
         known = self.home / "a cache/login/one.known"
         known.write_text("one " + other.with_suffix(".pub").read_text())
         self.assertEqual(go().returncode, 255)
-
-    def admit_as(self, name):
-        runner.admit(self.store.login_ca, name, self.base, self.home, self.host_key.with_suffix(".pub"))
 
     def test_where_the_pool_has_no_way_the_persons_own_is_taken(self):
         self.store.machine({"ssh": "dev@one.example"}, "one")
@@ -106,19 +106,31 @@ class TestLogin(TestRequests):
             self.server.logins.key.unlink()         # a coordinator that can't sign
             self.assertEqual(self.words(), own)
 
-    def test_the_persons_files_stay(self):
-        file = self.home / runner.FILE
+    def test_what_else_is_in_the_file_stays(self):
+        file, mine = self.home / runner.FILE, b"ssh-ed25519 AAAA \xff me\n"
         file.parent.mkdir()
-        file.write_text("ssh-ed25519 AAAA me\n")
-        self.assertIsNone(self.admit())
+        file.write_bytes(mine)
+        self.assertTrue(self.admit("one/earlier") and self.admit())
+        self.assertEqual((file.read_bytes()[:len(mine)], file.read_bytes().count(b"cert-authority")), (mine, 1))
+        with file.open("ab") as f:
+            f.write(b"ssh-ed25519 BBBB later\n")
+        self.admit()
         runner.forget(self.base, self.home)
-        self.assertEqual(file.read_text(), "ssh-ed25519 AAAA me\n")
+        self.assertEqual(file.read_bytes(), mine + b"ssh-ed25519 BBBB later\n")
         file.unlink()
         self.assertIsNone(self.admit(base=self.home / "a test's runner"))
         self.assertFalse(file.exists())
-        self.assertTrue(self.admit())
+        self.admit()
         runner.forget(self.base, self.home)
         self.assertFalse(file.exists())
+
+    def test_an_sshd_that_reads_other_files(self):
+        at = self.sshd_at / "sshd_config.d"
+        at.mkdir()
+        for text, works in (("#AuthorizedKeysFile .ssh/authorized_keys\n", True), ("AuthorizedKeysFile .ssh/authorized_keys\n", False),
+                            ("authorizedkeysfile=.ssh/authorized_keys .ssh/authorized_keys2\n", True)):
+            (at / "10-own.conf").write_text(text)
+            self.assertEqual(bool(self.admit()), works, text)
 
     def test_only_a_key_is_signed(self):
         self.tell(self.admit())

@@ -85,7 +85,7 @@ while a grant is open, a recovery report is due or the machine was heard in the 
 or one already `out` with nothing open or due.
 
 `POST /v1/machines/<name>/login` `{"key": <the host's ed25519 public key>}` answers `{"certificate", "user", "address", "host_key"}`: the key signed by
-the coordinator for this machine's name as principal and an hour, and where to use it and what to expect there. `409 no-login` for a machine whose
+the coordinator for an hour and for `<name>/<store id>` as principal, and where to use it and what to expect there. `409 no-login` for a machine whose
 runner reports no `login`.
 
 A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
@@ -245,7 +245,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - Room is made when less than a tenth of the disk or 30 GB, whichever is less, is free: outputs past retention first, then workspaces least recently used, never a busy
   or reserved one. The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
-  runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
+  runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output. With status 75 the jobs that
+  run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them.
 - `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
 - `claim`: `{"take", "every_s", "release"}`, two commands: the first is run when the runner starts and then every so often (an hour unless said), the

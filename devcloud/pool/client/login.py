@@ -54,7 +54,8 @@ def pools(link, machine):
     certificate, known = at / f"{name}-cert.pub", at / f"{name}.known"
     put(certificate, said["certificate"])
     put(known, f"{name} {said['host_key']}\n")
-    return [*options(f"IdentityFile={quoted(at / 'key/id_ed25519')}", f"CertificateFile={quoted(certificate)}", f"HostKeyAlias={name}",
+    # Without the person's settings, which may name another port or a connection that stands already.
+    return ["-F", "none", *options(f"IdentityFile={quoted(at / 'key/id_ed25519')}", f"CertificateFile={quoted(certificate)}", f"HostKeyAlias={name}",
                      f"UserKnownHostsFile={quoted(known)}", "GlobalKnownHostsFile=/dev/null", "StrictHostKeyChecking=yes",
                      "HostKeyAlgorithms=ssh-ed25519", "LogLevel=ERROR"), "--", f"{said['user']}@{said['address']}"]
 

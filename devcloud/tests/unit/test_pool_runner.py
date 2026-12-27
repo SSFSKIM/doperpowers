@@ -617,6 +617,23 @@ def standin_fcntl(f):
 class JobsInUnits(Jobs):
     systemd = True
 
+    def test_what_runs_stands_still_while_the_owner_needs_the_machine(self):
+        c, at = self.c, self.base / "closed"
+        self.machine(rule=f"test ! -e {at} || {{ echo a landing runs; exit 75; }}")
+        ticks = self.base / "ticks"
+        c.grant(1, f"for i in $(seq 40); do echo >>{ticks}; sleep .1; done", c.state({"a": "1"}), limit_s=9)
+        c.until(ticks.exists, "the job")
+        at.touch()
+        c.until(lambda: c.now["why"] == "a landing runs", "the rule in a report")
+        time.sleep(1)
+        there = ticks.stat().st_size
+        time.sleep(8)
+        self.assertEqual((ticks.stat().st_size, c.now["open"]), (there, False))
+        self.assertLess(there, 40)
+        at.unlink()
+        end = c.over(1)["end"]
+        self.assertEqual((end["why"], ticks.stat().st_size), ("exit", 40))
+
 
 def begin(at, now):
     (at / "launch.json").write_text(json.dumps({"mark": "DEVCLOUD_ATTEMPT=nobody/", "root": str(at), "outputs": [], "workspace": "ws9"}))
