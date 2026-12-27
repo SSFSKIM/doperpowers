@@ -147,6 +147,7 @@ def parser():
                     "machine are not in them.")
     p.add_argument("--since", default="7d", metavar="7d|DATE", help="a duration, or a date like 2027-01-31")
     p.add_argument("--project", metavar="OWNER/REPO", help="this project's part alone")
+    p.add_argument("--brief", action="store_true", help="a few lines: the cost, how much was used, why each machine was made")
     shows(p)
     p = verb("pool", "set up the coordinator and this Mac to use it, say which machines it may make, copy its record here, look for "
                      "machines the record doesn't know, or say how a project's jobs run",

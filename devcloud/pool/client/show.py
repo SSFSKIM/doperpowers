@@ -108,8 +108,10 @@ def _machine(machine, now):
         state = f"takes none: {short(at.get('why') or 'its own rule', 50)}"
     gpus = [f"GPU {gpu.get('use') or 0:.0%} {number(gpu.get('used_gb'))}/{number(held.get('gb'))} GB"
             for gpu, held in zip(at.get("gpus") or [], facts.get("gpus") or [])]
-    free = at.get("free_gb")
-    return (machine["name"], state, f"{number(at.get('busy_cores'))}/{number(facts.get('cores'))} cores",
+    free, load = at.get("free_gb"), at.get("busy_cores")
+    if load is not None and at.get("load_cores") is not None:       # with programs that somebody started niced: they take their part too
+        load = max(load, min((at.get("pool_cores") or 0) + at["load_cores"], facts.get("cores") or 0))
+    return (machine["name"], state, f"{number(load)}/{number(facts.get('cores'))} cores",
             f"{number(None if free is None or facts.get('gb') is None else round(facts['gb'] - free))}/"
             f"{number(round(facts.get('gb') or 0))} GB", " ".join(gpus) or "-", f"{number(at.get('disk_free_gb'))} GB free")
 

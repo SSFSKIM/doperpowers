@@ -23,7 +23,7 @@ def report(link, args):
         found = _of(found, args.project)
     if args.json:
         return dump(found)
-    print("\n".join(_project(found, args.project) if args.project else _pool(found)))
+    print("\n".join(_project(found, args.project) if args.project else _brief(found) if args.brief else _pool(found)))
     return None
 
 
@@ -90,11 +90,13 @@ def _when(found):
 # --- the pool -------------------------------------------------------------------------------------------------------------
 
 
-def _pool(found):
-    machines, cost = found["machines"], found["cost"]
-    if not machines:
-        return [f"no machine was on {_when(found)}", *_waiting(found), *_wasted(found)]
-    lines = []
+def _brief(found):
+    """What there is to know of a day at a glance: its cost, how much of what was paid for was used, and why each machine was made."""
+    return _spent(found) + _waiting(found)[:1] if found["machines"] else [f"no machine was on {_when(found)}"]
+
+
+def _spent(found):
+    machines, cost, lines = found["machines"], found["cost"], []
     parts = [(_money(_part(cost, name)), what) for name, what in (
         ("jobs", "while jobs ran"), ("idle", "while machines stood without one"), ("off", "for machines switched off"))]
     if cost:
@@ -105,7 +107,21 @@ def _pool(found):
         on, busy = _h(sum(m["on_h"] for m in bare)), _h(sum(m["jobs_h"] for m in bare))
         lines.append(_line(f"{'not in it' if cost else 'no costs ' + _when(found)}: no price is known for {', '.join(found['unpriced'])} "
                            f"({on} on, {busy} of it with jobs)"))
-    lines += _waiting(found) + _wasted(found)
+    used = found.get("used") or {}
+    if parts := [f"{used[key][0] / used[key][1]:.0%} of their {what}" for key, what in (("cores", "processors"), ("gb", "memory")) if (used.get(key) or [0, 0])[1]]:
+        lines.append(_line(f"used of the {_h(sum(m['on_h'] for m in machines))} that machines were on: " + " and ".join(parts)))
+    lines += _most(found.get("made") or [], lambda m: (
+        f"{'made' if m['what'] == 'create' else 'switched on'}: {m['machine']} at {clock(m['at'])}, " + (
+            "for " + ", ".join(f"{j['job']} {short(j['name'], 40)}" for j in m["jobs"][:3]) + (f" and {len(m['jobs']) - 3} more" if len(m["jobs"]) > 3 else "")
+            if m["jobs"] else m["why"] or "the record doesn't say why")))
+    return lines
+
+
+def _pool(found):
+    machines = found["machines"]
+    if not machines:
+        return [f"no machine was on {_when(found)}", *_waiting(found), *_wasted(found)]
+    lines = _spent(found) + _waiting(found) + _wasted(found)
     rows = [("machine", "on", "with jobs", "cores used", "cost", "without jobs", "switched off")]
     for m in machines[:MACHINES]:
         used, there = m["cores"]
