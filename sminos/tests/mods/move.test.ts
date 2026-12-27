@@ -527,6 +527,18 @@ describe('behind the gate', () => {
     expect(await h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'again' }))).toEqual({ text: 'again' })
   })
 
+  test('a report that cannot be written where its stand-in waits for it is sent to the parent itself', async () => {
+    const h = moveHarness({ files: gated(), noSend: [B] })
+    await h.start()
+    await open(h)
+    h.failing.add(gateFile(`reports/${C}.json`))
+    let said: Record<string, unknown> | undefined
+    void h.raise('agent.report', { agentId: C, status: 'completed' }, () => ({ text: 'C is done' })).then((r) => (said = r))
+    await h.pass(5_000)
+    expect(said).toEqual({ consumed: 'given to the agent that waits for it' })
+    expect(h.calls.filter((c) => c.op === 'send').at(-1)?.args).toMatchObject({ to: { agentId: B }, text: expect.stringContaining('C is done') })
+  })
+
   test('a report the engine would bring to main, though another waited for it, goes to that one, once', async () => {
     const h = moveHarness({ files: gated() })
     await h.start()
@@ -744,6 +756,40 @@ describe('behind the gate', () => {
         expect(h.spawned.map((s) => s.id)).toEqual(isHeard ? [] : [A, D, B, C])
         expect(revivalOf(h)).toMatchObject({ pid: 4001, done: isHeard, tree: true })
       }
+    })
+
+    test('a process that cannot tell which it is says nothing and brings nothing back until it can', async () => {
+      const files = gated(plan(), { [gateFile('revival.json')]: JSON.stringify(half({ done: true, isMainOver: true })) }) as Record<string, string>
+      delete files[gateFile('closed')]
+      const options = { files, pid: 0 }
+      const h = moveHarness(options)
+      await h.start()
+      await h.pass(20_000, 500)
+      expect(revivalOf(h).pid).toBe(4000)
+      expect(h.spawned).toEqual([])
+      options.pid = 4001
+      await h.pass(12_000, 500)
+      expect(revivalOf(h)).toMatchObject({ pid: 4001, tree: true })
+      expect(h.spawned.map((s) => s.id)).toEqual([A, D, B])
+    })
+
+    test('by a second process: a filed report that cannot be read at first is waited for, and one for a parent that is over is sent to it', async () => {
+      const F = 'a00000000000000ff'
+      const p = plan({ agents: [{ id: C, parent: F, depth: 2, role: 'work', text: 'C: moved', reportWait: '' }], commands: [], finished: { ids: [F], text: '' } })
+      const files = gated(p, {
+        [gateFile('revival.json')]: JSON.stringify(half({ commands: {}, agents: { [C]: { state: 'on', tries: 1 } } })),
+        [gateFile(`reports/${C}.json`)]: JSON.stringify({ status: 'completed', task: C, summary: 'Agent "C" finished', result: 'C is done' }),
+      }) as Record<string, string>
+      delete files[gateFile('closed')]
+      const h = moveHarness({ files, pid: 4001, failing: [gateFile(`reports/${C}.json`)] })
+      await h.start()
+      await h.pass(1_000)
+      expect(revivalOf(h).pid).toBe(4000)
+      h.failing.clear()
+      await h.pass(5_000)
+      expect(h.spawned.map((s) => s.id)).toEqual([F])
+      expect(h.calls.filter((c) => c.op === 'send').map((c) => c.args)).toEqual([{ to: { agentId: F }, text: 'Agent "C" finished. Its report:\nC is done' }])
+      expect(revivalOf(h).read).toEqual([C])
     })
 
     test('by a second process: one whose report was filed and not noted has reported', async () => {

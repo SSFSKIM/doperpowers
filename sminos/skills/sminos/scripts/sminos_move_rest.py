@@ -208,9 +208,13 @@ def _job(session, rec):
     return short or session[:8], path, state
 
 
+class Unreadable(Refused):
+    """Something is there and says nothing: to be asked for again, and never answered with what was known before."""
+
+
 def _read(path):
-    """A file of JSON; None where there is none. One that is there and cannot be read is asked for again, then Refused: it is no
-    word that there was nothing."""
+    """A file of JSON; None where there is none. One that is there and cannot be read is asked for again, then
+    Unreadable: it is no word that there was nothing."""
     for pause in (0.2, 1, 0):
         try:
             return S.json_at(path)
@@ -219,7 +223,7 @@ def _read(path):
         except (OSError, ValueError) as e:
             why = e
         time.sleep(pause)
-    raise Refused("%s cannot be read: %s" % (path, why))
+    raise Unreadable("%s cannot be read: %s" % (path, why))
 
 
 def running(session):

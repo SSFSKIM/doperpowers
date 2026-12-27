@@ -201,14 +201,21 @@ class Files(Home):
             self.assertEqual((got["running"], got["tree"], got["done"], got["main"], [a["state"] for a in got["agents"]], got["commands"]),
                              (is_running, False, False, "held", ["held"], {}))
 
-    def test_the_mover_that_heard_done_leaves_word_that_the_move_is_over(self):
+    def test_the_move_is_over_for_the_session_once_the_mover_says_so(self):
         G.write(self.session, "op1", self.plan([MAIN]))
         path, settled = (os.path.join(G.folder(self.session), n) for n in ("revival.json", "settled"))
         with mock.patch.object(S, "running_now", lambda s: {"pid": 1}):
             for now, is_over in (({"pid": 1, "tree": True}, False), ({"pid": 2, "tree": True, "done": True}, False), ({"pid": 1, "tree": True, "done": True}, True)):
                 S.write_json(path, now)
                 G.revival(self.session, "op1")
-                self.assertEqual(os.path.exists(settled), is_over)
+                self.assertFalse(os.path.exists(settled), "asking settles nothing")
+                if not is_over:
+                    with self.assertRaisesRegex(G.Refused, "does not say"):
+                        G.settle(self.session, "op1")
+            with mock.patch.object(S, "write_json", side_effect=OSError("full")), self.assertRaisesRegex(G.Refused, "written down"):
+                G.settle(self.session, "op1")
+            self.assertEqual([G.settle(self.session, "op1") for _ in range(2)], [{"settled": True}] * 2)
+            self.assertTrue(os.path.exists(settled))
             with open(path, "w") as f:
                 f.write("{")
             with self.assertRaisesRegex(G.Refused, "cannot be read"):
@@ -274,10 +281,11 @@ class Prove(Home):
 
     def setUp(self):
         super().setUp()
+        self.names = ""
         self.ran, self.is_up, self.launch = [], False, lambda: (_ for _ in ()).throw(subprocess.TimeoutExpired("claude", 60))
-        self.stuck = 0
+        self.stuck, self.job = 0, None
         for obj, name, value in ((G, "_claude", self.claude), (G, "LATE_S", 0.1), (G, "OVER_S", 5), (S, "absent_now", lambda s: not self.is_up),
-                                 (S, "running_now", lambda s: {"pid": 1} if self.is_up else None), (R, "_is_listed", lambda note: False), (S, "config_dir", lambda: self.dir)):
+                                 (S, "running_now", lambda s: {"pid": 1} if self.is_up else None), (S, "config_dir", lambda: self.dir)):
             p = mock.patch.object(obj, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -286,10 +294,15 @@ class Prove(Home):
         self.ran.append(args[0])
         if args[0] == "--bg":
             self.is_up = True
+            self.job = os.path.join(self.dir, "jobs", args[2][:8], "state.json")
+            os.makedirs(os.path.dirname(self.job))
+            S.write_json(self.job, {"sessionId": self.names or args[2]})
             return self.launch()
         if args[0] == "stop":
             self.stuck -= 1
             self.is_up = self.is_up and self.stuck >= 0
+        if args[0] == "rm" and not self.is_up:
+            os.unlink(self.job)
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def gates(self):
@@ -313,6 +326,19 @@ class Prove(Home):
         S.write_json(note, {**S.json_at(note), "by": {"pid": 1, "start": "another time"}})
         G.prove(self.dir)
         self.assertEqual(self.gates(), [])
+
+
+    def test_a_job_that_names_another_session_is_left_alone(self):
+        self.names = "another"
+        self.is_up = False
+        launch = self.launch
+
+        def gone():
+            self.is_up = False
+            return launch()
+        self.launch = gone
+        self.assertFalse(G.prove(self.dir)["holds"])
+        self.assertEqual((self.ran, self.gates()), (["--bg"], []))
 
 
 class Follow(Home):
@@ -424,6 +450,17 @@ class Follow(Home):
         p.communicate(timeout=20)
         with open(self.copy) as f:
             self.assertEqual(f.read(), "one\ntwo\nthree\n")
+
+    def test_a_log_that_came_along_and_says_something_else_stays_as_it_is(self):
+        _, order = self.command("echo other; sleep 1; echo more")
+        os.makedirs(os.path.dirname(self.copy))
+        with open(self.copy, "w") as f:
+            f.write("one\ntwo\nthree\nfour\n")
+        open(os.path.join(self.gate, "live"), "w").close()
+        out, _ = self.run_order(order).communicate(timeout=20)
+        self.assertIn("other\nmore\n", out)
+        with open(self.copy) as f:
+            self.assertEqual(f.read(), "one\ntwo\nthree\nfour\n")
 
     def test_a_command_whose_output_went_elsewhere(self):
         _, order = self.command("sleep 1")

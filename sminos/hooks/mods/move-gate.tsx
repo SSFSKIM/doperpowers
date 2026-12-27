@@ -240,9 +240,14 @@ async function readGate($: EngineInterface): Promise<Gate> {
       return { kind: 'none', session }
     }
     const revival = kept?.op === plan.op ? kept : emptyRevival(plan.op)
-    // Done is the word of the process that said it. Until the mover has heard it (`settled`, sminos_move_gate.revival), a process that
+    // Done is the word of the process that said it. Until the mover has heard it (`settled`, sminos_move_gate.settle), a process that
     // takes the session over has yet to bring back what ended with that one; after, it is the session's next process, as any.
-    const isDone = revival.done && ((await $.fs.exists(`${dir}/settled`)) || [undefined, revival.pid].includes(await enginePid($)))
+    const isSettled = !isClosed && revival.done && (await $.fs.exists(`${dir}/settled`))
+    const pid = isClosed || !revival.done || isSettled ? undefined : await enginePid($)
+    if (!isClosed && revival.done && !isSettled && pid === undefined) {
+      return closed('which process this is cannot be told')
+    }
+    const isDone = isSettled || (pid !== undefined && revival.pid === pid)
     return { kind: 'gated', session, dir, phase: isClosed ? 'closed' : isDone ? 'live' : 'reviving', plan, revival }
   } catch (error) {
     if (isMoved) {
@@ -404,7 +409,11 @@ let unkept: Gated | undefined
 function keep($: EngineInterface, gate: Gated): Promise<void> {
   keeping = keeping.then(async () => {
     try {
-      gate.revival.pid = await enginePid($)
+      const pid = await enginePid($)
+      if (pid === undefined) {
+        throw new Error('which process this is cannot be told')
+      }
+      gate.revival.pid = pid
       await writeWhole($, `${gate.dir}/revival.json`, JSON.stringify(gate.revival, null, 1))
       unkept = unkept === gate ? undefined : unkept
     } catch (error) {
@@ -512,20 +521,25 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   // Taken up again: by the module loaded anew in the same process, where what goes on goes on, or by a second process, the
   // first having died in the middle of this with every loop, and everything they waited on, in it. Then only what had reported
   // is over, and what was reported or ended and not read is given again. The loops above one that is due are due with it.
-  for (let tries = 0; tries < 5 && (await enginePid($)) === undefined; tries++) {
-    await $.clock.sleep(200 * 2 ** tries)
+  for (let tries = 0; gating.gate === gate && (await enginePid($)) === undefined; tries++) {
+    await $.clock.sleep(Math.min(30_000, 200 * 2 ** tries))
   }
   if (gating.gate !== gate) {
     return
   }
   const isSame = gating.pid !== undefined && revival.pid === gating.pid
+  const filed = new Map<string, Report>()
   if (!isSame) {
     // One whose report is filed has reported, though the process ended before it could say so.
     for (const a of plan.agents) {
-      const report = parsed<{ isLost?: boolean }>(await textAt($, `${gate.dir}/reports/${a.id}.json`).catch(() => undefined))
+      const report = await reportOf($, gate, a.id)
       if (report !== undefined && report.isLost !== true) {
+        filed.set(a.id, report)
         revival.agents[a.id] = { ...(revival.agents[a.id] ?? { state: 'on', tries: 0 }), hasReported: true }
       }
+    }
+    if (gating.gate !== gate) {
+      return
     }
   }
   const isOver = (f: AgentFate | undefined) => f !== undefined && (f.hasReported === true || (isSame && (f.state === 'on' || f.state === 'waiting')))
@@ -535,14 +549,15 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   const stood = isSame ? Object.fromEntries(Object.entries(revival.commands).filter(([, c]) => c.id !== undefined)) : {}
   const isRead = (id: string) => revival.read?.includes(id) === true
   const told: PlanAgent[] = []
+  const sentOn: PlanAgent[] = []
   for (const a of isSame ? [] : plan.agents) {
-    const report = `${gate.dir}/reports/${a.id}.json`
     if (isStarted(a.id)) {
       // What was said of it before, that it did not go on perhaps, is not its report to come.
       revival.read = revival.read?.filter((id) => id !== a.id)
-      await $.fs.remove(report).catch(() => undefined)
-    } else if (!isRead(a.id) && (a.parent === null || isStarted(a.parent)) && (await $.fs.exists(report).catch(() => false))) {
-      told.push(a)
+      await $.fs.remove(`${gate.dir}/reports/${a.id}.json`).catch(() => undefined)
+    } else if (!isRead(a.id) && filed.has(a.id)) {
+      // To a parent that is over it goes as a message, which starts it, as it did or would have before.
+      ;(a.parent === null || isStarted(a.parent) ? told : sentOn).push(a)
     }
   }
   if (!isSame) {
@@ -677,6 +692,9 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   }
   wakeAll()
   await keep($, gate)
+  for (const a of sentOn) {
+    void sendOn($, a.parent as string, a.id, filed.get(a.id) as Report)
+  }
   void watch($, gate, agents, said)
   // After its word to go on, which says what happened to it.
   void said.then((isTold) => (isTold && isOurs() ? giveCaught($, gate.session, gate) : undefined)).catch(() => undefined)
@@ -1052,12 +1070,18 @@ export async function takeReport($: EngineInterface, agentId: string, to: string
   // Nobody waits any more for one that was named missing: brought back, it reports to whoever did.
   const waits = isFirst && fate.state !== 'missing' && to === undefined ? (about?.parent ?? undefined) : undefined
   const parent = fate?.detour ?? gating.detours.get(agentId) ?? waits
-  const report = { status, task: agentId, summary: `Agent "${about?.description ?? agentId}" ${status === 'completed' ? 'finished' : status}`, result: text }
+  const report: Report = { status, task: agentId, summary: `Agent "${about?.description ?? agentId}" ${status === 'completed' ? 'finished' : status}`, result: text }
   const isFollowed = parent !== undefined && gate.revival.commands[`report-${agentId}`]?.id !== undefined
+  let isFiled = false
   if (isFirst || isFollowed) {
     // Before it counts as reported, however it goes to its parent: that one may end with the process before it has read it.
-    const filed = writeWhole($, `${gate.dir}/reports/${agentId}.json`, JSON.stringify(report))
-    await (isFollowed ? filed : filed.catch(() => undefined))
+    for (const pause of [300, 1_000, 2_000, 0]) {
+      isFiled = await writeWhole($, `${gate.dir}/reports/${agentId}.json`, JSON.stringify(report)).then(() => true, () => false)
+      if (isFiled || pause === 0) {
+        break
+      }
+      await $.clock.sleep(pause)
+    }
   }
   if (isFirst) {
     fate.hasReported = true
@@ -1067,19 +1091,9 @@ export async function takeReport($: EngineInterface, agentId: string, to: string
   if (parent === undefined) {
     return false
   }
-  if (!isFollowed) {
-    // Delivered is not read: that is told by the row of the parent's that brings it (rowShows, tookIn).
-    const lead = `${report.summary}. Its report:`
-    const words = `${lead}\n${text}`
-    const loop = loopOf(parent)
-    gating.rerouted.add(words)
-    owe(loop, { kind: 'message', mark: lead, text: words, from: agentId })
-    const r = await $.session.send({ to: { agentId: parent }, text: words }).catch(() => ({ isDelivered: false }))
-    gating.rerouted.delete(words)
-    if (!r.isDelivered) {
-      loop.owed = loop.owed.filter((o) => o.text !== words)
-      return false
-    }
+  // What its stand-in waits for could not be written: the report itself is sent, then.
+  if (!(isFollowed && isFiled) && !(await sendOn($, parent, agentId, report))) {
+    return false
   }
   // Its next report, should somebody start it again, is main's or whoever's asked for it.
   if (fate !== undefined) {
@@ -1088,6 +1102,40 @@ export async function takeReport($: EngineInterface, agentId: string, to: string
   gating.detours.delete(agentId)
   await keep($, gate)
   return true
+}
+
+/** What an agent handed over, as it is filed for the stand-in that waits for it; `isLost`: the word that it did not go on instead. */
+type Report = { status: string; task: string; summary: string; result: string; isLost?: boolean }
+
+/** The report filed for an agent; one that is there and cannot be read is asked for again before it is given up, and is a report still. */
+async function reportOf($: EngineInterface, gate: Gated, id: string): Promise<Report | undefined> {
+  const path = `${gate.dir}/reports/${id}.json`
+  for (let tries = 0; ; tries++) {
+    try {
+      const text = await textAt($, path)
+      return text === undefined ? undefined : (JSON.parse(text) as Report)
+    } catch (error) {
+      if (tries === 6 || gating.gate !== gate) {
+        return { status: 'completed', task: id, summary: `Agent "${id}" finished`, result: `Its report cannot be read (${errorText(error)}): ${path}` }
+      }
+      await $.clock.sleep(200 * 2 ** tries)
+    }
+  }
+}
+
+/** A report sent to a parent as a message: whether it was delivered, which is not read: that is told by the row of the parent's that brings it (rowShows, tookIn). */
+async function sendOn($: EngineInterface, parent: string, agentId: string, report: Report): Promise<boolean> {
+  const lead = `${report.summary}. Its report:`
+  const words = `${lead}\n${report.result}`
+  const loop = loopOf(parent)
+  gating.rerouted.add(words)
+  owe(loop, { kind: 'message', mark: lead, text: words, from: agentId })
+  const r = await $.session.send({ to: { agentId: parent }, text: words }).catch(() => ({ isDelivered: false }))
+  gating.rerouted.delete(words)
+  if (!r.isDelivered) {
+    loop.owed = loop.owed.filter((o) => o.text !== words)
+  }
+  return r.isDelivered
 }
 
 /** A loop has read these, by the engine's ids: an agent's report, or the end of a stand-in. Of use to a process that takes the revival up. */

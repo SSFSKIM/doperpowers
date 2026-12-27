@@ -7,6 +7,7 @@ the old one after a move that was undone. What reads them inside the session is 
     proof(session, op)            the started process is this session, holds, and did nothing
     open(session, op)             the gate opened: the agents are taken up, then main
     revival(session, op)          what became of each, by evidence
+    settle(session, op)           all goes on, and the mover has it: a later process brings nothing back
     clear(session, op)            the gate gone, for a session that is not to run here
     prove(cwd, flags)             for the check: a throwaway session here holds behind a gate
 
@@ -296,23 +297,33 @@ def revival(session, op):
     some ten minutes, and `done` waits for that; `done` beside `failed` says that it was given up, until the session's next process
     gives it. All of it is the word of the process that runs now: where that has said nothing yet, the agents are `held`. An
     agent's `state` ends as `on` (a model response since), `waiting` (the engine says it waits on work that is alive) or
-    `missing`. Once `done` has been answered the move is over for the session (`settled`): until then a process that takes it over
-    brings back what ended with the one before, and after it a new process is any other."""
+    `missing`. Until settle() a process that takes the session over brings back what ended with the one before."""
     gate, now = _read(session, "gate.json"), _read(session, "revival.json") or {}
     if not gate or gate.get("op") != op:
         raise Refused("the session has no gate of this move here")
     rec = S.running_now(session)
     if not rec or now.get("pid") != rec.get("pid"):   # what a process before this one had come to says nothing of this one
         now = {}
-    if now.get("done"):
-        with contextlib.suppress(OSError):   # written again at the next asking
-            S.write_json(os.path.join(folder(session), "settled"), op)
     fates = now.get("agents") or {}
     agents = [{"id": a["id"], "description": a["description"], "parent": a["parent"],
                "state": (fates.get(a["id"]) or {}).get("state") or "held", "why": (fates.get(a["id"]) or {}).get("why") or ""} for a in gate["agents"]]
     return {"open": not is_closed(session), "running": rec is not None, "tree": bool(now.get("tree")), "done": bool(now.get("done")),
             "main": now.get("main") or "held", "agents": agents, "missing": [a["id"] for a in agents if a["state"] == "missing"],
             "commands": now.get("commands") or {}}
+
+
+def settle(session, op):
+    """The mover has the word that all goes on, and the move is over for the session: from here on a new process of it is any other,
+    and brings nothing back. Refused unless the process that runs says so now, or where it cannot be written."""
+    path = os.path.join(folder(session), "settled")
+    if not os.path.exists(path):
+        if not revival(session, op)["done"]:
+            raise Refused("the session's process does not say that its agents go on")
+        try:
+            S.write_json(path, op, durable=True)
+        except OSError as e:
+            raise Refused("that the move is over could not be written down: %s" % e)
+    return {"settled": True}
 
 
 def clear(session, op):
@@ -342,8 +353,8 @@ def prove(cwd, flags=(), config=None):
     for note in glob.glob(os.path.join(S.root(), "gate", "*", "trial.json")):
         with contextlib.suppress(Refused):
             left = R._read(note)
-            if left and not R.runs(left["by"]):
-                _end_trial({**left, "heard": True}, 10)
+            if left and R._gone(left["by"]):
+                _end_trial(left, LATE_S + 10)
     session, op = str(uuid.uuid4()), uuid.uuid4().hex[:16]
     home = os.path.abspath(config) if config else S.config_dir()
     path = _path(session, cwd, home)
@@ -366,6 +377,7 @@ def _tried(trial, flags):
         started = re.search(r"backgrounded \S+ ([0-9a-f]{8})\b", r.stdout)
         short = started.group(1) if started else ""
         trial["heard"] = True
+        S.write_json(os.path.join(folder(session), "trial.json"), trial)
         if r.returncode != 0 or not short:
             return {"holds": False, "why": "no session starts here: %s" % " ".join((r.stderr or r.stdout).split())[:300]}
         if short != session[:8]:
@@ -392,17 +404,25 @@ def _tried(trial, flags):
 
 
 def _end_trial(trial, seconds):
-    """The trial's session stopped, its job removed, then its conversation and its gate: whether it was seen to be gone. The
-    engine gives a session resumed its own id's beginning for a job, so what is stopped is this one or nothing."""
+    """The trial's session stopped, its job removed, then its conversation and its gate: whether it was seen to be gone. A job is
+    known by the session it names, not by its short id: `claude rm` takes a worktree with it."""
     session, short = trial["session"], trial["session"][:8]
     until, over = time.monotonic() + seconds, None
+
+    def has_job():
+        """None where that cannot be told."""
+        try:
+            state = R._read(os.path.join(trial["home"], "jobs", short, "state.json")) or {}
+        except Refused:
+            return None
+        return session in (state.get("sessionId"), state.get("resumeSessionId"))
     while True:
         for verb in ("stop", "rm"):
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                _claude([verb, short], trial["cwd"], trial["config"])
+            if has_job():
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    _claude([verb, short], trial["cwd"], trial["config"])
         now = time.monotonic()
-        if S.absent_now(session) and not R._is_listed({"short": short, "config": trial["home"]}) \
-                and not os.path.exists(os.path.join(trial["home"], "jobs", short, "state.json")):
+        if S.absent_now(session) and has_job() is False:
             over = now if over is None else over
             if trial.get("heard") or now - over >= LATE_S:
                 break

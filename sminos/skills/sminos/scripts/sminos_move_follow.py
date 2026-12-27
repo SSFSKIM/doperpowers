@@ -26,7 +26,6 @@ After a day (LOST_S, of this machine's waking time) with no answer the stand-in 
 command is not known, and this same command line goes on following it. An agent then decides, rather than wait for ever unseen.
 """
 import base64
-import contextlib
 import json
 import os
 import select
@@ -247,16 +246,21 @@ def main(argv):
         sys.stdout.buffer.flush()
 
     def keep(data, at):
-        """The log that came with the session stays as it is until the same bytes have come from the command's machine: what
-        is there and the same is passed over, and only where the two part is it written on from there."""
+        """The log that came with the session is only ever written on: what is there and the same is passed over, and where the
+        two part it stays as it is, the whole being in this one's own output."""
+        nonlocal copy
         if copy is None:
             return
-        with contextlib.suppress(OSError):
+        try:
+            size = os.fstat(copy.fileno()).st_size
             copy.seek(at)
-            if copy.read(len(data)) != data:
-                os.ftruncate(copy.fileno(), at)
-                copy.seek(at)
-                copy.write(data)
+            have = copy.read(min(len(data), max(0, size - at)))
+            if at <= size and data.startswith(have) and copy.write(data[len(have):]) == len(data) - len(have):
+                return
+        except OSError:
+            pass
+        copy.close()
+        copy = None
 
     def say(text):
         print("\n[sminos] %s\n" % text, flush=True)
