@@ -104,7 +104,7 @@ class Fault:
 
     def _kills(self):
         try:
-            got = self.dst.local("kill-reviving", self.sid, self.rest, timeout=460) if self.what == "kill-engine" else \
+            got = self.dst.local("kill-reviving", self.sid, self.rest, timeout=1560) if self.what == "kill-engine" else \
                 self.src.local("kill-commands", self.sid, timeout=460)
             self.said.update(got, fired=bool(got["killed"]), on=got.get("at"))
             self.say("killed: %s" % json.dumps(got))

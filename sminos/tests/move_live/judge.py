@@ -109,6 +109,7 @@ class Case:
 
     def agents(self):
         why, facts = [], {}
+        kills = [f["on"] for f in (x.get("fault") or {} for x in self.d.get("legs") or ()) if f.get("killed") and f["asked"].startswith("kill-engine")]
         for who, n in self.d["acts"].items():
             runs, whole, never = self.acts.get(who, {}), [], []
             for i in range(1, n + 1):
@@ -118,6 +119,8 @@ class Case:
                     never.append(i)
                 elif key in self.cut and [bool(x["ended"]) for x in sorted(r, key=lambda x: x["begun"])] == [False, True]:
                     whole.append(max(r, key=lambda x: x["begun"]))      # told that it was cut, and made again: its own choice
+                elif len(r) == 2 and any(r[0]["begun"] < k < (r[0]["ended"] or k + 1) for k in kills):
+                    whole.append(r[1])      # the engine died under it and says its outcome is unknown: the agent made it again
                 elif len(r) > 1:
                     why.append("%s ran %d times (%s)" % (key, len(r), ", ".join(x["host"] + ("" if x["ended"] else ", cut")
                                                                               for x in sorted(r, key=lambda x: x["begun"]))))

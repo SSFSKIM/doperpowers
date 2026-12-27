@@ -221,7 +221,7 @@ def cut_ssh(on):
     return {"cut_ssh": True, "ended": ended}
 
 
-def kill_reviving(sid, when="", bound=400):
+def kill_reviving(sid, when="", bound=1500):
     """The session's process here ended by SIGKILL while it brings a moved session's loops back to work: once its word
     on them (sminos_move_gate's revival.json) is there and not yet done (`middle`: and says something of an
     agent already), or with `reported` as soon as it is. What was
