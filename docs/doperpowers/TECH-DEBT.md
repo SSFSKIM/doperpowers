@@ -1179,7 +1179,6 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — a blocking task on the board of the machine it left, done and then reopened, no longer keeps its thread from the three-day rule where it lives: a human's reopen tells nobody, another session's sends a comment, and the notice that said it was done still stands. Left because it would need a state of its own sent from board to board, and the thread is only ended after three idle days, its conversation kept. **Trigger:** seen once.
 - **T3** — a task notice, or a person's reply passed on to the machine the session went to, that was queued while this machine had no head for its writer (just enrolled again), and whose sending ended before it was recorded, goes a second time: only the log is looked at for the first. Left because it needs a crash inside that short state. **Trigger:** a message seen twice after an enrollment.
 - **T3** — of several message calls a session made side by side, one answered and one cut off by the move's stop, the answered one can reach its human twice: the export's position stays before both. **Trigger:** seen once.
-
 - **T3** — a folder that cannot be listed or a registration that does not open at that moment (the process has no file left to open, mostly) reads as empty still: `sminos_marker.all_elsewhere`, `sminos_home._logs` and `_unfinished`'s look at the threads being started. Left because every act on one session reads its marker by name, and a project whose registration is gone from a machine delivers nothing there. **Trigger:** a moved session shown twice, or a message lost over a move with "too many open files" in `daemon.log`.
 
 ## The mover of a session (`sminos_move_worker.py`)
@@ -1199,5 +1198,7 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — a clone under a folder the far end may not read is said to be "not cloned there" (`os.path.isdir` does not tell the two apart). The move is refused either way. **Trigger:** the wording misleading somebody.
 - **T3** — one unreadable record in `$SMINOS_HOME/moves/known/` refuses every session's move from that machine, since it may be about any of them; the refusal names the file. **Trigger:** seen once.
 - **T3** — a `--plugin-dir` that is a checkout existing at the destination gets the files it lacks there, untracked; nothing of its own is changed. **Trigger:** such files taken for the checkout's own.
+
 ## A session at rest, its gate and its revival (`sminos_move_rest.py`, `sminos_move_gate.py`, `hooks/mods/move-gate.tsx`)
+
 - **T3** — a background command that ends in the moment between its process's exit and the engine's record of it, with the stop's look falling there, is named to nobody: no process, no notice, its ledger still "running". Left because the moment is milliseconds, and a rule that tells of every such entry would also speak of old ones the ledger never closed. **Trigger:** an agent found waiting after a move for a command that is over.
