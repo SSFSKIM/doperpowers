@@ -644,6 +644,30 @@ class Outputs(Fleet):
         later = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
 
+    def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):
+        name, g, token, end = self.sent()
+        self.store.machine(dict(state="draining"), name)
+        waits = dict(needs=dict(cores=1, gb=1), on=None)            # for a machine that is about to be made
+        self.submit(after=[dict(job=g["job"], path="build/a b")], **waits)
+        later = self.submit(after=[dict(job=g["job"], path="tree")], **waits)
+        self.go(10, end)
+        with self.assertRaisesRegex(wire.WireError, "output that is waited for"):
+            self.store.by_hand("down", name, dict(how="stop"))
+        self.store.by_hand("down", name, dict(how="delete"))
+        leave = self.wait(name)["leave"]
+        self.go(5, end, leaving=dict(change=leave["change"], ok=True, kept_until=None))
+        self.go(5, end)
+        self.assertNotIn(("delete", name), self.cloud.asked)            # it said yes without having sent all of them
+        self.assertEqual(next(m for m in self.store.machines() if m["name"] == name)["power"]["is"], "on")
+        put = f"/v1/runner/output?job={g['job']}&attempt=1&path=tree&mode=755&tar=0&until={self.now + 9000}"
+        self.assertEqual(self.ask("POST", put, b"x", token)[0], 200)
+        self.store.by_hand("down", name, dict(how="delete"))
+        leave = self.wait(name)["leave"]
+        self.go(5, end, leaving=dict(change=leave["change"], ok=True, kept_until=None))
+        self.go(5, end)
+        self.assertIn(("delete", name), self.cloud.asked)
+        self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
+
     def test_one_that_only_the_stopped_machine_has_starts_it(self):
         name, g, token, end = self.sent()
         self.off(name, end)

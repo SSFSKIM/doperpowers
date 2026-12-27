@@ -341,7 +341,8 @@ is committed before the first request, a machine has at most one open, and it st
   `kept_until` is when the last of those left behind runs out, and the machine is not deleted before.
 - **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, less than half a
   processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
-  one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping.
+  one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping. An output that a queued job needs keeps no
+  machine that is to be deleted, idle or by hand: it is sent away before the runner's yes, and the job may wait for hours for something else.
 - **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
   `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
   the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,
