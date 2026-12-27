@@ -10,10 +10,11 @@ provider's Ubuntu by the slow path."""
 import dataclasses
 import datetime
 import re
+import threading
 
 from devcloudlib import status
 
-from . import caps, compose, hostctl, hostfile, images, names, reaper
+from . import caps, compare, compose, hostctl, hostfile, images, names, reaper
 from .errors import CAP, FAILED, REFUSED, USAGE, DriverError
 from .profile import duration, format_duration
 
@@ -176,6 +177,7 @@ def run(ctx, opts):
         return 0
 
     started = ctx.clock()
+    setup = Setup(ctx)
     keys = pushed_driver_keys(ctx, "up")
     name = names.draw(label, ctx.taken_names(servers), ctx.token_hex, ctx.profile.name_prefix)
     tag, short = ctx.creator()
@@ -187,7 +189,8 @@ def run(ctx, opts):
     desc = compose.descriptor(name=name, profile=ctx.profile, projects=projects, expires=expires,
                               creator=tag, spot=r.spot, seed="gce-metadata" if metadata_seed else "file",
                               created=int(started), hourly_price=r.type.get("hourly_price"),
-                              currency=r.type.get("currency"), creator_project=ctx.creator_project())
+                              currency=r.type.get("currency"), creator_project=ctx.creator_project(),
+                              timezone=ctx.timezone())
     enroll = "key" if provisions else None
     recipe = compose.recipe_hash(ctx.plugin)
     labels = compose.labels(kind="vm", lifetime=r.lifetime, expires=expires, by=ctx.machine, creator=short,
@@ -242,7 +245,37 @@ def run(ctx, opts):
     ctx.say(f"  lease     " + (f"ends {iso(expires)} (in {format_duration(r.lease)})" if expires else "none (keep)"))
     ctx.say(f"  price     {r.price}")
     ctx.say(f"  image     {made_from}")
+    setup.say(host)
     return 0
+
+
+class Setup:
+    """The comparison `up` ends with. This Mac's half takes a session's start,
+    a minute on a busy Mac, so it runs while the host boots; whatever goes
+    wrong with either half is said, and never `up`'s failure."""
+
+    def __init__(self, ctx):
+        self.ctx, self.mac, self.error = ctx, None, None
+        self.thread = threading.Thread(target=self._here, daemon=True)
+        self.thread.start()
+
+    def _here(self):
+        try:
+            self.mac = self.ctx.setup_here()
+        except Exception as error:
+            self.error = error
+
+    def say(self, host):
+        try:
+            self.thread.join(compare.WAIT)
+            if self.mac is None:
+                raise self.error or DriverError(FAILED, "this Mac's session has not started")
+            verdict = compare.judge(self.mac, compare.there(self.ctx, host), compare.read(self.ctx.paths.profile))
+        except Exception as error:
+            self.ctx.say(f"setup     not compared with this Mac's: {error} (devcloud vm compare {host.name})")
+            return
+        for line in compare.lines(verdict, whole=False):
+            self.ctx.say(line)
 
 
 def recount(ctx, entry, r):

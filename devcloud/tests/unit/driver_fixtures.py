@@ -232,7 +232,8 @@ class DriverBase(unittest.TestCase):
                         tailnet=lambda: list(self.tailnet_nodes), sminos_machines=self.sminos_machines,
                         creator=lambda: ("@abcd1234", "abcd1234"), env={"PATH": os.environ["PATH"]},
                         key_pushed=lambda: True, host_file=lambda project: (None, "no devenv/host.toml here"),
-                        tailnet_api=self.tailnet_api, thread=self.thread)
+                        tailnet_api=self.tailnet_api, thread=self.thread, timezone=lambda: "Asia/Seoul",
+                        setup_here=lambda: {"facts": {"model": "m"}, "problems": []})
         defaults.update(kw)
         return context.Context(**defaults)
 
