@@ -1,6 +1,6 @@
 import type { AgentInfo, EngineInterface } from 'claude-code'
 
-import { MAIN, caughtFile, given, homeOf, loopOf, moving, wakeAll, wakeLoop, writeList } from './move-state'
+import { MAIN, caughtFile, given, homeOf, loopOf, moving, wakeAll, wakeLoop, wordsOf, writeList } from './move-state'
 import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state'
 
 /**
@@ -158,7 +158,7 @@ async function giveDue($: EngineInterface, mine: MoveState, op: string) {
   const isStill = () => moving === mine && mine.rest === undefined
   while (isStill() && mine.due.length > 0) {
     const c = mine.due[0] as Caught
-    if (!(await given($, c.to, c.text, isStill))) {
+    if (!(await given($, c.to, wordsOf(c), isStill))) {
       return
     }
     for (const list of [mine.due, ...(mine.rest === undefined ? [] : [mine.rest.caught])]) {
