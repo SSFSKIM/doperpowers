@@ -262,7 +262,11 @@ quotas remain a ceiling. Prepaid services stop at their credit; buying credit an
 Not everything is a job, and this must stay as easy as it is. Any agent may ssh to any machine its project may use, by its pool
 name, and `devcloud machines` tells it which there are, with size, load, GPU and what runs. Two forms:
 
-- `devcloud ssh <machine>`, or plain ssh: for looking, copying and small things, inside a small share of the machine.
+- `devcloud ssh <machine>`, or plain ssh: for looking, copying and small things, inside a small share of the machine. It is the same
+  on every host and needs no key of the person's there: the host makes a key of its own, the coordinator signs it for that one
+  machine and an hour, and the runner has the machine let in what the coordinator signed. That gives a host nothing it lacked, since its jobs run as
+  the same user; no key is copied from host to host, and one whose token is taken away gets no further. Where a machine
+  is off, or its address is not reached from the host, the person's own ssh settings are used as before.
 - `devcloud shell --cores 8 --gb 16 [--gpu] [--on <machine>]`: an ordinary job whose command is a shell, so that the pool knows
   the room is taken. It ends when closed or after a while unused. Not built until somebody misses it: agents work by single commands, which
   `run --in <job>` and, for a whole machine, `hold` with `devcloud ssh` already cover.

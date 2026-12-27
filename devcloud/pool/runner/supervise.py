@@ -72,6 +72,13 @@ class Group:
         except (OSError, IndexError, ValueError):
             return None
 
+    def still(self):
+        """Whether the runner has it stand still (loop.stand_still)."""
+        try:
+            return (self.at / "cgroup.freeze").read_text().strip() == "1"
+        except OSError:
+            return False
+
     def bound(self):
         return int((self.at / "memory.max").read_text()) / procs.GB
 
@@ -222,8 +229,11 @@ class Supervisor:
             return 127 << 8
         self.box.add(main.pid)
         kill_at, sample_at = float("inf"), begun + 0.2
+        now = begun
         while True:
-            now = time.monotonic()
+            before, now = now, time.monotonic()
+            if isinstance(self.box, Group) and self.box.still():
+                deadline += now - before
             status = self.reap(main.pid)
             if status is not None:
                 main.returncode = 0           # so that Popen does not wait for it again

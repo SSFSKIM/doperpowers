@@ -11,7 +11,7 @@ from unittest import mock
 
 import _path  # noqa: F401
 from pool_standin import TOKEN, ClientBase
-from pool.client import install
+from pool.client import install, login
 
 SSH = """#!/bin/sh
 printf '%s\\n' "$*" >> "$REMOTE/argv"
@@ -236,11 +236,11 @@ class InstallTest(ClientBase):
         for argv, sent in ((["blue"], ["ssh", "--", "dev@blue.example"]),
                            (["blue", "--", "nvidia-smi | head -3"], ["ssh", "--", "dev@blue.example", "nvidia-smi | head -3"]),
                            (["blue", "--", "ls", "a b"], ["ssh", "--", "dev@blue.example", "ls 'a b'"])):
-            with mock.patch.object(install.os, "execvp") as ran:
+            with mock.patch.object(login.os, "execvp") as ran:
                 self.client("ssh", *argv)
             ran.assert_called_once_with("ssh", sent)
         self.pool.machines["dcp-big-7"] = {"name": "dcp-big-7", "ssh": "dev@100.0.0.7", "cloud": {"name": "dcp-big-7"}}
-        with mock.patch.object(install.os, "execvp") as ran:
+        with mock.patch.object(login.os, "execvp") as ran:
             self.client("ssh", "dcp-big-7", "--", "ls")
         sent = ran.call_args[0][1]
         self.assertEqual((sent[-3:], "HostKeyAlias=dcp-big-7" in sent), (["--", "dev@100.0.0.7", "ls"], True))

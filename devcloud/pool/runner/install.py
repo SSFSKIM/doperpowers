@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import gpu, hold, launch, record
+from . import gpu, hold, launch, login, record
 
 RUNNER, LOCK = "devcloud-pool-runner.service", hold.UNIT
 WHERE = pathlib.Path.home() / ".config/systemd/user"
@@ -139,6 +139,10 @@ def uninstall(config_path):
         if time.monotonic() > until:
             return 1, "the machine's older queue is still locked"
         time.sleep(0.1)
+    try:
+        login.forget(config_path.parent)
+    except OSError as error:
+        notes.append(f"~/{login.FILE} may still let the pool's hosts in: {error}")
     return 0, "; ".join(["the runner is gone", *notes])
 
 

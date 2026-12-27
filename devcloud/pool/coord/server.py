@@ -16,6 +16,7 @@ import traceback
 import urllib.parse
 
 from .. import wire
+from .login import Logins
 from .report import report
 from .store import encode, fail
 
@@ -29,7 +30,7 @@ class Server(http.server.ThreadingHTTPServer):
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, Handler)
-        self.store, self.clouds = store, clouds
+        self.store, self.clouds, self.logins = store, clouds, Logins(store)
         self.next_tick = time.monotonic() + wire.REPORT_S
         self.room, self.promised = threading.Lock(), 0       # for outputs on their way here
 
@@ -177,6 +178,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return 200, store.by_hand("kind", match[1], body), {}
             if match := re.fullmatch(r"/v1/machines/([^/]+)/(up|down)", path):
                 return 200, store.by_hand(match[2], match[1], body), {}
+            if match := re.fullmatch(r"/v1/machines/([^/]+)/login", path):
+                return 200, self.server.logins.sign(match[1], name, body["key"]), {}
             if match := re.fullmatch(r"/v1/jobs/([0-9]+)/(cancel|ticket)", path):
                 job = number(match[1])
                 if match[2] == "cancel":
