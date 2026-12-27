@@ -454,7 +454,7 @@ class _Warmth:
 
 
 def _waits(past):
-    forecast = _Forecast([History(**{k: u[k] for k in ("project", "name", "seconds", "machine", "cores", "gb", "gpu", "gpu_gb")})
+    forecast = _Forecast([History(**{k: u[k] for k in ("project", "name", "seconds", "machine", "cores", "gb", "gpu", "gpu_gb", "exit")})
                           for u in [*past.before, *past.used]])
     warmth, calendars, waited = _Warmth(past, forecast), {}, []
     jobs, starting = set(), 0

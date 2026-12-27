@@ -19,6 +19,7 @@ SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
 SURELY = 2      # times what is expected of it, within which a job is taken to end
+PATIENT_S = 5400    # before the turn of a job that has waited this long only what its limit ends in time starts
 ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
@@ -34,7 +35,7 @@ class _Forecast:
             # A project's jobs on a card are of another length than its builds. What failed at once is no measure of a run that does its work.
             whole = run.project, (run.project, bool(run.gpu or run.gpu_gb or run.asked_gpu_gb))
             wholes.update(whole)
-            for k in whole if run.exit and run.seconds < 5 else (*whole, key, (*key, run.machine)):
+            for k in () if run.exit and run.seconds < 5 else (*whole, key, (*key, run.machine)):
                 lengths[k].append(run.seconds)
             if run.gpu or run.gpu_gb:
                 shares[key].append(run.gpu)
@@ -100,9 +101,8 @@ class _Forecast:
 
     def left(self, q, machine, elapsed, beside=1):
         """How much longer a job runs that has run for `elapsed`: as those did that ran longer than that. Lengths are spread so widely
-        that one past its median has more before it than behind it (Palladion's: 4 minutes at 2, 6 at 8). Of `beside` jobs at once
-        each is taken for longer, so that the last of them ends when the last of so many does at the median: what waits for them
-        all was else promised far too early a start, and what could have run until then stayed out."""
+        that one past its median has more before it than behind it (Palladion's: 4 minutes at 2, 6 at 8). With `beside` jobs at once: when
+        the last of so many ends, at the median."""
         def longer(key, least):
             runs = self.runs.get(key, ())
             i = bisect_right(runs, elapsed)
@@ -289,7 +289,8 @@ def eligible(s, required, machines):
 class _Calendar:
     def __init__(self, m: Machine, now, active, reserved, forecast):
         self.name, self.machine, self.now = m.name, m, now
-        self.guard = None
+        self.guard, self.surely = None, SURELY
+        self.empty = now    # when the last of what runs there ends: later than any one of them is expected to
         self.failure = None
         if m.away:
             self.failure = ("off", m.away[0])
@@ -341,11 +342,15 @@ class _Calendar:
             j = q.job
             # One that outlives every guess still holds the machine: it is
             # guessed anew at each report.
-            end = now + forecast.left(q, m.name, max(0, now - j.began) if j.began is not None else 0, len(active))
+            elapsed = max(0, now - j.began) if j.began is not None else 0
+            end = now + forecast.left(q, m.name, elapsed)
+            self.empty = max(self.empty, end, now + forecast.left(q, m.name, elapsed, len(active)))
             self.book(now, end, q.demand(now), j.gpu)
             if j.workspace:
                 self.idle.pop(j.workspace, None)
                 self.busy[j.workspace] = (j.id, end)
+        if self.empty > now:
+            self.split(self.empty)
 
     def split(self, when):
         spans = self.spans
@@ -370,6 +375,7 @@ class _Calendar:
             # reservation forever. Require new work to fit *beside* it, or
             # to be over in time whatever happens.
             self.guard = p.start
+            self.surely = math.inf if age >= PATIENT_S else SURELY
 
     def blocked(self, d):
         if self.failure:
@@ -420,7 +426,7 @@ class _Calendar:
             if kind := base.blocker(d, card):
                 why = _reason(self.name, kind, f"{kind} unavailable with the current load outside the pool")
                 continue
-            p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, SURELY * seconds))
+            p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, self.surely * seconds))
             if not best or p.finish < best.finish:
                 best = p
         return best, why
@@ -436,7 +442,10 @@ class _Calendar:
             if span.start >= start + seconds * stretch and (
                     self.guard is None or span.start > self.guard or start + most * stretch <= self.guard):
                 break
-            if kind := span.blocker(d, card):
+            if d.alone and span.start < self.empty:
+                block = ("alone", span if span.occupants or not block else block[1])
+                start = self.spans[i + 1].start
+            elif kind := span.blocker(d, card):
                 block = (kind, span)
                 start = self.spans[i + 1].start  # final span known to fit
         return _Place(self, start, start + seconds * stretch, card, ws, block, stretch, d)

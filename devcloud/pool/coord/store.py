@@ -719,7 +719,7 @@ class Store(fleet.Fleet):
             if row["cancelled"] and state == "lost":
                 state = "cancelled"
             self._finish(row["id"], state, end["why"] if state != "finished" else "", end["ended"])
-        if end["why"] == "exit":
+        if end["why"] in ("exit", "limit"):
             s, u = row["submission"], attempt["report"]["peak"]
             seconds = max(.001, end["ended"] - end["began"])
             self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
