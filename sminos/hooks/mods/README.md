@@ -808,8 +808,10 @@ rows read from the transcript, and the export to the host).
   the owner's words under the line `[sminos steer from human]`, by which a
   reader of the transcript tells it from the bridge's other rows (the running
   tool goes on; a turn that answers before reading it is woken once);
-  `interrupt` aborts the turn and stops each Bash call the abort moved
-  to the background, then appends user rows telling the model so (a
+  `interrupt` aborts the turn (one naming its `turn`, that turn alone: with
+  another running, or none, it is refused `turn-ended` and aborts nothing;
+  `controls['interrupt.turn']` says a bridge checks it) and stops each Bash
+  call the abort moved to the background, then appends user rows telling the model so (a
   plugin's abort leaves no marker of its own, and the moved call's result
   says it runs on), and a row with the reply the abort cut off (a plugin's
   abort drops the text still streaming, which Esc keeps), holding the turn's Bash calls until the row is in, since
@@ -817,15 +819,19 @@ rows read from the transcript, and the export to the host).
   `model` rewrites the main loop's requests (never
   `$.config.set`, which is the user's default); `compact` runs at once, or at
   the end of a running turn; `deliver` submits a log event as the human's
-  words, once per `(writer, seq)`.
+  words, once per `(writer, seq)`. A verb whose own call to the engine broke
+  is refused `unconfirmed`: its effect may be in.
 - **Requests from outside.** A permission prompt or a question the engine
   puts to its dialog is raised, and its `PermissionRequest` hook long-polls
-  the child for a decision while the terminal's dialog stays up; an async
+  the child for a decision while the terminal's dialog stays up. Each raise
+  carries a fresh `appearance`, since a call asked again comes back under its
+  id with the same input: a decision naming another raise's is refused, and
+  each poll is handed its own raise's alone. An async
   question of the ask mod is raised as it opens, or as the bridge starts when
   it was open before (a resumed session's, which the ask mod reads back while
   the session is still starting; a reloaded module's), and answered through
   the ask mod's external path (`answerAsync`), or dismissed through it
-  (`dismissAsync`, below). Each ends with one `settled` naming
+  (`dismissAsync`, below). Each ends with one `settled` naming its raise and
   the side whose answer the engine used, read from the engine's
   `tool_decision` record of the call (raised to the mod through
   `telemetry.log`), else the transcript's mark of a hook's decision.
@@ -1263,6 +1269,14 @@ lists it, and refusing it stranded one), hides `SpawnThread` and
 goes through `run.tsx`'s `runCli`, which starts one again in the session's
 root when the session's directory is gone; the bridge's child, a process kept
 for the session, is started as before.
+
+A send to @ addresses answers within the time the call has: `runMessageAgent`
+gives `sminos say --to --json` the moment to answer by (`SMINOS_SAY_BY`, 100 s
+on), and the CLI then says of each address what was recorded (`daemon run`
+goes on with its delivery) and what was not, which never will be and is to be
+sent again (`sminos.py`'s `SayBound`). The 120 s limit on the process is for
+one that could not say even that: then the outcome is uncertain. Known limit:
+a broadcast has no such answer.
 
 **After a Stop** (`stopped.tsx`): the engine refuses a plugin's messages inside
 a session its person stopped (Esc) until their input starts a turn, and what

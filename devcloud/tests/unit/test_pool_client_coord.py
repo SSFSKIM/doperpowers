@@ -147,8 +147,8 @@ class CoordinatorTest(ClientBase):
             self.assertEqual(store.top()["recover"], {"waiting_for": ["blue"]})
             with mock.patch("sys.platform", "darwin"), mock.patch.object(backup.subprocess, "run") as ran:
                 ran.return_value.returncode = 0
-                backup.install(ran)
-            plist = plistlib.loads((home / "Library/LaunchAgents" / f"{backup.LABEL}.plist").read_bytes())
+                backup.install(run=ran)
+            plist = plistlib.loads((home / "Library/LaunchAgents" / f"{backup.LABEL}backup.plist").read_bytes())
             self.assertEqual((plist["ProgramArguments"][1:], plist["StartInterval"]), (["pool", "backup"], 60))
             self.assertEqual(plist["EnvironmentVariables"]["DEVCLOUD_POOL_FILE"], str(self.settings))
 

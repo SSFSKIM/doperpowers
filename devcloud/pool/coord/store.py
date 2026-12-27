@@ -17,8 +17,11 @@ import threading
 import time
 import urllib.parse
 from contextlib import closing, contextmanager
+from functools import partial
 
 from .. import wire
+from . import fleet
+from .fleet import encode, fail
 from .plan import eligible, plan
 from .plan_api import Decision, History, Job, Machine
 from .source import Sources
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS first_windows(project TEXT, until REAL, why TEXT, by 
 CREATE TABLE IF NOT EXISTS use_history(
  job INTEGER PRIMARY KEY, project TEXT, name TEXT, seconds REAL, machine TEXT, cores REAL, gb REAL, gpu REAL, gpu_gb REAL);
 CREATE TABLE IF NOT EXISTS decisions(made REAL, job INTEGER, decision JSON);
+CREATE INDEX IF NOT EXISTS decided ON decisions(job);
 CREATE TABLE IF NOT EXISTS samples(machine TEXT, minute INTEGER, sample JSON, PRIMARY KEY(machine, minute));
 """
 
@@ -64,14 +68,6 @@ _LIVE = "j.state IN ('queued','granted','running')"
 _ACTIVE = "j.state IN ('granted','running')"
 
 sqlite3.register_converter("JSON", json.loads)
-
-
-def encode(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-def fail(status, code, message, **extra):
-    raise wire.WireError(status, dict(code=code, error=message, **extra))
 
 
 def reason(kind, text, machine=None, holders=()):
@@ -127,6 +123,12 @@ def check_submission(body):
         raise ValueError("expected a workspace's job number")
 
 
+def _kept(row):
+    """The memory kept for a job that was granted: as its machine says, else as the grant does. None: all it asked for."""
+    said = (row["use"] or {}).get("kept_gb") if row["phase"] == "running" else None
+    return (row["grant_body"] or {}).get("reserve_gb") if said is None else said
+
+
 def check_report(body):
     """Bad measurements must not enter a later planning call for the whole pool."""
     def figures(record, *keys):
@@ -140,7 +142,7 @@ def check_report(body):
     if not facts["cores"] or not facts.get("os") or not isinstance(live.get("open"), bool):
         raise ValueError("missing machine capabilities")
     figures(live, "busy_cores", "pool_cores", "free_gb", "disk_free_gb")
-    for key in ("load_cores", "disk_wanted_gb"):
+    for key in ("load_cores", "aside_cores", "disk_wanted_gb"):
         if key in live:
             figures(live, key)
     if {g["index"] for g in facts["gpus"]} != {g["index"] for g in live["gpus"]}:
@@ -160,15 +162,18 @@ def check_report(body):
             figures(a, "began")
         if a.get("workspace") and not isinstance(a["workspace"]["id"], str):
             raise ValueError("invalid workspace")
-        for key in ("cores", "gb", "gpu", "gpu_gb"):
+        for key in ("cores", "gb", "gpu", "gpu_gb", "kept_gb", "short"):
             if (a.get("use") or {}).get(key) is not None:
                 figures(a["use"], key)
 
 
+LOG_PIECE = 1 << 20
 AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
 
 
-class Store:
+class Store(fleet.Fleet):
+    CURRENT, ACTIVE = _CURRENT, _ACTIVE
+
     def __init__(self, path, planner=None, clock=time.time):
         self.planner, self.clock = planner or plan, clock
         self.changed = threading.Condition()
@@ -181,7 +186,19 @@ class Store:
         self.db = sqlite3.connect(self.path / "record.sqlite", detect_types=sqlite3.PARSE_DECLTYPES,
                                   isolation_level=None, check_same_thread=False, timeout=30)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self.db.executescript(SCHEMA + fleet.SCHEMA)
+        for table, column, kind in fleet.COLUMNS:
+            if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                if column.startswith("asked_"):
+                    self.db.execute(f"UPDATE use_history SET {column}=(SELECT json_extract(submission,'$.needs.{column[6:]}') FROM jobs WHERE id=job)")
+                elif column == "exit":
+                    self.db.execute("UPDATE use_history SET exit=(SELECT json_extract(a.end,'$.exit') FROM attempts a JOIN jobs j ON j.id=a.job "
+                                    "AND j.attempt=a.attempt WHERE a.job=use_history.job)")
+        self.kept = self.path / "kept"
+        self.kept.mkdir(exist_ok=True)
+        self.url = None         # where the outputs kept here are served
+        self.login_ca = None    # whose logins the machines let in (login.py)
         with self._tx():
             disk = self.path / "disk_id"
             if not disk.exists():
@@ -285,9 +302,11 @@ class Store:
                 self._renew(current)
             cfg = current["config"].copy() if current else dict(name=name, state="open", projects=[],
                                                                permissions={}, ssh=None, owner=None, kind=None)
-            for key in ("state", "projects", "permissions", "ssh", "owner", "kind"):
+            for key in ("state", "projects", "permissions", "ssh", "owner", "kind", "cloud"):
                 if key in fields:
                     cfg[key] = fields[key]
+            if cfg.get("cloud") and not all(isinstance(cfg["cloud"].get(k), str) for k in ("account", "place", "name")):
+                raise ValueError("a machine's cloud is its account, its place and its name there")
             if cfg["state"] not in ("open", "draining", *AWAY):
                 raise ValueError("invalid machine state")
             if cfg["state"] == "gone" and current and (current["waiting"] or self._one(
@@ -347,7 +366,7 @@ class Store:
             job["state"] = "unknown"
         job.update(first=s["project"] in windows, began=r.get("began"), doing=r.get("doing", ""),
                    use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []),
-                   rerun_of_unknown_end=False, unknown=unknown)
+                   rerun_of_unknown_end=bool(row["reruns"]), reruns=row["reruns"], unknown=unknown)
         return job
 
     def _job(self, job):
@@ -374,7 +393,7 @@ class Store:
     def _machines(self, now):
         for m in self._run("SELECT * FROM machines ORDER BY name"):
             view = dict(m["config"], heard=m["heard"], reachable=reachable(m["heard"], now), facts=m["facts"] or {},
-                        now=m["load"] or {}, running=[], granted=[])
+                        now=m["load"] or {}, running=[], granted=[], power=m["power"])
             for r in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", m["name"]):
                 view[r["state"]].append(r["id"])
             yield view
@@ -383,8 +402,15 @@ class Store:
         with self._tx(False):
             return list(self._machines(self.clock()))
 
+    def to_log_in(self, name):
+        """The machine's facts, and whom it lets in: a name comes round again, a runner's store doesn't."""
+        with self._tx(False):
+            m = self._machine(name)
+            return m["facts"] or {}, f"{name}/{(m['incarnation'] or '/').split('/')[1]}"
+
     def _waiting(self):
-        return [r[0] for r in self._run("SELECT name FROM machines WHERE waiting ORDER BY name")]
+        return [r[0] for r in self._run("SELECT name FROM machines WHERE waiting ORDER BY name")] + [
+            f"the list of {r[0]}'s machines" for r in self._run("SELECT account FROM due_accounts")]
 
     def top(self):
         with self._tx(False):
@@ -393,7 +419,12 @@ class Store:
             waiting = self._waiting()
             jobs = self._run(_CURRENT + "WHERE " + _LIVE + " ORDER BY j.priority,j.submitted,j.id")
             recent = self._run(_CURRENT + "WHERE j.ended IS NOT NULL ORDER BY j.ended DESC LIMIT 10")
-            return dict(now=now, generation=self._meta()["generation"], first=list(windows.values()),
+            changes = [dict(r) for r in self._run(
+                "SELECT id,machine,what,made,why,by,state,ended,error FROM changes WHERE state='open' OR id IN "
+                "(SELECT id FROM changes WHERE state!='open' ORDER BY ended DESC LIMIT 10) ORDER BY id")]
+            kinds = [dict(name=r["name"], projects=r["spec"]["projects"], error=r["error"], paused_until=r["paused"] if r["paused"] > now else None)
+                     for r in self._run("SELECT * FROM kinds ORDER BY name")]
+            return dict(now=now, kinds=kinds, changes=changes, generation=self._meta()["generation"], first=list(windows.values()),
                         recover={"waiting_for": waiting} if waiting else None, copied=self._copied(), machines=list(self._machines(now)),
                         jobs=[self._view(r, now, windows) for r in jobs],
                         recent=[self._view(r, now, windows) for r in recent])
@@ -405,7 +436,7 @@ class Store:
 
     def _history(self):
         return [History(**dict(r)) for r in self._run(
-            "SELECT project,name,seconds,machine,cores,gb,gpu,gpu_gb FROM use_history ORDER BY rowid DESC LIMIT 5000")]
+            "SELECT project,name,seconds,machine,cores,gb,gpu,gpu_gb,asked_cores,asked_gb,exit FROM use_history ORDER BY rowid DESC LIMIT 5000")]
 
     def _fill(self, body):
         needs = body["needs"].copy()
@@ -438,7 +469,10 @@ class Store:
             known = self._known(body)
             if known:
                 return known
-        check_submission(body)
+            check_submission(body)
+            _, why = eligible(self._fill(body), None, [*self._places({}), *self._kind_places()])     # before a history is sent for nothing
+            if why and why["kind"] in ("none-fits", "project"):
+                fail(409, "none-fits", why["text"], reason=why)
         # Index packs without holding up reports. Two concurrent submissions may have the same key.
         if not body.get("in"):
             self.sources.receive(body["project"], body["commit"], pack)
@@ -451,7 +485,7 @@ class Store:
                 self._row(dep["job"])
             prev = self._row(s["in"]) if s.get("in") else None
             required = prev["machine"] if prev and prev["state"] not in ("queued", "granted") else None
-            _, why = eligible(s, required, self._places({}))
+            _, why = eligible(s, required, [*self._places({}), *self._kind_places()])
             if why and why["kind"] in ("none-fits", "project"):       # neither ends by itself
                 fail(409, "none-fits", why["text"], reason=why)
             job = self._meta()["next_id"]
@@ -530,6 +564,11 @@ class Store:
             busy = self._one(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", m["name"])
             self._run("UPDATE machines SET waiting=?,heard=NULL WHERE name=?",
                       m["waiting"] or m["config"]["state"] not in AWAY or bool(busy), m["name"])
+        for a in {m["config"]["cloud"]["account"] for m in self._run("SELECT config FROM machines") if m["config"].get("cloud") and (
+                m["config"]["state"] != "gone")} | {
+                k["spec"]["account"] for k in self._run("SELECT spec FROM kinds")}:
+            self._run("INSERT OR IGNORE INTO due_accounts VALUES(?,?)", a, meta["copied"])
+        self._forget_leaving(meta["copied"])
         # Wait for imports before ending even a queued job: the old writer may already have granted it.
         known = {}
         for r in list(self._run(_CURRENT + "WHERE " + _LIVE)):
@@ -580,6 +619,8 @@ class Store:
         self._run("INSERT INTO attempts(job,attempt,machine,incarnation,generation,granted,grant_body,state) "
                   "VALUES(?,?,?,?,?,?,?,'granted')", job, n, machine, grant["incarnation"], grant["generation"],
                   grant["granted"], encode(grant))
+        if (before := self._row(job)["before"]) and before[-1][1] is None:      # what comes of that log from now on is not shown
+            self._run("UPDATE jobs SET before=? WHERE id=?", encode([*before[:-1], [before[-1][0], self._size(job, before[-1][0]), before[-1][2]]]), job)
         # A signed result may arrive after the machine was declared lost.
         self._run("UPDATE jobs SET state=CASE WHEN ended IS NULL THEN 'granted' ELSE state END,"
                   "attempt=?,reason=NULL,estimate=NULL WHERE id=? AND attempt<?", n, job, n)
@@ -640,22 +681,27 @@ class Store:
         if len(faults) >= 3:
             return faults[-1].get("why") or "Three refusals for a reason of the job's own."
 
-    def _ended(self, row, item):
+    def _ended(self, row, item, attempt, rebooted):
         end = item["end"]
         if end["why"] not in wire.ENDS or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
+            if why := dict(room="Its machine ran short of memory, of which less than it asked for was kept for it: now all of it is", **{
+                    "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
+                return self._again(row, why) if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
+            if state == "lost" and rebooted:
+                return self._again(row, "The machine restarted under it") if row["state"] != "queued" else None
             if row["cancelled"] and state == "lost":
                 state = "cancelled"
             self._finish(row["id"], state, end["why"] if state != "finished" else "", end["ended"])
         if end["why"] == "exit":
-            s, u = row["submission"], row["report"]["peak"]
+            s, u = row["submission"], attempt["report"]["peak"]
             seconds = max(.001, end["ended"] - end["began"])
-            self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?)",
-                      row["id"], s["project"], s.get("name") or s["command"], seconds, row["machine"],
+            self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      row["id"], s["project"], s.get("name") or s["command"], seconds, attempt["machine"],
                       max(u.get("cores") or 0, (end.get("cpu_s") or 0) / seconds), end.get("peak_gb") or 0,
-                      u.get("gpu") or 0, end.get("gpu_gb") or 0)
+                      u.get("gpu") or 0, end.get("gpu_gb") or 0, s["needs"]["cores"], s["needs"]["gb"], end.get("exit"))
 
     def _observe(self, machine, item, full):
         job, n, phase = item["job"], item["attempt"], item["state"]
@@ -688,11 +734,14 @@ class Store:
         row = self._row(job)
         if row["attempt"] != n:
             return
+        rebooted = old["incarnation"] != self._machine(machine)["incarnation"]
         if phase == "ended":
-            self._ended(row, item)
+            self._ended(row, item, self._attempt(machine, job, n), rebooted)
         elif row["state"] not in wire.FINAL:
             if phase == "refused":
                 self._refused(row)
+            elif phase == "preparing" and row["state"] == "queued" and not rebooted:      # said to be down, and is not
+                self._run("UPDATE jobs SET state='granted' WHERE id=?", job)
             elif phase == "running":
                 self._run("UPDATE jobs SET state='running' WHERE id=?", job)
 
@@ -723,7 +772,9 @@ class Store:
             self._run("UPDATE machines SET incarnation=?,seq=?,heard=?,facts=?,load=?,workspaces=?,waiting=0 "
                       "WHERE name=?", inc, seq, now, encode(body["facts"]), encode(body["now"]),
                       encode(body["workspaces"]), machine)
-            self._run("INSERT OR REPLACE INTO samples VALUES(?,?,?)", machine, int(now // 60), encode(body["now"]))
+            self._run("INSERT OR REPLACE INTO samples VALUES(?,?,?)", machine, int(now // 60), encode(dict(
+                body["now"], pool_gb=round(sum((a.get("use") or {}).get("gb") or 0 for a in body["attempts"] if a.get("state") == "running"), 1),
+                state=m["config"]["state"] if self._is(m) == "on" else self._is(m))))
             seen = set()
             for item in body["attempts"]:
                 job, n = item["job"], item["attempt"]
@@ -740,20 +791,24 @@ class Store:
                 seen.add((job, n))
                 a = self._attempt(machine, job, n)
                 if not a:
+                    if item["state"] == "refused" and not item.get("grant"):     # of a grant this record never made
+                        reply["acked"].append([job, n])
                     continue
                 size = self._size(job, n)
                 if size < (a["end"] or item).get("log_bytes", 0):
                     reply["gaps"].append(dict(job=job, attempt=n, at=size))
                 elif a["state"] in ("ended", "refused"):
                     reply["acked"].append([job, n])
+            self._arrived(self._machine(machine))
+            if "leaving" in body:
+                self._leaving(self._machine(machine), body["leaving"])
             if changed:
                 for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
                     if (row["id"], row["attempt"]) not in seen:
                         if row["state"] == "granted":
                             self._refused(row)
                         else:
-                            self._finish(row["id"], "cancelled" if row["cancelled"] else "lost",
-                                         "The machine restarted without the running attempt.")
+                            self._again(row, "The machine restarted without the running attempt")
             self._plan()
             return reply
 
@@ -771,20 +826,34 @@ class Store:
         if row["state"] not in wire.FINAL:
             return None
         report = row["report"] or {}
+        output = f"{job}-{n}/{path}"
+        m = self._machine(machine) if machine else None
+        down = m and (self._is(m) not in ("on", "leaving") or m["config"]["state"] in AWAY)
+        if (down or path in report.get("not_kept", {})) and self._kept(job, path):
+            return dict(job=job, attempt=n, path=path, machine=None, url=self.url + "/out/" + urllib.parse.quote(output),
+                        ticket=wire.ticket(wire.digest(self._meta()["signing_key"]), output, expires))
         if path in report.get("not_kept", {}):
             fail(410, "gone", report["not_kept"][path])
         if path not in report.get("outputs", []) and not self._workspace(row):
             fail(410, "gone", f"Job {job} no longer has {path} or its workspace.")
-        m = self._machine(machine)
         serve = (m["facts"] or {}).get("serve")
+        if m["config"]["state"] not in AWAY and self._is(m) in ("off", "starting"):
+            if self._is(m) == "off":
+                if not m["config"]["permissions"].get("start") or m["config"]["cloud"]["account"] not in self.accounts:
+                    fail(410, "gone", f"{path} is on {machine}, which is switched off and which the pool may not start.")
+                paused = (m["power"] or {}).get("paused", 0)
+                if paused > self.clock():
+                    return f"{machine} has {path} and could not be started: {m['power'].get('error', '')[:200]}. It is tried again"
+                if not self._waiting():
+                    self._start(m, f"for {path} of job {job}")
+            return "starting"
         if (not serve or m["config"]["state"] in AWAY or
                 m["incarnation"].split("/")[1] != row["grant_body"]["incarnation"].split("/")[1]):
             fail(410, "gone", f"{machine} is not serving outputs.")
         if path not in report.get("outputs", []):
             return None
-        output = f"{job}-{n}/{path}"
         key = self._one("SELECT digest FROM tokens WHERE role='runner' AND name=?", machine)[0]
-        return dict(job=job, attempt=n, path=path, url=serve.rstrip("/") + "/out/" + urllib.parse.quote(output),
+        return dict(job=job, attempt=n, path=path, machine=machine, url=serve.rstrip("/") + "/out/" + urllib.parse.quote(output),
                     ticket=wire.ticket(key, output, expires))
 
     def ticket(self, job, path):
@@ -800,8 +869,10 @@ class Store:
                 waiting = reason("workspace", "Waiting for its workspace.", prev["machine"], [prev["id"]])
             else:
                 j.machine, j.workspace = prev["machine"], self._workspace(prev)
-                if not j.workspace or prev["submission"]["project"] != s["project"]:
-                    fail(410, "gone", f"Job {prev['id']}'s workspace is not available to this project.")
+                if prev["submission"]["project"] != s["project"]:
+                    fail(410, "gone", f"Job {prev['id']} is another project's.")
+                if not j.workspace:
+                    fail(410, "gone", f"A later job works in job {prev['id']}'s checkout by now. Run without --in; name what this job needs of it with --after.")
         # Claim *all* the named outputs now. Another predecessor may take longer than their retention.
         for dep in s.get("after", []):
             prev = self._row(dep["job"])
@@ -811,9 +882,12 @@ class Store:
                 fail(410, "gone", f"Job {prev['id']} did not succeed.")
             if dep.get("path") is not None:
                 ticket = self._ticket(prev, dep["path"])
-                if not ticket:
-                    waiting = waiting or reason("input", f"Keeping {dep['path']}.", prev["machine"], [prev["id"]])
-                j.inputs.append(dict(machine=prev["machine"], job=prev["id"], path=dep["path"]))
+                if not isinstance(ticket, dict):
+                    text = (f"Keeping {dep['path']}." if not ticket else ticket + "." if ticket != "starting" else
+                            f"Starting {prev['machine']}, which has {dep['path']}.")
+                    waiting = waiting or reason("input", text, prev["machine"], [prev["id"]])
+                    continue
+                j.inputs.append(dict(machine=ticket["machine"], job=prev["id"], path=dep["path"]))
         return waiting
 
     def _holds(self):
@@ -839,7 +913,7 @@ class Store:
             self._runner(machine, token)
             m = self._machine(machine)
             generation = self._meta()["generation"]
-            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[])
+            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[], login_ca=self.login_ca)
             if m["incarnation"] == incarnation and not m["waiting"]:
                 for row in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine):
                     stale = row["generation"] < generation
@@ -849,6 +923,12 @@ class Store:
                         reply["stop"].append([row["id"], row["attempt"]])
                     elif row["phase"] == "granted" and not self._waiting():
                         reply["grants"].append(row["grant_body"])
+                # Said to be down, given to another machine since, and here it is after all.
+                reply["stop"] += [[r["job"], r["attempt"]] for r in self._run(
+                    "SELECT a.job, a.attempt FROM attempts a JOIN jobs j ON j.id=a.job WHERE a.machine=? AND "
+                    "a.state IN ('granted','preparing','running') AND j.attempt>a.attempt", machine)]
+                if leave := self._leave_word(m):
+                    reply["leave"] = leave
                 for key in self._run("SELECT * FROM keeps WHERE until>?", self.clock()):
                     row = self._row(key["job"])
                     if row["machine"] == machine and key["path"] not in (row["report"] or {}).get("not_kept", {}):
@@ -870,6 +950,8 @@ class Store:
             return reason("unreachable", "No recent report.", host)
         cfg, facts, s = m["config"], m["facts"], row["submission"]
         needs = s["needs"]
+        if self._is(m) != "on":
+            return reason("off", "It is being switched off or on.", host)
         if cfg["state"] != "open" or not m["load"]["open"]:
             return reason("local-rule", m["load"].get("why") or "Machine not open.", host)
         if cfg["projects"] != "all" and s["project"] not in cfg["projects"]:
@@ -890,7 +972,11 @@ class Store:
         ids = [r["id"] for r in active]
         if active and (needs.get("alone") or any(n.get("alone") for n in limits)):
             return reason("alone", "Exclusive use.", host, ids)
-        if needs["gb"] + sum(n["gb"] for n in limits) > facts["gb"] - facts["reserve_gb"]:
+        if len(active) >= ((facts.get("share") or {}).get("jobs") or math.inf):
+            return reason("alone", "The pool's part of the machine has as many jobs as it may.", host, ids)
+        kept = [needs["gb"] if d.reserve_gb is None else d.reserve_gb, *(
+            n["gb"] if (g := _kept(r)) is None else g for r, n in zip(active, limits))]
+        if sum(kept) > facts["gb"] - facts["reserve_gb"]:
             return reason("memory", "Memory reserved.", host, ids)
         if needs.get("gpu"):
             card = next((g for g in facts["gpus"] if g["index"] == d.gpu), None)
@@ -917,12 +1003,16 @@ class Store:
     def _places(self, held):
         for m in self._run("SELECT m.*, p.change FROM machines m LEFT JOIN pending_admission p ON p.machine=m.name"):
             cfg = m["config"]
+            if cfg["state"] == "gone" and cfg.get("cloud"):
+                continue
+            facts, ready, away = self._outlook(m, self.clock())
             projects = ["*"] if cfg["projects"] == "all" else cfg["projects"]
             workspaces = [dict(w, busy=True) if held.get((m["name"], w["id"]), 0) is None else w
                           for w in m["workspaces"] or []]
-            yield Machine(m["name"], m["facts"] or {}, m["load"] or {}, projects, cfg["state"],
+            yield Machine(m["name"], facts, m["load"] or {}, projects, cfg["state"],
                           m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]),
-                          reserved={ws for host, ws in held if host == m["name"]})
+                          reserved={ws for host, ws in held if host == m["name"]}, ready=ready, away=away,
+                          goes=bool(cfg.get("cloud") and (cfg["permissions"].get("stop") or cfg["permissions"].get("delete"))))
 
     def tick(self):
         with self._tx():
@@ -935,6 +1025,7 @@ class Store:
                 self._hold(row, Decision(row["id"], reason=why))
             return
         self._reconciled()
+        self.planned = None
         if not self._one("SELECT 1 FROM jobs WHERE state='queued'"):
             return
         now, jobs, queue = self.clock(), [], {}
@@ -943,7 +1034,8 @@ class Store:
             s = r["submission"]
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
-                    (r["report"] or {}).get("began"), r["use"] or {})
+                    (r["report"] or {}).get("began"), r["use"] or {}, reserve_gb=_kept(r),
+                    full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]))      # not to be started twice, or was
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
                     self._finish(j.id, "lost", why)
@@ -964,6 +1056,7 @@ class Store:
             return
         held = self._holds()
         machines = list(self._places(held))
+        self.planned = now, jobs, machines
         for rank, d in enumerate(self.planner(now, jobs, machines, self._history())):
             if d.job not in queue:
                 continue
@@ -973,6 +1066,8 @@ class Store:
                 continue
             self._run("UPDATE jobs SET priority=? WHERE id=?", rank, j.id)
             why = d.reason
+            if why and why["kind"] in ("none-fits", "project"):
+                d.reason = why = self._to_come(row["submission"], now) or why
             if d.machine is not None:
                 m = self._one("SELECT * FROM machines WHERE name=?", d.machine)
                 why = self._block(row, j, d, m, held, now)
@@ -983,7 +1078,7 @@ class Store:
                 inputs = [self._ticket(self._row(i["job"]), i["path"]) for i in j.inputs]
                 grant = dict(job=j.id, attempt=row["attempt"] + 1, generation=self._meta()["generation"],
                              incarnation=m["incarnation"], submission=row["submission"], inputs=inputs,
-                             workspace=d.workspace, gpu=d.gpu, submitted=row["submitted"], granted=now)
+                             workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, submitted=row["submitted"], granted=now)
                 if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
                     grant["pool_toml"] = known["pool_toml"]
                 if s_in := row["submission"].get("in"):
@@ -1020,12 +1115,37 @@ class Store:
             return {"at": size + len(data)}
 
     def log(self, job, start):
+        """(the job, bytes of its log, the place after them, how long the log is or will be). What earlier attempts printed before
+        their machine went down comes first. A place in the log stays what it is: where bytes are missing, as in a restored record
+        until their machine has sent them again, a line says so and the reader goes on after them."""
         with self._tx(False):
+            row = self._row(job)
             view = self._job(job)
-            try:
-                with open(self.logs / f"{view['id']}-{view['attempt']}", "rb") as f:
-                    f.seek(start)
-                    data = f.read(1024 * 1024)
-            except FileNotFoundError:
-                data = b""
-            return view, data
+            parts = []          # (its length, its bytes from a place on)
+            for n, size, why in row["before"] or []:
+                if n < row["attempt"]:
+                    text = f"\n[devcloud: {why}; the job runs again]\n".encode()
+                    parts += [(size, partial(self._piece, view["id"], n)), (len(text), lambda at, most, text=text: text[at:at + most])]
+            if row["attempt"]:
+                parts.append((self._size(view["id"], row["attempt"]), partial(self._piece, view["id"], row["attempt"])))
+            data, at, total = b"", start, 0
+            for size, read in parts:
+                while total <= at < total + size and len(data) < LOG_PIECE:
+                    piece = read(at - total, min(LOG_PIECE - len(data), total + size - at))
+                    if not piece:
+                        data += f"\n[devcloud: {total + size - at} bytes of the log are not here]\n".encode()
+                        at = total + size
+                    data += piece
+                    at += len(piece)
+                total += size
+            if view["state"] in wire.FINAL and view["end"] and parts:       # its runner may still be sending the last of it
+                total += max(0, view["end"].get("log_bytes", 0) - parts[-1][0])
+            return view, data, at, total
+
+    def _piece(self, job, n, at, most):
+        try:
+            with open(self.logs / f"{job}-{n}", "rb") as f:
+                f.seek(at)
+                return f.read(most)
+        except FileNotFoundError:
+            return b""

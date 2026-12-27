@@ -22,6 +22,7 @@ puts the owner's event in as a row and wakes the session through its inbox
 with a frame of its own, so the owner's words never go as a peer message.
 """
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -390,7 +391,7 @@ def _routes(peer, session, text, event, project, words, marker, thread=None, car
                              str(origin or "") if event is not None else "", from_agent)
 
 
-AGENT_WAIT_MS = COMMAND_WAIT_MS
+AGENT_WAIT_MS = 30000   # an engine on a loaded machine often takes the message later than COMMAND_WAIT_MS
 AGENT_REFUSED = ("refused", "bad-request", B.LANE_B, B.LAUNCH)
 
 
@@ -425,8 +426,14 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
     sock = B.endpoint(session)
     if not os.path.exists(sock):
         return "the session has no bridge (its sminos mod is not loaded)"
+    bound = S.SAY_TO["bound"]   # a say this process runs that has a moment to answer by
+    with bound.handing(project, session, agent) if bound is not None else contextlib.nullcontext():
+        return _hand_over(sock, project, thread or session, event, session, agent, text)
+
+
+def _hand_over(sock, project, rec_key, event, session, agent, text):
+    """deliver_agent's fence, post and answer."""
     writer, seq, at = event["writer"], event["seq"], S.position(event)   # `at`: its place in the record here
-    rec_key = thread or session
     dkey = "%s:%s:%d:%s:%s" % (project.id, writer, seq, session, agent)
     try:
         S.delivered_handoff(project, rec_key, at, seq, "sent?")

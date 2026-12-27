@@ -302,6 +302,69 @@ class StatusTest(Base):
         self.assertEqual(plain.of("status"), [], "a plain subscription never sees a status line")
         self.assertTrue(plain.of("heartbeat"), "and sees every event as before")
 
+    def test_the_main_turn_as_its_events_and_beats_say_it(self):
+        """`turn`: absent while the mod does not know, null when idle, its id
+        while it runs; a subagent's turn is not it, and a turn's late end
+        does not take the next one's name away."""
+        c = self.child()
+        st = Stream(c.sock, "?only=status")
+        self.addCleanup(st.close)
+        self.assertNotIn("turn", until(lambda: st.lines and st.lines[0])["status"])
+
+        def said(*events):
+            c.post(*events)
+            return call(c.sock, "GET", "/status")[1].get("turn", "unsaid")
+
+        def turn(phase, tid, agent=None):
+            return {"type": "turn", "phase": phase, "turnId": tid, "agentId": agent, "t": 0}
+        self.assertEqual(said(turn("complete", "t0")), None, "the end of a turn it saw no start of: idle")
+        self.assertEqual(said(turn("start", "t1"), turn("start", "s1", "a1")), "t1")
+        self.assertEqual(said(turn("start", "t2"), turn("complete", "t1")), "t2")
+        self.assertEqual(said(turn("complete", "s1", "a1")), "t2")
+        self.assertEqual(said({"type": "heartbeat", "state": {**MODE, "mainTurn": None, "isTurnUnknown": True}, "t": 0}),
+                         "unsaid")
+        self.assertEqual(said({"type": "resync", "turns": [], "streaming": [], "agents": [], "cut": {}, "t": 0,
+                               "mainTurn": "t3"}), "t3")
+        self.assertTrue(until(lambda: [e.get("turn", "unsaid") for e in st.of("status")][-1:] == ["t3"]),
+                        "each move pushed to the status subscriber")
+
+    def test_a_request_raised_again_starts_undecided_and_is_polled_apart(self):
+        """The poll of the raise before never takes the decision on this one,
+        nor does this one inherit what was decided of that one."""
+        c = self.child()
+        poll = lambda name, ms=0: call(c.sock, "GET", "/requests/toolu_1/wait?ms=%d&appearance=%s" % (ms, name))
+
+        def decide(name):
+            return call(c.sock, "POST", "/requests/toolu_1/decision",
+                        {"behavior": "allow", "by": "m-1", "appearance": name})
+        c.raise_("toolu_1", appearance="one")
+        self.assertEqual(decide("one")[0], 200)
+        c.raise_("toolu_1", appearance="two")
+        self.assertEqual(poll("two")[0], 204, "undecided")
+        status, body = decide("one")
+        self.assertEqual((status, body["code"]), (409, "appearance"))
+        self.assertEqual(decide("two")[0], 200)
+        self.assertEqual(poll("one")[0], 204, "not the earlier poll's")
+        # The same raise in a resync keeps what was decided of it.
+        c.post({"type": "resync", "turns": [], "streaming": [], "agents": [], "cut": {}, "t": 0, "pending": [
+            {"request": "toolu_1", "tool": "Bash", "input": {"command": "ls"}, "agentId": None, "appearance": "two"}]})
+        self.assertEqual(poll("two", 1000)[1]["by"], "m-1")
+        # Asked again once it settled: the settlement was the raise before's.
+        two = {"request": "toolu_1", "winner": "terminal", "outcome": "allow", "by": "terminal", "appearance": "two"}
+        c.post({"type": "settled", "t": 1, **two})
+        self.assertEqual((poll("two")[0], poll("three")[0]), (410, 204))
+        c.raise_("toolu_1", appearance="two")
+        self.assertEqual(call(c.sock, "GET", "/requests/toolu_1")[0], 410, "a late copy of the settled raise")
+        c.raise_("toolu_1", appearance="three")
+        pending = {"request": "toolu_1", "tool": "Bash", "input": {"command": "ls"}, "agentId": None,
+                   "appearance": "three"}
+        for _ in ("by the raise", "by the mod's resync, which keeps its settlements"):
+            self.assertEqual(call(c.sock, "GET", "/requests/toolu_1")[1].get("appearance"), "three")
+            self.assertEqual(poll("three")[0], 204)
+            self.assertEqual(call(c.sock, "GET", "/requests")[1]["settled"], [])
+            c.post({"type": "resync", "turns": [], "streaming": [], "agents": [], "cut": {}, "t": 0,
+                    "pending": [pending], "settled": [{"t": 1, **two}]})
+
     def test_a_filtered_subscription_takes_only_its_types(self):
         c = self.child()
         st = Stream(c.sock, "?only=raised,settled")

@@ -58,6 +58,9 @@ import { resyncEvents } from '../../hooks/mods/bridge-stream'
 
 tier('user')
 
+/** A poll's URL without the appearance it names (a fresh id each raise). */
+const pollOf = (url: string) => url.replace(/&appearance=[A-Za-z0-9_-]{22}$/, '')
+
 describe('splitLines', () => {
   test('cuts whole lines and keeps the unfinished rest', async () => {
     expect(splitLines('', 'a\nb\nc')).toEqual({ lines: ['a', 'b'], rest: 'c' })
@@ -891,6 +894,19 @@ describe('interrupt', () => {
     expect(h.calls.filter((c) => c.op === 'append')).toEqual([])
   })
 
+  test('an interrupt naming its turn aborts that turn alone: another, or none, is refused turn-ended with nothing aborted', async () => {
+    const h = harness()
+    await h.ready()
+    await h.turn('t1')
+    await h.complete('t1')
+    expect(await h.command({ op: 'interrupt', turn: 't1' })).toMatchObject({ ok: false, code: 'turn-ended' })
+    await h.turn('t2')
+    expect(await h.command({ op: 'interrupt', turn: 't1' })).toMatchObject({ ok: false, code: 'turn-ended' })
+    expect(h.calls).toEqual([])
+    expect(await h.command({ op: 'interrupt', turn: 't2' })).toMatchObject({ ok: true, result: { turnId: 't2' } })
+    expect(h.calls[0]).toEqual({ op: 'abort', args: { turnId: 't2' } })
+  })
+
   test('an abort the engine refuses records nothing, and the turn ends without waiting on it', async () => {
     const h = harness({ abortFails: true })
     await h.ready()
@@ -1280,6 +1296,21 @@ describe('stop', () => {
       expect(await h.command({ op: 'stop', taskId })).toMatchObject({ ok: false, error: 'stop needs a task id' })
     }
     expect(h.calls.filter((c) => c.op === 'tool')).toEqual([])
+  })
+})
+
+describe('an effect whose call breaks', () => {
+  test("may have run: a steer's row, a message to an agent, an agent's stop and a delivery say unconfirmed; an abort the engine refuses says it did not run", async () => {
+    const h = harness({ effectBreaks: true, abortFails: true, agents: [{ id: 'a1', description: 'd', type: 't', status: 'running' }] })
+    await h.ready()
+    await h.turn('t1')
+    for (const body of [{ op: 'steer', text: 'x' }, { op: 'tell', agentId: 'a1', text: 'x' }, { op: 'stop-agent', agentId: 'a1' }]) {
+      expect(await h.command(body)).toMatchObject({ ok: false, code: 'unconfirmed' })
+    }
+    await h.command({ op: 'deliver', key: { writer: 'rl10-send', seq: 1 }, text: 'x' })
+    await h.settle()
+    expect(h.ofType('delivered').at(-1)).toMatchObject({ outcome: 'refused', code: 'unconfirmed' })
+    expect(await h.command({ op: 'interrupt' })).not.toHaveProperty('code')
   })
 })
 
@@ -3429,6 +3460,23 @@ describe('a session ← moved to the background host (#682)', () => {
     expect(fates()).toEqual([[key, 'refused', 'moved']])
   })
 
+  test("a row whose append breaks after the move may be in: unconfirmed, never `moved`, which has it sent again to the successor", async () => {
+    const options: NonNullable<Parameters<typeof harness>[0]> = { submitDrops: 'the session was stopped and nobody has sent input since', holdAppend: true }
+    const h = harness(options)
+    await h.ready()
+    await beat(h)
+    const key = { writer: 'hub/m1', seq: 11 }
+    await h.command({ op: 'deliver', key, text: 'words' })
+    await h.settle()
+    h.moveAway()
+    await beat(h)
+    expect(moves(h)).toEqual([{}])
+    options.effectBreaks = true
+    h.appends.shift()!()
+    await h.settle()
+    expect(h.ofType('delivered').at(-1)).toMatchObject({ key, outcome: 'refused', code: 'unconfirmed' })
+  })
+
   test('a resync carries the move, so a child taking over keeps where the session went', async () => {
     const h = harness()
     await h.ready()
@@ -4283,14 +4331,31 @@ describe('requests from outside: a permission prompt', () => {
     const { h, poll } = await raised()
     expect(h.ofType('raised')).toEqual([expect.objectContaining({ request: 'toolu_1', tool: 'Bash', input: INPUT, agentId: null })])
     expect(h.ofType('raised')[0]).not.toHaveProperty('deadline')
-    expect(poll.url).toBe('http://bridge/requests/toolu_1/wait?ms=20000')
+    expect(pollOf(poll.url)).toBe('http://bridge/requests/toolu_1/wait?ms=20000')
     expect(poll.socketPath).toBe(SOCK)
+  })
+
+  test('each raise is an appearance of its own, the same across a resync; the poll and an answer relayed for it are held to it', async () => {
+    const { h } = await raised()
+    await h.called('toolu_1', 'Bash', INPUT)
+    void h.permission('Bash', INPUT)
+    const poll = await h.nextPoll()
+    const [first, second] = h.ofType('raised').map((e) => String(e.appearance))
+    expect(first).toMatch(/^[A-Za-z0-9_-]{22}$/)
+    expect(second).toMatch(/^[A-Za-z0-9_-]{22}$/)
+    expect(second).not.toBe(first)
+    expect(poll.url).toContain(`&appearance=${second}`)
+    expect((resyncEvents().at(-1)!.pending as Record<string, unknown>[])[0]).toMatchObject({ request: 'toolu_1', appearance: second })
+    onAskNote({ kind: 'open', id: 'toolu_ask', questions: [{ question: 'Which?', header: 'W', multiSelect: false, options: [] }] })
+    for (const body of [{ op: 'answer', answers: { 'Which?': 'A' } }, { op: 'dismiss' }]) {
+      expect(await h.command({ ...body, request: 'toolu_ask', by: 'm-1', appearance: first })).toMatchObject({ ok: false, code: 'appearance' })
+    }
   })
 
   test('a held poll that ran out is renewed', async () => {
     const { h, poll } = await raised()
     poll.respond(204)
-    expect((await h.nextPoll()).url).toBe('http://bridge/requests/toolu_1/wait?ms=20000')
+    expect((await h.nextPoll()).url).toBe(poll.url)
   })
 
   test("a decision handed out is the hook's answer; the engine's record that a hook decided this call settles it as the decider's, at once", async () => {
@@ -4312,7 +4377,7 @@ describe('requests from outside: a permission prompt', () => {
     poll.respond(200, { decision: { behavior: 'deny', message: 'not there' }, by: 'm-1' })
     expect(await answer).toEqual({ decision: { behavior: 'deny', message: 'not there' } })
     await h.recorded('toolu_1', 'hook', 'reject')
-    expect(h.ofType('settled')).toEqual([expect.objectContaining({ request: 'toolu_1', winner: 'web', outcome: 'deny', by: 'm-1' })])
+    expect(h.ofType('settled')).toEqual([expect.objectContaining({ request: 'toolu_1', winner: 'web', outcome: 'deny', by: 'm-1', appearance: h.ofType('raised')[0]!.appearance })])
   })
 
   test("a deny without a message reads as the human's", async () => {
@@ -4443,7 +4508,7 @@ describe('requests from outside: a permission prompt', () => {
     const answer = h.permission('Bash', INPUT)
     const poll = await h.nextPoll()
     expect(h.ofType('raised')).toEqual([expect.objectContaining({ request: 'toolu_2' })])
-    expect(poll.url).toBe('http://bridge/requests/toolu_2/wait?ms=20000')
+    expect(pollOf(poll.url)).toBe('http://bridge/requests/toolu_2/wait?ms=20000')
     poll.respond(200, { decision: { behavior: 'allow' }, by: 'cli' })
     await answer
     await h.recorded('toolu_2', 'hook')
@@ -4538,7 +4603,7 @@ describe('requests from outside: a permission prompt', () => {
     const poll = await h.nextPoll()
     const id = String(h.ofType('raised')[0]?.request)
     expect(id).toMatch(/^request-/)
-    expect(poll.url).toBe(`http://bridge/requests/${id}/wait?ms=20000`)
+    expect(pollOf(poll.url)).toBe(`http://bridge/requests/${id}/wait?ms=20000`)
     poll.respond(410, { reason: 'settled' })
   })
 
@@ -4576,10 +4641,10 @@ describe('requests from outside: subagents', () => {
     const answer = h.permission('Bash', INPUT, 'a9')
     const poll = await h.nextPoll()
     expect(h.ofType('raised')[0]).toMatchObject({ request: 'toolu_b', agentId: 'a9', deadline: h.now() + BACKGROUND_WINDOW_MS })
-    expect(poll.url).toBe(`http://bridge/requests/toolu_b/wait?ms=${BACKGROUND_WINDOW_MS}`)
+    expect(pollOf(poll.url)).toBe(`http://bridge/requests/toolu_b/wait?ms=${BACKGROUND_WINDOW_MS}`)
     h.advance(1_000)
     poll.respond(204)
-    expect((await h.nextPoll()).url).toBe(`http://bridge/requests/toolu_b/wait?ms=${BACKGROUND_WINDOW_MS - 1_000}`)
+    expect(pollOf((await h.nextPoll()).url)).toBe(`http://bridge/requests/toolu_b/wait?ms=${BACKGROUND_WINDOW_MS - 1_000}`)
     h.advance(BACKGROUND_WINDOW_MS)
     h.polls.at(-1)!.respond(204)
     expect(await answer).toEqual({})
@@ -4860,7 +4925,7 @@ describe("requests from outside: the engine's suggestions and a scoped allow (MW
       const { h, poll } = await raisedWith(over)
       expect(h.ofType('raised')).toEqual([expect.objectContaining({ request: 'toolu_1', input: INPUT })])
       expect(h.ofType('raised')[0]).not.toHaveProperty('suggestions')
-      expect(poll.url).toBe('http://bridge/requests/toolu_1/wait?ms=20000')
+      expect(pollOf(poll.url)).toBe('http://bridge/requests/toolu_1/wait?ms=20000')
     }
   })
 

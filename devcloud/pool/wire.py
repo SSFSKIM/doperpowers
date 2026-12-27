@@ -18,7 +18,7 @@ KEEP_ENDED_S = 7 * 86400    # a runner keeps an ended attempt's record this long
 KEEP_OUTPUT_S = 3 * 86400   # and its outputs this long
 FINAL = ("finished", "cancelled", "lost")
 STATES = ("queued", "granted", "running", *FINAL)
-ENDS = ("exit", "cancelled", "memory", "machine-memory", "limit", "gpu-fault", "interrupted")
+ENDS = ("exit", "cancelled", "memory", "room", "machine-memory", "limit", "gpu-fault", "interrupted")
 
 
 class WireError(Exception):
@@ -45,15 +45,21 @@ def digest(text):
 
 def request(url, bearer, method, path, body=b"", timeout=30.0, headers=None):
     """One request to the coordinator at `url` (http://host:port): (status, headers, bytes). `body` is bytes, or
-    anything json takes. Raises WireError on a 4xx or 5xx and Unreachable when there is no whole answer."""
+    anything json takes, or an iterator of bytes whose length `headers` say as Content-Length. Raises WireError on a 4xx or
+    5xx and Unreachable when there is no whole answer."""
     parts = urllib.parse.urlsplit(url)
     kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    if not isinstance(body, (bytes, bytearray)):
+    streamed = hasattr(body, "__next__")
+    if not streamed and not isinstance(body, (bytes, bytearray)):
         body = json.dumps(body).encode()
     connection = kind(parts.hostname, parts.port, timeout=timeout)
     try:
-        connection.request(method, parts.path.rstrip("/") + path, body or None, {
-            "Authorization": f"Bearer {bearer}", "X-Devcloud-Wire": str(WIRE), **(headers or {})})
+        try:
+            connection.request(method, parts.path.rstrip("/") + path, body or None, {
+                "Authorization": f"Bearer {bearer}", "X-Devcloud-Wire": str(WIRE), **(headers or {})})
+        except (BrokenPipeError, ConnectionResetError):
+            if not streamed:        # a long body may be refused before it is all there: then the answer says why
+                raise
         answer = connection.getresponse()
         data = answer.read()
     except (OSError, http.client.HTTPException) as error:

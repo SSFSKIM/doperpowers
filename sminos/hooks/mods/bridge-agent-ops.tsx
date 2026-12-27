@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { INTERRUPT_HOLD_MS, message, state } from './bridge-state'
+import { INTERRUPT_HOLD_MS, effect, message, state } from './bridge-state'
 import type { AgentStop, Answer, ListedAgent } from './bridge-state'
 import { noticeRow } from './bridge-rows'
 
@@ -136,7 +136,7 @@ export async function stopAgent($: EngineInterface, ref: unknown, from: unknown,
   state.agentStops.add(stop)
   let noteError: string | undefined
   try {
-    const r = await $.tool.call({ tool: 'TaskStop', task_id: id })
+    const r = await effect($.tool.call({ tool: 'TaskStop', task_id: id }))
     if (r.deny !== undefined) {
       return { ok: false, error: `TaskStop was refused: ${r.deny}` }
     }
@@ -195,7 +195,7 @@ export async function tellAgent($: EngineInterface, ref: unknown, text: unknown,
   if ('refusal' in found) {
     return found.refusal
   }
-  const r = await $.session.send({ to: { agentId: found.agent.id }, text: `${TELL_LINE}\n${text}` })
+  const r = await effect($.session.send({ to: { agentId: found.agent.id }, text: `${TELL_LINE}\n${text}` }))
   return r.isDelivered ? { ok: true, result: { sent: true } } : { ok: false, error: r.reason }
 }
 

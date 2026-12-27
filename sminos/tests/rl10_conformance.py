@@ -253,6 +253,23 @@ def matches(expected, actual, vary=()):
     return expected == actual
 
 
+LEDGER_RE = re.compile(r"[A-Za-z0-9_-]{22}")
+
+
+def as_pinned(want, f):
+    """`f` as the pinned line knows it: the RPC ledger's name (sminos's
+    `ledger-name`, on hello, queried and tombstoned) is taken out only where
+    that line says none (the stranger's hello) and `f`'s is a name; a line
+    that states it is held to whole."""
+    if f.get("t") not in ("hello", "queried", "tombstoned") or "ledger" in want \
+            or not LEDGER_RE.fullmatch(str(f.get("ledger"))):
+        return f
+    f = {k: v for k, v in f.items() if k != "ledger"}
+    if f["t"] == "hello" and "ledger-name" not in want.get("capabilities", ()):
+        f["capabilities"] = [c for c in f.get("capabilities") or [] if c != "ledger-name"]
+    return f
+
+
 # ------------------------------------------------------------- the endpoint's side
 
 
@@ -529,9 +546,10 @@ def stage_machine():
               **{"from": "human", "to": [{"session": B["session:S1"], "alias": "main"}], "text": "run the tests"})
     append_at(P, sminos.writer_id(B["session:S1"]), "2026-10-27T18:02:12.001Z", "say",
               **{"from": "main", "to": "*", "text": "tests pass"})
-    # An entry an older daemon wrote, before RL10: no binding (case 10).
+    # An entry an older daemon wrote, before RL10: no binding (case 10), in the ledger the conversation names.
     now = time.time()
     sminos.write_json(os.path.join(os.environ["SMINOS_HOME"], "daemon", "rpcs.json"), {
+        sminos.sibling_module("sminos_rpc").LEDGER_NAME: B["ledger"],
         "ZHgyLWVyYS1vcC0wMDAwMDAwMQ": {"project": P.id, "rpc": "steer", "session": B["session:S1"], "created": now,
                                        "at": now, "nonce": "ZHgyLWVyYS1ub25jZQAAAA", "op_created": now,
                                        "outcome": {"state": "done", "result": {}}, "done_at": now, "acked": True}})
@@ -1170,7 +1188,7 @@ def up(ci, si, step, opts):
     conn = conn_of(step)
     want = subst(step["up"])
     vary = step.get("vary", [])
-    pred = opts.get("pred") or (lambda f: f.get("t") == want["t"] and matches(want, f, vary))
+    pred = opts.get("pred") or (lambda f: f.get("t") == want["t"] and matches(want, as_pinned(want, f), vary))
     after = probes.after_index(AFTER.get((ci, si), []), STEPS, conn.number)
     i = find(conn, pred, after=after)
     if i is None:

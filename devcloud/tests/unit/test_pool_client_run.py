@@ -288,7 +288,7 @@ class RunTest(ClientBase):
                 ({"exit": None, "signal": 11, "why": "exit"}, 139, "killed by signal 11"),
                 ({"exit": None, "signal": 9, "why": "memory"}, 242, "more than its 16 GB; run it again with --gb 24"),
                 ({"exit": None, "signal": 15, "why": "limit"}, 242, "limit of 1m; run it again with a longer --limit"),
-                ({"exit": 1, "why": "gpu-fault"}, 242, "--risky"),
+                ({"exit": 1, "why": "gpu-fault"}, 242, "run it again with --risky"),
                 ({"exit": None, "why": "interrupted"}, 242, "restarted"),
                 ({"exit": None, "why": "cancelled"}, 242, "cancelled")):
             self.assertEqual(self.ending(end=end)[0], code)
@@ -308,6 +308,7 @@ class RunTest(ClientBase):
         self.assertIn("used 1.5 of 8 cores, 2.2 of 16 GB (--cores 2 --gb 3 would do)",
                       self.ending(end=end, asked={"cores": 8, "gb": 16})[1])
         self.assertNotIn("would do", self.ending(end=end, asked={"cores": None, "gb": None})[1])
+        self.assertIn("--gb 3 next time", self.ending(end=end, asked={"cores": 8, "gb": 2})[1])
         self.assertNotIn("would do", self.ending(end={**end, "why": "limit"}, asked={"cores": 8, "gb": 16})[1])
 
     # --- the real command ---
@@ -330,6 +331,14 @@ class RunTest(ClientBase):
             self.assertIn(f"job {number} goes on. To come back: devcloud logs -f --from 4 {number}. To end it: devcloud cancel "
                           f"{number}", err)
             self.assertNotIn("Traceback", err)
+
+    def test_a_signal_that_strikes_while_an_object_is_cleared_away(self):
+        program = ("import os, signal, time\nfrom pool.client import run\nrun.interruptible()\nclass Last:\n    def __del__(self):\n"
+                   "        os.kill(os.getpid(), signal.SIGTERM)\n        time.sleep(.05)\ntry:\n    Last()\n    time.sleep(20)\n"
+                   "except run.Left:\n    print('left')")
+        root = str(pathlib.Path(run.__file__).resolve().parents[2])
+        done = subprocess.run([sys.executable, "-c", program], env={**os.environ, "PYTHONPATH": root}, capture_output=True, text=True, timeout=15)
+        self.assertEqual((done.stdout, done.stderr), ("left\n", ""))
 
     def test_a_signal_while_the_answer_is_out(self):
         self.pool.cut_after["POST", "/v1/jobs"] = 99
@@ -390,19 +399,23 @@ class RunTest(ClientBase):
         self.settings.unlink()
         self.assertIn("not set up for a pool", self.client("top")[2])
 
-    def test_a_host_and_a_copy_without_the_pool(self):
-        import contextlib
-        import io
+    def test_a_hosts_installed_copy_hands_over_to_the_marketplace_copy(self):
         import shutil
-        from pool.client import cli
-        marker, err = self.tmp / "boot.env", io.StringIO()
-        marker.touch()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(cli.main(["run", "--", "x"], host_marker=marker), 240)
-        self.assertIn("not on a devcloud host yet", err.getvalue())
-        shutil.copytree(_path.DEVCLOUD / "boot", self.tmp / "copy/boot", ignore=shutil.ignore_patterns("__pycache__"))
-        done = subprocess.run([sys.executable, str(self.tmp / "copy/boot/devcloud"), "ps"], capture_output=True, text=True, timeout=20)
-        self.assertEqual(done.returncode, 240, done.stderr)
+        market, program = self.tmp / "market", self.tmp / "copy/boot/devcloud"
+        shutil.copytree(_path.DEVCLOUD / "boot", program.parent, ignore=shutil.ignore_patterns("__pycache__"))
+        text = program.read_text()
+        self.assertIn('MARKETPLACE = "/var/lib/devcloud/marketplaces/doperpowers/devcloud"\n', text)
+        program.write_text(text.replace("/var/lib/devcloud/marketplaces/doperpowers/devcloud", str(market)))
+        ask = lambda: subprocess.run([sys.executable, str(program), "run", "--", "a b"], capture_output=True, text=True, timeout=20)  # noqa: E731
+        done = ask()
+        self.assertEqual((done.returncode, done.stdout), (240, ""), done.stderr)
+        self.assertIn("no pool commands", done.stderr)
+        (market / "pool").mkdir(parents=True)
+        (market / "bin").mkdir()
+        (market / "bin/devcloud").write_text("#!/bin/sh\nprintf '%s|' \"$@\"\nexit 7\n")
+        (market / "bin/devcloud").chmod(0o755)
+        done = ask()
+        self.assertEqual((done.returncode, done.stdout), (7, "run|--|a b|"), done.stderr)
 
     def test_words(self):
         self.assertEqual([common.span(s) for s in (0, 3.14, 59.7, 125, 120, 3900, 90000)],
@@ -414,6 +427,37 @@ class RunTest(ClientBase):
         self.assertEqual(run.why({"text": f"blue is full until {common.clock(now + 600, now)}", "until": now + 600}, now),
                          f"blue is full until {common.clock(now + 600, now)}")
         self.assertEqual(run.why({"text": "blue is full", "until": now - 5}, now), "blue is full, longer than expected")
+
+
+class HoldTest(ClientBase):
+    def test_it_returns_once_the_machine_is_ones_own(self):
+        def play(job):
+            time.sleep(0.05)
+            self.pool.change(412, reason=None, state="granted", machine="blue", granted=job["submitted"] + 3)
+            self.pool.change(412, state="running", began=job["submitted"] + 4)
+            time.sleep(0.05)
+            self.pool.change(412, log=b"held\n")
+        self.pool.play = play
+        code, out, err = self.client("hold", "blue", "--for", "3h")
+        self.assertEqual((code, out), (0, "blue\n"), err)
+        self.assertIn("job 412 waits: blue's cores", err)
+        self.assertIn("until nobody has used it for 15m or for 3h00m at most. On it: devcloud ssh blue", err)
+        asked = self.job()["submission"]
+        self.assertEqual((asked["needs"]["alone"], asked["once"], asked["on"], asked["limit_s"], asked["name"]), (True, True, "blue", 10800, "hold blue"))
+
+    def test_one_that_is_cancelled_while_it_waits(self):
+        self.pool.play = lambda job: self.pool.change(412, state="cancelled", ended=time.time())
+        code, out, err = self.client("hold", "blue")
+        self.assertEqual((code, out), (common.NO_STATUS, ""))
+        self.assertIn("job 412: cancelled", err)
+
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
+    def test_what_runs_there_ends_when_nobody_uses_it(self):
+        from pool.client import hold
+        began = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", hold.SCRIPT.replace("> .5", "> 1e9").replace("sshd[", "no-such["), "2"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.stdout, done.stderr), ("held\nnobody used it any more\n", ""))
+        self.assertGreater(time.monotonic() - began, 1.9)
 
 
 if __name__ == "__main__":

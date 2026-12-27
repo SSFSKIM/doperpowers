@@ -5,8 +5,7 @@ import sys
 
 from .common import LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, project_of
 
-HOST_MARKER = "/etc/devcloud/boot.env"
-VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "first", "add", "pool")
+VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "hold", "first", "add", "remove", "up", "down", "report", "pool")
 EXITS = f"""Exit: the job's own status, and of the tool's own
   {REFUSED}  refused: nothing was submitted or changed
   {UNREACHABLE}  the coordinator did not answer
@@ -63,6 +62,8 @@ def parser():
     p.add_argument("--limit", metavar="DURATION", help="the longest it may run: 20m, 2h")
     p.add_argument("--out", action="append", default=[], metavar="PATH",
                    help="keep this file or directory, ignored by git or not, named from the checkout's root")
+    p.add_argument("--only", action="append", default=[], metavar="PATH",
+                   help="send this directory or file alone, and devenv/: for a large repository; the job has no git history then")
     p.add_argument("--name", metavar="TEXT", help="what the same work is called next time")
     p.add_argument("--background", action="store_true", help="give way to what someone waits for")
     p.add_argument("--detach", action="store_true", help="print the job's number and return")
@@ -105,6 +106,13 @@ def parser():
     shows(p)
     p = verb("ssh", "a shell or a command on a machine by hand", usage="devcloud ssh <machine> [-- <command>]")
     p.add_argument("machine")
+    p = verb("hold", "a machine to yourself, to measure on it by hand over ssh; returns once you have it",
+             epilog="It waits its turn like a job that runs --alone, which is the better way for a timing that is one command. It ends by "
+                    "itself when nobody is connected and nothing runs there for a while.")
+    p.add_argument("machine", metavar="MACHINE|KIND")
+    p.add_argument("--for", dest="most", default="2h", metavar="DURATION", help="at most, once you have it (2h)")
+    p.add_argument("--idle", default="15m", metavar="DURATION", help="let go after that long unused (15m)")
+    p.add_argument("--project", metavar="OWNER/REPO", help="where origin doesn't say it")
     p = verb("first", "put this project's jobs ahead for a while", usage="devcloud first <duration> --why <text>")
     p.add_argument("duration")
     p.add_argument("--why", required=True)
@@ -116,6 +124,7 @@ def parser():
     p.add_argument("--projects", metavar="OWNER/REPO,…|all", help="whose jobs may go there; needed the first time")
     p.add_argument("--may", metavar="start,stop,delete|nothing")
     p.add_argument("--kind", metavar="TEXT", help="what `run --on` can call machines like this one")
+    p.add_argument("--cloud", metavar="ACCOUNT:PLACE/NAME", help="where the pool can switch it, as --may allows")
     p.add_argument("--owner", metavar="TEXT")
     p.add_argument("--renew", action="store_true", help="give it a new token")
     p.add_argument("--replace", action="store_true", help="put it in the place of the machine of that name, which is gone for good")
@@ -123,13 +132,31 @@ def parser():
     p = verb("remove", "take a machine out of the pool and everything of the pool off it")
     p.add_argument("machine")
     p.add_argument("--wait", metavar="DURATION", help="for what runs there, or needs its outputs, to end")
-    p = verb("pool", "set up the coordinator and this Mac to use it, copy its record here, or say how a project's jobs run",
-             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool backup [--install]"
-                   " | devcloud pool project <owner/repo> --toml FILE|none")
-    p.add_argument("action", choices=("coordinator", "backup", "project"))
+    p = verb("up", "switch a machine on, or make one more of a kind, before work asks for it")
+    p.add_argument("machine", nargs="?")
+    p.add_argument("--kind", metavar="KIND")
+    p.add_argument("--wait", metavar="DURATION", help="until it is up")
+    shows(p)
+    p = verb("down", "switch a machine off that nothing uses, without waiting until it has been idle for long")
+    p.add_argument("machine")
+    p.add_argument("--delete", action="store_true", help="for good, with its disk; outputs of its jobs are kept elsewhere first")
+    p.add_argument("--force", action="store_true", help="delete one that is off with what only its disk holds")
+    p = verb("report", "what the machines cost, for whom, and what was wasted",
+             epilog="Costs are what the clouds charge for the machines, before tax, by their list prices. Traffic and the coordinator's own "
+                    "machine are not in them.")
+    p.add_argument("--since", default="7d", metavar="7d|DATE", help="a duration, or a date like 2027-01-31")
+    p.add_argument("--project", metavar="OWNER/REPO", help="this project's part alone")
+    p.add_argument("--brief", action="store_true", help="a few lines: the cost, how much was used, why each machine was made")
+    shows(p)
+    p = verb("pool", "set up the coordinator and this Mac to use it, say which machines it may make, copy its record here, look for "
+                     "machines the record doesn't know, or say how a project's jobs run",
+             usage="devcloud pool coordinator <ssh-target> [--listen ADDRESS:PORT] | devcloud pool profile [--file FILE]"
+                   " | devcloud pool backup|sweep [--install] | devcloud pool project <owner/repo> --toml FILE|none")
+    p.add_argument("action", choices=("coordinator", "profile", "backup", "sweep", "project"))
     p.add_argument("target", metavar="ssh-target|owner/repo", nargs="?")
     p.add_argument("--toml", metavar="FILE|none", help="project: what stands in for devenv/pool.toml in checkouts without one")
-    p.add_argument("--install", action="store_true", help="backup: from now on every minute, on a Mac that is always on")
+    p.add_argument("--install", action="store_true", help="from now on by itself, on a Mac that is always on: backup every minute, sweep every ten")
+    p.add_argument("--file", help="profile, sweep: another file than pool.toml in the private profile")
     p.add_argument("--listen", metavar="ADDRESS:PORT", help="else its tailnet address, port 8733")
     return top
 
@@ -147,6 +174,8 @@ def here(given):
 def dispatch(argv):
     # What follows -- is the command's, whatever it looks like.
     cut = argv.index("--") if "--" in argv else len(argv)
+    if argv[:1] == ["ssh"] and len(argv) > 2 and argv[2] != "--" and not argv[1].startswith("-"):
+        argv, cut = [*argv[:2], "--", *argv[2:]], 2         # as ssh takes it, for what calls it in ssh's place: rsync -e "devcloud ssh"
     argv, command = argv[:cut], argv[cut + 1:]
     args = parser().parse_args(argv)
     if command and args.verb not in ("run", "ssh"):
@@ -154,6 +183,9 @@ def dispatch(argv):
     if args.verb == "run":
         from .run import run
         return run(args, command)
+    if args.verb == "hold":
+        from .hold import hold
+        return hold(args)
     if args.verb == "pool" and args.action == "coordinator":
         from .install import coordinator
         if not args.target:
@@ -179,10 +211,14 @@ def serve(link, args, command):
         link.call("POST", "/v1/projects", {"project": args.target, "pool_toml": text})
         print(f"{args.target}: checkouts without devenv/pool.toml " + ("get nothing in its place" if text is None else "get this one"))
         return None
+    if args.verb in ("up", "down") or args.verb == "pool" and args.action == "profile":
+        from . import machines
+        return {"up": machines.up, "down": machines.down, "pool": machines.profile}[args.verb](link, args)
     if args.verb == "pool":
         from .backup import backup, install
-        backup(link)
-        return install() if args.install else None
+        from .machines import sweep
+        done = {"backup": backup, "sweep": sweep}[args.action](*([link] if args.action == "backup" else [link, args]))
+        return install(args.action, args.file) if args.install else done
     if args.verb == "add":
         from .install import add
         return add(link, args)
@@ -190,11 +226,14 @@ def serve(link, args, command):
         from .install import remove
         return remove(link, args)
     if args.verb == "ssh":
-        from .install import shell
+        from .login import shell
         return shell(link, args.machine, command)
     if args.verb == "get":
         from .outputs import get
         return get(link, args)
+    if args.verb == "report":
+        from .report import report
+        return report(link, args)
     from . import show
     if args.verb == "ps":
         return show.jobs(link, args, None if args.all or args.job else here(args.project))
@@ -209,11 +248,8 @@ def serve(link, args, command):
     return {"logs": show.logs, "cancel": show.cancel, "top": show.top, "machines": show.machines}[args.verb](link, args)
 
 
-def main(argv, host_marker=HOST_MARKER):
+def main(argv):
     verb = f"devcloud {argv[0]}" if argv else "devcloud"
-    if os.path.exists(host_marker):
-        print(f"{verb}: the pool's commands are not on a devcloud host yet; run it here, or from a Mac", file=sys.stderr)
-        return REFUSED
     try:
         code = dispatch(argv) or 0
         sys.stdout.flush()

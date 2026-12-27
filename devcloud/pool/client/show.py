@@ -10,6 +10,7 @@ from .link import refusal, unreachable
 from .run import OVER, Follow, account, follow, outcome, say, standing, why
 
 WIDTH = 60          # of a command in a list
+POWER = {"starting": "starting", "leaving": "going", "stopping": "going", "deleting": "going", "off": "off"}
 COPY_LATE_S = 600    # copied every minute, a record older than this elsewhere has stopped being copied
 
 
@@ -95,17 +96,26 @@ def _whole(job):
 def _machine(machine, now):
     """One machine's row: size and load, in use of all there is."""
     facts, at = machine.get("facts") or {}, machine.get("now") or {}
+    power, state = machine.get("power") or {}, machine.get("state") or "open"
+    if power.get("is", "on") != "on":
+        state = POWER.get(power["is"], power["is"]) + f" since {clock(power['since'], now)}"
+        return (machine["name"], state, *([f"{number(facts.get('cores'))} cores", f"{number(round(facts.get('gb') or 0))} GB"] if facts else ["", ""]), "", "")
     if not facts:
         return (machine["name"], "never reported", "", "", "", "")
-    state = machine.get("state") or "open"
     if not machine.get("reachable", True):
         state = f"not heard for {span(now - machine['heard'])}" if machine.get("heard") else "not heard"
     elif state == "open" and at.get("open") is False:
         state = f"takes none: {short(at.get('why') or 'its own rule', 50)}"
     gpus = [f"GPU {gpu.get('use') or 0:.0%} {number(gpu.get('used_gb'))}/{number(held.get('gb'))} GB"
             for gpu, held in zip(at.get("gpus") or [], facts.get("gpus") or [])]
-    free = at.get("free_gb")
-    return (machine["name"], state, f"{number(at.get('busy_cores'))}/{number(facts.get('cores'))} cores",
+    free, load = at.get("free_gb"), at.get("busy_cores")
+    if load is not None:       # with background jobs, and on Linux what somebody started niced
+        others = at.get("load_cores")
+        load += at.get("aside_cores") or 0
+        if others is not None:
+            load = max(load, (at.get("pool_cores") or 0) + (at.get("aside_cores") or 0) + others)
+        load = min(load, facts.get("cores") or load)
+    return (machine["name"], state, f"{number(load)}/{number(facts.get('cores'))} cores",
             f"{number(None if free is None or facts.get('gb') is None else round(facts['gb'] - free))}/"
             f"{number(round(facts.get('gb') or 0))} GB", " ".join(gpus) or "-", f"{number(at.get('disk_free_gb'))} GB free")
 
@@ -131,12 +141,19 @@ def top(link, args):
         here = [(str(job["id"]), _state(job), _took(job, now), _uses(job), _what(job), job.get("by") or "")
                 for job in active if job.get("machine") == machine["name"] and job["state"] != "queued"]
         print(table(here, "  "), end="")
+    for change in pool.get("changes") or []:
+        if change["state"] == "open" and change["what"] in ("create", "start") and (change["why"] or change["error"]):
+            print(f"{change['machine']} starts {change['why']}" + (f"; so far: {short(change['error'], 200)}" if change["error"] else ""))
+    for kind in pool.get("kinds") or []:
+        if kind.get("paused_until"):
+            print(f"no more {kind['name']} until {clock(kind['paused_until'], now)}: {short(kind.get('error') or 'it failed', 200)}")
     waits = [job for job in active if job["state"] == "queued"]
-    print(f"waiting: {len(waits) or 'nothing'}")
+    aside = sum(bool(job.get("background")) for job in waits)
+    print(f"waiting: {len(waits) or 'nothing'}" + (f", {aside} of them in the background" if aside else ""))
     for job in waits:
         start = (job.get("estimate") or {}).get("start")
         when = f"; starts about {clock(start, now)}" if start and start > now + 60 else ""
-        print(f"  {job['id']}  {_what(job)}  ({', '.join(filter(None, [job.get('by'), _took(job, now)]))})\n"
+        print(f"  {job['id']}  {_what(job)}  ({', '.join(filter(None, [job.get('by'), 'background' if job.get('background') else '', _took(job, now)]))})\n"
               f"      {why(job.get('reason'), now)}{when}")
     for window in pool.get("first") or []:
         print(f"first until {clock(window['until'], now)}: {window['project']}, {window.get('why')} ({window.get('by')})")

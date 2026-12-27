@@ -125,6 +125,15 @@ class TestRecord(Pool):
         self.assertEqual(self.states(b), ["granted"])
         self.assertEqual(len(self.wait()["grants"]), 1)
 
+    def test_what_the_machine_says_it_keeps_for_a_job_is_kept(self):
+        grant, second = self.grant(), self.submit()
+        self.assertEqual(self.states(second), ["queued"])
+        run = dict(job=grant["job"], attempt=1, state="running", began=self.now, why="", job_fault=False, end=None, outputs=[], not_kept={}, log_bytes=0)
+        self.report(run | dict(use=dict(cores=1, gb=1, kept_gb=6)))
+        self.assertEqual(self.states(second), ["queued"])
+        self.report(run | dict(use=dict(cores=1, gb=1, kept_gb=2)))
+        self.assertEqual(self.states(second), ["granted"])
+
     def test_unheard_absent_and_old_reports_are_not_fences(self):
         g = self.grant()
         j = g["job"]
@@ -176,9 +185,17 @@ class TestRecord(Pool):
         self.assertEqual(self.wait(inc="new/store")["grants"], [h])
         self.report(attempt(h), incarnation="new/store")
         self.report(incarnation="another/store")
-        self.assertEqual(self.states(g["job"]), ["lost"])
+        [again] = self.wait(inc="another/store")["grants"]          # the machine went down under it: once more
+        self.assertEqual((again["job"], again["attempt"]), (g["job"], 3))
+        self.assertTrue(self.store.job(g["job"])["rerun_of_unknown_end"])
+
+    def test_a_job_to_run_once_is_lost_with_its_machine_and_a_late_end_is_attached(self):
+        h = self.grant(once=True)
+        self.report(attempt(h))
+        self.report(incarnation="another/store")
+        self.assertEqual(self.states(h["job"]), ["lost"])
         self.report(ended(h), incarnation="another/store")
-        job = self.store.job(g["job"])
+        job = self.store.job(h["job"])
         self.assertEqual((job["state"], job["end"]["exit"]), ("lost", 0))
 
     def test_refusal_retries_once_per_attempt_not_per_report(self):
@@ -534,7 +551,7 @@ class TestPlacementAndRecovery(Pool):
         self.assertTrue(self.report(e)["gaps"])
         self.store.append("one", j, 1, 0, b"done")
         self.assertEqual(self.report(e)["acked"], [[j, 1]])
-        view, log = self.store.log(j, 0)
+        view, log, *_ = self.store.log(j, 0)
         self.assertEqual((view["state"], view["attempt"], view["end"], log), ("lost", 1, e["end"], b"done"))
 
     def test_invalid_submission_cannot_poison_later_reports(self):
@@ -563,6 +580,9 @@ class TestPlacementAndRecovery(Pool):
 
     def test_a_project_no_machine_takes_jobs_of_is_refused(self):
         self.store.machine({"projects": ["a/other"]}, "one")
+        with self.assertRaises(wire.WireError) as error:
+            self.store.submit(self.submission(commit="1" * 40), b"")        # said before its source is asked for
+        self.assertEqual(error.exception.code, "none-fits")
         with self.assertRaises(wire.WireError) as error:
             self.submit()
         self.assertEqual(error.exception.code, "none-fits")

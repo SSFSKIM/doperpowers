@@ -20,8 +20,10 @@ Scopes:
 - `"self"`: this session's identity, `@address`, project, machine, channels,
   and commit attribution line.
 - `"@<tag>"`: inspect one thread (`who` status/summary/reachability) plus its
-  subagents when it runs on this machine; a subagent's own address
-  (`@<log>/<uuid>.<agentId>`), the thread it belongs to and that subagent.
+  subagents when it runs on this machine (with `filter`, those it matches); a
+  subagent's own address (`@<log>/<uuid>.<agentId>`), the thread it belongs to
+  and that subagent. A tag that reaches no thread and names a channel or a
+  project (`@<channel>`, as ListEnv prints it) is that one's listing.
 - `"<project-or-channel>"` (string or list): filter to named project(s) or
   declared channel(s) by name or id (refuses mixing projects with channels).
 """
@@ -131,8 +133,8 @@ def pick(got):
                 refuse('include "stopped" only applies to threads; use "all" to include all finished subagents')
             return "subagents"
         if item.startswith("@"):
-            if has_host or has_filter:
-                refuse("thread inspection (%s) cannot be combined with host or filter" % item)
+            if has_host:
+                refuse("thread inspection (%s) cannot be combined with host" % item)
             if include == "stopped":
                 refuse('include "stopped" only applies to thread listings; use "all" to include all finished subagents')
             return "thread"
@@ -175,14 +177,33 @@ def subagents_argv(include_all=False, member=""):
     return argv
 
 
-def run(argv, words=(), footer=True):
+def run_listing(argv, words):
+    """A listing narrowed by `words`; where no row holds every one of several, the rows that hold any: a model
+    names two or three threads in one filter."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        listed = run(argv)
+    text = out.getvalue()
+    if len(words) > 1 and listed.matched == 0:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            listed = run(argv, any_word=True)
+        if listed.matched:
+            text = "(no member matches every word of \"%s\"; these match one or more)\n%s" % (
+                " ".join(words), out.getvalue())
+    sys.stdout.write(text)
+
+
+def run(argv, words=(), footer=True, any_word=False):
     if not sminos._PARSER:
         sminos._PARSER.append(sminos.build_parser())
     a = sminos._PARSER[0].parse_args(argv)
     if words:
         a.words = list(words)
+    a.any_word = any_word
     a.footer = footer   # False: the subagent view follows, opening with the self line list would end with
     a.fn(a)
+    return a
 
 
 def channel_name(cid):
@@ -257,7 +278,20 @@ def _print_subagents_quiet(include_all=False, member="", words=()):
             print("(subagents unavailable: %s)" % msg.splitlines()[-1])
 
 
-def inspect_thread(target, include_all=False):
+def named_by(target):
+    """The scope `target` (`@<name>`) names as a channel or a project known here, or ""."""
+    name = target[1:].strip('"')
+    if not name or "/" in name:
+        return ""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            sminos.resolve_scope_names([name])
+    except SystemExit:
+        return ""
+    return name
+
+
+def inspect_thread(target, include_all=False, words=()):
     tags = sminos.parse_to_tags([target])
     if len(tags) != 1:
         refuse("scope %r must name one thread tag (e.g. @alias, @project/alias, @channel/alias, or @short)" % target)
@@ -291,7 +325,8 @@ def inspect_thread(target, include_all=False):
     if not m.local:
         print("(runs on %s; subagents can only be listed on that machine)" % (m.machine or "another machine"))
         return
-    _print_subagents_quiet(include_all=include_all or bool(agent), member=m.session, words=[agent] if agent else ())
+    _print_subagents_quiet(include_all=include_all or bool(agent), member=m.session,
+                           words=((agent,) if agent else ()) + tuple(words))
 
 
 def cmd_registry(a):
@@ -321,14 +356,27 @@ def answer(view, got, sid):
     elif view == "subagents":
         run(subagents_argv(include_all=include_all), words=got.get("words", ()))
     elif view == "thread":
-        inspect_thread(got["scope"][0], include_all=include_all)
+        target, said = got["scope"][0], io.StringIO()
+        try:
+            with contextlib.redirect_stderr(said):
+                inspect_thread(target, include_all=include_all, words=got.get("words", ()))
+        except SystemExit as ex:
+            # A thread's name is read first; what reaches none may be a channel or a project written as an address.
+            name = "" if isinstance(ex, sminos.Ambiguous) else named_by(target)
+            if not name:
+                sys.stderr.write(said.getvalue())
+                raise
+            answer("named", dict(got, scope=[name]), sid)
+            return
+        sys.stderr.write(said.getvalue())
     elif view == "org":
-        run(list_argv(got, is_org=True))
+        run_listing(list_argv(got, is_org=True), got.get("words", ()))
     elif view == "named":
         projects, channels = sminos.resolve_scope_names(got["scope"])
-        run(list_argv(got, project_ids=[p.id for p in projects], channel_ids=[c.id for c in channels]))
+        run_listing(list_argv(got, project_ids=[p.id for p in projects], channel_ids=[c.id for c in channels]),
+                    got.get("words", ()))
     elif view == "threads":
-        run(list_argv(got))
+        run_listing(list_argv(got), got.get("words", ()))
     else:
         run(list_argv(got), footer=False)
         _print_subagents_quiet(include_all=include_all)

@@ -84,6 +84,10 @@ the new address of a restored record without a new token, which recovery forbids
 while a grant is open, a recovery report is due or the machine was heard in the last 45 s, except for a machine declared lost
 or one already `out` with nothing open or due.
 
+`POST /v1/machines/<name>/login` `{"key": <the host's ed25519 public key>}` answers `{"certificate", "user", "address", "host_key"}`: the key signed by
+the coordinator for an hour and for `<name>/<store id>` as principal, and where to use it and what to expect there. `409 no-login` for a machine whose
+runner reports no `login`.
+
 A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
 directory as a tar stream with names relative to it. For a
 path that was not kept but may still be, `ticket` answers `202 {"code": "keeping"}` and asks the runner to keep it; ask again. For one that cannot be
@@ -96,7 +100,7 @@ The runner holds one `wait` open and posts a `report` whenever something of its 
 | Request | Meaning |
 |---|---|
 | `POST /v1/runner/report` (`Report`) | `{"generation": 7, "acked": [[412, 1]], "gaps": [{"job", "attempt", "at": <byte>}]}`: attempts done with, and logs to be sent again from a byte |
-| `POST /v1/runner/wait` `{"incarnation", "seen": <n>, "wait": 25}` | `{"generation": 7, "n": <n>, "grants": [Grant…], "stop": [[411, 1]…], "keep": [{"job", "attempt", "path"}…], "reserved": ["<workspace>"…]}`. The whole list as it stands, sent at once when it is not the one `seen`: nothing depends on a message having arrived |
+| `POST /v1/runner/wait` `{"incarnation", "seen": <n>, "wait": 25}` | `{"generation": 7, "n": <n>, "grants": [Grant…], "stop": [[411, 1]…], "keep": [{"job", "attempt", "path"}…], "reserved": ["<workspace>"…], "login_ca": "<public key>" or null}`. The whole list as it stands, sent at once when it is not the one `seen`: nothing depends on a message having arrived |
 | `POST /v1/runner/source` `{"project", "commit", "have": [<commit>…]}` | a pack |
 | `POST /v1/runner/log?job=&attempt=&at=<byte>` + bytes | `{"at": <next byte>}`; bytes the coordinator has already are dropped, a gap is refused with where it stands |
 
@@ -104,22 +108,27 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "serve": "http://<address>:<port>", "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
-             "disk_wanted_gb": 30, "people": 1},
+             "disk_wanted_gb": 30, "people": 1, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
-                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
+                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
-`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
-"gpu_gb", "log_bytes"}`. `memory` means over its own limit, `machine-memory` that the machine had none left while
+`pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
+a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less for a background job that had
+run for three minutes: half as much again as its peak until then, settled once. A grant that keeps the whole limit is never lessened.
+
+`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
+"gpu_gb", "log_bytes"}`. `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),
+`machine-memory` that the machine had none left while
 the job kept to it. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
 `seq` rises for the life of the runner's store, across boots and restarts. A report not newer than the last one taken is
@@ -202,11 +211,21 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   and short jobs fill it, and nothing starves.
 - Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
   ten minutes earlier.
-- Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by their figure before; for
-  memory and GPU memory always by their limit. Load not from the pool is taken off first.
-- Expected length: the job's history, else its limit, else the project's median. A reservation behind a job that outlives its expectation moves,
+- Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by what is expected before; for
+  memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
+  free for foreground work, which its runner puts before it.
+- What is kept for a job on a machine whose facts say `"reserves": true` is what jobs like it used, not what it asks for (`reserve_gb` in the
+  grant; its limit stays what it asks for). From three runs of its name that went well: the highest peak of the last ten and a quarter more, and
+  the median of their processors and a fifth more. Before: of what it asks for, the part that nine in ten of the project's jobs stayed under (three
+  in four, of processors), once there are twenty that went well and took five seconds. All it asks for: with `once`, `in` and `alone`, on its second run, and on other machines. The
+  runner lets such a job grow by its part of the memory that is free, less what jobs that keep their whole limit have not used yet. When less than the machine's reserve is, one of these jobs ends as `room` and is queued
+  again, with all it asks for kept: a background job, else one beyond what is kept for it, the latest begun; so does one that grows faster than that.
+  From what is left then a job may take up to three times what it asked for; such a one is the first to end, as `memory`.
+- Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
+  had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".
-- Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
+- Among places that finish within a tenth of each other, or five seconds, the one whose machine other waiting or usual work needs least; then one the
+  pool would not switch off anyway; then the fullest, so that the emptiest runs dry.
 
 A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
 "until": <unix or null>, "text": "<one sentence>"}`. A job no eligible machine in the record could serve, or whose project none takes, is refused at submission
@@ -214,7 +233,7 @@ A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|lo
 
 ## On a worker's disk
 
-`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `share`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
 with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
@@ -227,7 +246,10 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - Room is made when less than a tenth of the disk or 30 GB, whichever is less, is free: outputs past retention first, then workspaces least recently used, never a busy
   or reserved one. The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
-  runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output.
+  runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output. With status 75 the jobs that
+  run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them.
+- `share`: `{"cores", "gb", "gpu_gb", "jobs"}`, each optional: the part of the machine that is the pool's. It is all that the reports tell of it (`facts.share`: `{"jobs"}`), and
+  nothing runs `--alone` or `--risky` there.
 - `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
 - `claim`: `{"take", "every_s", "release"}`, two commands: the first is run when the runner starts and then every so often (an hour unless said), the
@@ -243,4 +265,147 @@ disk: no conversion of `.gitattributes` applies.
 A repository's `devenv/pool.toml` (optional): `wrap` (a command prefix the shell line runs under), `prepare` (a command run in a workspace before the
 job when one of `prepare_on`'s files changed), `outputs` (kept from every job). The job's environment has `DEVCLOUD_JOB`,
 `DEVCLOUD_CORES`, `DEVCLOUD_GB`, and the same number as `CMAKE_BUILD_PARALLEL_LEVEL`, `CARGO_BUILD_JOBS` and `PYTEST_XDIST_AUTO_NUM_WORKERS`,
-since a tool that counts the machine's processors instead starts too much.
+since a tool that counts the machine's processors instead starts too much, and `SCCACHE_SERVER_UDS`, so that each job's compiles run in
+its own sccache server, inside its limits.
+
+# Phase 2: machines that come and go, reruns, cost
+
+`coord/` gains `clouds.py` (carries out changes and looks at the clouds), `grow.py` (a pure function), `report.py`, and `cloud/` (one module per
+provider). Requests to a cloud are made outside the record's transactions, by one thread per account.
+
+## What the person's profile says
+
+`pool.toml` in the private profile's `devcloud/` directory, read on a Mac by `devcloud pool profile`, which looks the secrets up and posts all of it.
+The coordinator keeps accounts with their secrets in `clouds.json` (0600, beside the record, in no copy and in no answer) and kinds in the record.
+
+    ssh_keys = ["ssh-ed25519 …"]                 # who may log in on a machine the pool makes, as user `dev`
+    tailnet_secret = "<Secret Manager id>"       # the OAuth client that may only add workers
+    [[account]]
+    name = "a"; provider = "gce" | "hetzner"; secret = "<Secret Manager id>"; vars = {}
+    [[kind]]
+    name = "big"; account = "a"; type = "<the cloud's>"; places = ["zone", …]; spot = true     # each place on Spot, then each on demand; "only": never on demand
+    cores = 48; gb = 188; gpus = [{name, gb}]    # until a machine of the kind has said it itself
+    disk_gb = 300; image = "<optional>"; setup = "<a script beside this file, run as root at the first boot>"
+    projects = ["owner/repo"] | "all"; idle = "15m"; delete_after = "1d"; most = <optional number>; price = <optional, per hour>
+
+`POST /v1/profile {"ssh_keys", "tailnet": <secret>, "accounts": [{"name", "provider", "secret", "vars"}], "kinds": [Kind]}` replaces the whole. A machine whose
+kind is no longer there works on and goes when idle. An account with machines left can't be dropped.
+
+## A cloud, as the coordinator uses it
+
+    cloud = open_account(provider, secret, vars, state_dir)
+    cloud.create(name, place, type, spot, disk_gb, image, labels, user_data, metadata) -> Seen
+    cloud.get(name, place) -> Seen | None          None only on the cloud's word that there is no such machine
+    cloud.list(label, value) -> [Seen]             all of them or an exception
+    cloud.start(name, place, metadata); cloud.stop(name, place); cloud.delete(name, place)
+    cloud.price(type, place, spot, disk_gb) -> {"on", "off", "currency"} per hour | None      off: what it costs while stopped
+    cloud.STOPS, cloud.BILLED_HOURLY      whether a stopped machine costs less; whether a started hour is paid in full
+
+    Seen {"name", "place", "power": "starting"|"on"|"stopping"|"off"|"suspended", "labels", "made": <unix>, "started": <unix or None>, "spot", "type", "address"}
+
+- `No(kind, text)`, with kind `quota`, `unavailable`, `limit` or `invalid`, says that the cloud has refused and nothing of the request will happen. Every other
+  exception, `NotKnown` above all, means *not known*, a refusal to read included. A create is `No` only when the cloud says it failed.
+- `create` may be repeated with the same name and place, whatever became of the earlier ones: it answers the machine there is. If that machine has
+  another `devcloud-change` label it is `No("invalid")`.
+- A name is `dcp-<kind>-<change id>` and never used twice. Labels: `devcloud-pool=<pool>`, `devcloud-role=worker`, `devcloud-kind`, `devcloud-change`; never `devcloud`.
+- `start`, `stop` and `delete` of what is so already are no error, and an answer may come before the machine has got there: `get` tells.
+- Before a stop or delete of a machine with `devcloud-pool` of another pool, or of one without labels that the record does not hold as its own, a provider need
+  not object: the coordinator checks `get`'s labels first.
+
+## A machine's power
+
+`machines.config.cloud` = `{"account", "place", "name", "kind", "spot"}` or absent; `machines.power` (JSON) = `{"is", "since", "change", …}`:
+
+| `is` | Means | Leaves to |
+|---|---|---|
+| `starting` | a create or a start is committed, no report since | `on` at the first report; `off` or `gone` if it fails |
+| `on` | heard, or never managed | `leaving`; `off` or `gone` when the cloud says so (a confirmed loss) |
+| `leaving` | asked to go; takes no grant | `on` if it says no or is wanted again; `stopping`, `deleting` once the runner has said yes |
+| `stopping`, `deleting` | the cloud is asked | `off`, `gone` |
+| `off` | switched off, its disk kept | `starting`, `deleting`; `on` if someone else started it |
+| `gone` | deleted; its state is `gone` too | nothing |
+
+A `changes` row is the intent: `{id, machine, what: create|start|stop|delete, made, why, by, state: open|done|failed|dropped, step, tried, next, ended, error}`. It
+is committed before the first request, a machine has at most one open, and it stays open until the cloud has said that it failed or the thing asked for is seen.
+
+- **Create.** The machine's row, its token (an HMAC of its name under the record's key, so that a restored record knows it) and the change are one commit. The offers
+  (place, Spot or not) are tried in order, the next only after a `No`. Anything unclear repeats the *same* request. While it is open its capacity is in the plan as
+  a machine that is ready at `made` plus the time the kind took before.
+- **Never up.** A machine that has not reported 15 minutes after it was made, or three times the usual time if that is more, has failed: it never had a grant, so it is deleted (one the pool made)
+  or left alone, and the kind counts a failure. Such a change is marked `unheard` and is dropped if a report arrives before the cloud is asked.
+- **Failures.** A machine that comes up without the GPU its kind has is one of the kind's. After the n-th in a row a kind, or a stopped machine, is not tried for 2^n minutes, an hour at most. A success clears it.
+- **Leaving.** `wait` carries `"leave": {"change": <id>, "how": "stop"|"delete"}` to a runner whose facts say `"leaves": true`. The runner answers in its reports with
+  `"leaving": {"change": <id>, "ok": true, "kept_until": <unix or null>}` or `{"change", "ok": false, "why"}`; null while it is busy with it. It says yes only when it has no attempt that is not over, nothing the
+  coordinator lacks, nobody connected, and has sent its kept outputs away (below); that yes is on its disk first, and from then on it refuses grants until a `wait` without `leave` or the next boot. Before the cloud is asked, the coordinator looks once more whether anything needs the machine. For `delete`, an output that could not be sent makes it a no. For `stop`, one over 256 MB stays, and
+  `kept_until` is when the last of those left behind runs out, and the machine is not deleted before.
+- **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, less than half a
+  processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
+  one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping.
+- **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
+  `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
+  the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,
+  `down --delete --force` skips the consent.
+
+**A confirmed loss**: the machine has not been heard for 45 s and the cloud has said twice, 15 s apart, that it is off or not there; or a full report with another boot id does not carry the attempt on. A suspended machine is
+not off: its jobs may go on. Each open attempt there gets state `lost`, and the job goes back to `queued` with `reruns` one higher and `rerun_of_unknown_end` true, or is over, as `cancelled` or `lost`, with `--once`, after a cancel, with `in`, or after three reruns.
+If the machine comes back while the job still waits and reports a real end, that is the job's end. If it reports a running attempt whose job has moved on, `wait` stops it by name.
+`interrupted` under the same boot id is no loss of the machine: the job ends as `lost`.
+A job that ran twice has one log: `jobs.before` lists `[attempt, bytes (null until the next grant settles it), why it ended]`, what those printed comes first, and `X-End.log_bytes` is the total to come.
+A place in it never changes: where bytes are missing, as after a restore, one line says so and `X-Next` is the place after them.
+
+**Recovery** also waits until every account has listed its machines once. A machine with this pool's labels that the record lacks is entered from its labels and has to report. One that is off, and was started since
+the copy or may have been, counts as a missing report.
+Until it is over nothing about a machine is decided by time, only by its report or by the cloud's word, asked by name twice after the list, that it is down. Open stops and deletes of before the copy are dropped with every consent. A machine
+the record calls `gone` and a listing shows is deleted again only if it had agreed to go; otherwise it is taken up.
+
+## Outputs that outlive their machine
+
+    POST /v1/runner/output?job=&attempt=&path=<quoted>&mode=<octal>&tar=<0|1>&until=<unix>   + the bytes, with their Content-Length
+
+`{}` once it is on the coordinator's disk; `507 {"code": "no-room"}` when it doesn't fit (the coordinator keeps 5 GB free). It serves them at its own address under `/out/<job>-<attempt>/<path>`, with the
+runner's rules for tickets and forms (`X-Ticket`, `X-Mode`, a directory as tar), and removes them at `until`. A ticket names the worker while it is up and the coordinator
+otherwise. When only a stopped machine has it, `ticket` answers `202 {"code": "starting"}` and that machine is started.
+
+## A new machine's first minutes
+
+`user_data` is a shell script that cloud-init runs once as root. It makes the user `dev` (keys, sudo, lingering), joins the tailnet as an ephemeral node with a one-time key, turns
+BBR on, bounds the user's memory below the machine's, runs the kind's `setup`, then as `dev` fetches `GET /v1/runner/app` (a tar.gz of `pool/`, with the runner's token), writes `config.json` and runs
+`pool.runner install`. A failure is told with `POST /v1/runner/trouble {"text"}` (the end of its log), kept with the change and shown.
+A unit at every boot joins the tailnet again when the node is forgotten, with the key in the instance's metadata `devcloud-join`, which `start` sets anew.
+`config.json` of such a machine has `"self_stop": 3600` (and may have `power_off`, a command, and `outside_cores`, how much work from outside the pool counts as none): with no answer of the coordinator for that long, and by the rules of leaving otherwise, it powers itself off.
+
+## Asking by hand
+
+| Request | Answer |
+|---|---|
+| `POST /v1/machines/<name>/up` | starts a stopped machine that may be started: the `Machine` |
+| `POST /v1/kinds/<name>/up` | one more of that kind, whatever waits: the `Machine` |
+| `POST /v1/machines/<name>/down` `{"how": "stop"\|"delete"}` | lets it go when it can, without waiting for `idle`; `"force": true` deletes one that is off with what is on its disk |
+| `GET /v1/report?from=<unix>&to=<unix>` | below |
+
+`Machine` gains `cloud`, `power` and `price`; `top` gains `kinds`: `[{"name", "projects", "paused_until", "error"}]` and `changes`: the open ones and the last ten.
+
+## The report
+
+    from, to
+    cost          {"USD": {total, jobs, idle, off}}
+    machines      [{name, kind, on_h, jobs_h, background_h, idle_h, off_h, unpriced_h, cost, idle_cost, off_cost, cores: [used while it had jobs, has]}]
+    unpriced      [machine]
+    projects      [{name, jobs, h, unpriced_h, cost}];  sessions: the same and `project`
+    waits         {jobs, waited, s, starting_s, wasted, wasted_s}      foreground, over 60 s
+    waste         [{job, name, by, project, machine, better, at, lost_s, waited_s, cause, why}]
+    idle          [{machine, h, cost, why|null}];  asked: [{project, name, runs, cores|gb|gpu_gb: [asked, used]}]
+    starts        [{what: create|start, name, times, took_s, jobs, waited_s}];  failed_starts: [{what, name, at, error}]
+    cut_short     [{job, name, project, machine, h, cost}];  first: [{project, until, why, by}]
+
+- A cost is an object of currency to amount, `{}` where no price is known; currencies are not converted. `h` is hours of a machine's time, divided among the jobs that ran.
+- **Cost** comes from `power_spans(machine, since, until, is, price)`, one row per stretch at one price, a price being `{"on", "off", "currency", "stops", "hourly"}`. The cost of a time with jobs is divided among the
+  machine's jobs, each counted from its grant, in proportion to the largest share of cores, memory or GPU it had by its figures; the rest of the time is idle and belongs to no project.
+- **Waste** moves each foreground job that waited over 60 s, alone and in hindsight, into room nobody used: with the machines' recorded load and grants, the jobs' real lengths, a cold or warm start and the copies. All other jobs stay where
+  they were, and room given to one is gone for the next, so the seconds are a lower bound and may be summed. More than 60 s sooner is waste. `cause` is `forecast` where a length came out differently than expected.
+- `samples` therefore also hold `pool_gb` and the machine's `state` at that minute.
+
+## From outside the coordinator
+
+`devcloud pool sweep`, beside the copy on the always-on Mac, lists each account's machines with the pool's labels. It deletes one only when the latest copy is not in recovery, is newer than the machine by ten minutes, and does not
+have it, at two looks ten minutes apart. It says what it did, and what it left alone for want of proof.

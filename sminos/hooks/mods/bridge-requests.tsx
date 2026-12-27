@@ -2,7 +2,7 @@ import type { PermissionRequestDecision } from 'claude-code'
 
 import { ASK_TOOL, answerAsync, dismissAsync } from './ask'
 import type { AskNote } from './ask'
-import { canonical, capped, isObserver, isRecord, parsed, state, utf8Bytes } from './bridge-state'
+import { canonical, capped, isObserver, isRecord, mintId, parsed, state, utf8Bytes } from './bridge-state'
 import type { Answer, Capped, Check, Command, Decision, Outcome, Request } from './bridge-state'
 import { emit, raisedFields } from './bridge-stream'
 
@@ -39,6 +39,8 @@ export const CHECKS_KEPT = 50
 /** Decision records kept for a request raised, or a dialog attributed, after its record came. */
 const RECORDS_KEPT = 200
 const SETTLED_KEPT = 100
+/** What a decision that names another raise of the request is told. */
+const RAISED_AGAIN = 'the request was raised again since it was shown'
 /** A deny that carries no words of its own. */
 const DENIED = 'The human denied this request.'
 /** The engine's result for a call the terminal's dialog refused. */
@@ -47,9 +49,11 @@ const REFUSAL = "The user doesn't want to proceed with this tool use."
 /** DX4's winner for who answered: the terminal; the CLI or the bridge itself (other); anyone else, a member on the web. */
 const winnerOf = (by: string) => (by === 'terminal' ? 'terminal' : by === 'cli' || by === 'bridge' ? 'other' : 'web')
 
-export function raise(r: Request) {
+export function raise(asked: Omit<Request, 'appearance'>): Request {
+  const r: Request = { ...asked, appearance: mintId() }
   state.requests.set(r.id, r)
   emit({ type: 'raised', ...raisedFields(r) })
+  return r
 }
 
 /** The one settlement of a request: the side whose answer the engine used, what it was, and who answered. */
@@ -58,7 +62,7 @@ export function settle(r: Request, outcome: Outcome, by: string) {
     return
   }
   state.requests.delete(r.id)
-  const settled = { request: r.id, winner: winnerOf(by), outcome, by }
+  const settled = { request: r.id, winner: winnerOf(by), outcome, by, appearance: r.appearance }
   state.settled.push({ ...settled, t: Date.now() })
   if (state.settled.length > SETTLED_KEPT) {
     state.settled.shift()
@@ -357,14 +361,24 @@ export function onAskNote(note: AskNote) {
   }
 }
 
+/** Why an async question cannot be answered or dismissed: it is not up, or this raise of it is not the one meant (`appearance`, when the client named one). */
+function notUp(request: string, appearance: unknown): Answer | undefined {
+  const r = state.requests.get(request)
+  if (r?.isAsync !== true) {
+    return { ok: false, error: `no async question ${request} is pending` }
+  }
+  return appearance === undefined || appearance === r.appearance ? undefined : { ok: false, error: RAISED_AGAIN, code: 'appearance' }
+}
+
 /** An async question's answer from outside (the child relays a client's), handed to the ask mod, which delivers it. */
 export function answerFromOutside(command: Command): Answer {
   const { request, answers, by } = command
   if (typeof request !== 'string' || typeof by !== 'string' || !isRecord(answers) || !Object.values(answers).every((a) => typeof a === 'string')) {
     return { ok: false, error: 'answer needs request, answers (by question) and by' }
   }
-  if (state.requests.get(request)?.isAsync !== true) {
-    return { ok: false, error: `no async question ${request} is pending` }
+  const refused = notUp(request, command.appearance)
+  if (refused !== undefined) {
+    return refused
   }
   const done = answerAsync(request, answers as Record<string, string>, by)
   return done.ok ? { ok: true, result: { answered: true } } : { ok: false, error: done.error }
@@ -380,8 +394,9 @@ export function dismissFromOutside(command: Command): Answer {
   if (typeof request !== 'string' || typeof by !== 'string') {
     return { ok: false, error: 'dismiss needs request and by' }
   }
-  if (state.requests.get(request)?.isAsync !== true) {
-    return { ok: false, error: `no async question ${request} is pending` }
+  const refused = notUp(request, command.appearance)
+  if (refused !== undefined) {
+    return refused
   }
   const done = dismissAsync(request, by)
   return done.ok ? { ok: true, result: { dismissed: true } } : { ok: false, error: done.error }

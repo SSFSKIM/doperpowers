@@ -117,6 +117,8 @@ export function harness(
     denyAppend?: string
     /** `$.turn.abort` rejects, as it does when the turn is no longer running. */
     abortFails?: boolean
+    /** A row's append, a message to an agent and a tool's call each reject once made, whether they ran unsaid. */
+    effectBreaks?: boolean
     /** What `$.session.messages()` answers at load: none, a session the module starts with; some, a reload or a resume. */
     messages?: unknown[]
     /** What `$.agent.list()` answers at load (setAgents changes it later). */
@@ -337,6 +339,9 @@ export function harness(
       usage: async () => ({ startedAt: 0, context: { tokens: 5000, window: 200000, percent: 2 }, rateLimits: [] }),
       append: (args: unknown) => {
         calls.push({ op: 'append', args })
+        if (options.effectBreaks) {
+          return Promise.reject(new Error('the call broke'))
+        }
         const denied = options.denyAppend !== undefined && JSON.stringify(args).includes(options.denyAppend)
         const stored = denied ? { deny: 'refused by a hook' } : { uuid: `row-${calls.length}`, message: {} }
         const keep = () => {
@@ -348,10 +353,13 @@ export function harness(
         if (!options.holdAppend) {
           return Promise.resolve(keep())
         }
-        return new Promise((resolve) => appends.push(() => resolve(keep())))
+        return new Promise((resolve, reject) => appends.push(() => (options.effectBreaks ? reject(new Error('the call broke')) : resolve(keep()))))
       },
       send: async (args: unknown) => {
         calls.push({ op: 'send', args })
+        if (options.effectBreaks) {
+          throw new Error('the call broke')
+        }
         return options.sendRefuses !== undefined ? { isDelivered: false, reason: options.sendRefuses } : { isDelivered: true }
       },
       compact: (args: unknown) => {
@@ -392,6 +400,9 @@ export function harness(
       },
       call: async (args: Record<string, unknown>) => {
         calls.push({ op: 'tool', args })
+        if (options.effectBreaks) {
+          throw new Error('the call broke')
+        }
         if (options.taskStopHangs) {
           return new Promise(() => undefined)
         }

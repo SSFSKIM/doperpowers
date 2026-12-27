@@ -16,8 +16,10 @@ export type Control = { available: boolean; reason?: string }
  * it does not know): `ask`, the owner's manager's fork agent, which this
  * machine's `manager query` alone sends; `decide.dismiss`, an async
  * question closed unanswered through the decision route (`behavior:
- * "dismiss"`), as the terminal's own `[ dismiss ]` closes it. A bridge
- * before the key carries no dismissal.
+ * "dismiss"`), as the terminal's own `[ dismiss ]` closes it, which a bridge
+ * before the key does not carry; `interrupt.turn`, an interrupt that names
+ * its turn aborts that turn alone. A bridge before that key passes the name
+ * over and aborts whichever runs, so the daemon sends it none.
  */
 export const CONTROL_KEYS = [
   'read.usage', 'read.config', 'read.settings', 'read.mcp',
@@ -26,7 +28,7 @@ export const CONTROL_KEYS = [
   'decide', 'decide.scope', 'decide.interrupt',
   'decide.addDirectory', 'stop-agent', 'tell',
   'media', 'forget', 'rewind-files', 'elicitation.answer',
-  'ask', 'decide.dismiss',
+  'ask', 'decide.dismiss', 'interrupt.turn',
 ] as const
 export type ControlKey = (typeof CONTROL_KEYS)[number]
 
@@ -37,13 +39,13 @@ export type ControlKey = (typeof CONTROL_KEYS)[number]
  * through `decide.scope`, never a directory of the desk's own; MW4 one
  * subagent stopped or told; MW5 an image or a PDF read into the conversation),
  * `ask` (the session manager's query; refused `no-guard` at the op when no
- * read-only guard is loaded, which only the op can ask now), and
- * `decide.dismiss` (an async question's dismissal).
+ * read-only guard is loaded, which only the op can ask now),
+ * `decide.dismiss` (an async question's dismissal), and `interrupt.turn`.
  */
 const AVAILABLE: ReadonlySet<ControlKey> = new Set<ControlKey>([
   'read.usage', 'read.config', 'read.settings', 'read.mcp',
   'btw', 'compact', 'model', 'mcp.enable', 'mcp.disable', 'mcp.reconnect', 'decide',
-  'decide.scope', 'decide.addDirectory', 'stop-agent', 'tell', 'media', 'ask', 'decide.dismiss',
+  'decide.scope', 'decide.addDirectory', 'stop-agent', 'tell', 'media', 'ask', 'decide.dismiss', 'interrupt.turn',
 ])
 
 /** What lane A cannot do, with the standing reason: no later sminos changes these, only the engine or another path. */

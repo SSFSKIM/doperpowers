@@ -546,6 +546,7 @@ def _ended_threads(info):
 
 
 REFUSED = "the session dropped it after taking it, so it never entered the conversation: %s"
+UNSURE = "nobody can tell whether it entered the conversation: the session took it, and putting it in broke: %s"
 # refused/<session>.json paths whose last write failed → the keys reported, held by this process.
 _UNWRITTEN = {}
 
@@ -634,7 +635,7 @@ def report_refusals(project, box, sid, refused, events):
     delivery lock. What was reported is kept in the project's
     `refused/<session>.json` ([[writer, seq], …]), as long as the bridge
     keeps the refusal."""
-    policy = sminos.sibling_module("sminos_policy")
+    policy, bridge = sminos.sibling_module("sminos_policy"), sminos.sibling_module("sminos_bridge")
     path, reported = refusals_reported(project, sid)
     settled = sminos.delivered_load(project, sid)
     n = 0
@@ -646,7 +647,7 @@ def report_refusals(project, box, sid, refused, events):
                 or k[1] > sminos._delivery(settled, k[0])["settled"]:
             continue
         try:
-            box.record(e, dest, "failed", REFUSED % r["reason"])
+            box.record(e, dest, "failed", (UNSURE if r.get("code") == bridge.UNCONFIRMED else REFUSED) % r["reason"])
         except OSError as err:
             sminos.daemon_log("delivery: the refusal of %s by %s could not be recorded (%s): reported later" % (
                 sminos.event_ref(e), sid, err))

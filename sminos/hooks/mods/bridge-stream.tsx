@@ -1,5 +1,5 @@
 import { forgetReceiptRows } from './bridge-receipts'
-import { BLOCK_TAIL, capped, isEffort, isRecord, loopKey, message, moveFields, state } from './bridge-state'
+import { BLOCK_TAIL, UNCONFIRMED, capped, isEffort, isRecord, loopKey, message, moveFields, state } from './bridge-state'
 import type { Block, BridgeEvent, Override, Refusal, Request, Streaming } from './bridge-state'
 
 /**
@@ -162,7 +162,8 @@ function track(e: BridgeEvent) {
       state.named.delete(String(e.agentId))
     }
   } else if (e.type === 'delivered' && e.outcome === 'refused') {
-    state.refusals = [...state.refusals, { key: e.key as Refusal['key'], reason: String(e.reason) }].slice(-REFUSALS_HELD)
+    const refusal: Refusal = { key: e.key as Refusal['key'], reason: String(e.reason), ...(e.code === UNCONFIRMED && { code: UNCONFIRMED }) }
+    state.refusals = [...state.refusals, refusal].slice(-REFUSALS_HELD)
   }
 }
 
@@ -198,6 +199,7 @@ const shownMessage = (m: Streaming) => ({
 /** A pending request as `raised` and the snapshot carry it. */
 export const raisedFields = (r: Request) => ({
   request: r.id,
+  appearance: r.appearance,
   tool: r.tool,
   input: r.input,
   agentId: r.agentId,
@@ -320,6 +322,8 @@ function wholeResync(): BridgeEvent {
   return {
     type: 'resync',
     turns: [...state.turns.values()],
+    // The main turn (null: none runs), left out while unknown, as a heartbeat says it (turnState).
+    ...(!state.isTurnUnknown && { mainTurn: state.mainTurn ?? null }),
     // Each message also names the blocks a row settled, so a child taking it
     // over ignores their late chunks as this one does.
     streaming: [...state.messages.values()].map((m) => ({ ...shownMessage(m), settled: [...m.settled].sort((a, b) => a - b) })),
@@ -329,7 +333,7 @@ function wholeResync(): BridgeEvent {
     override: state.override ?? null,
     delivered: Object.fromEntries(state.delivered),
     // Refusals whose post may have been lost: the child merges them into what it keeps.
-    refused: state.refusals.map((r) => ({ key: { ...r.key }, reason: r.reason })),
+    refused: state.refusals.map((r) => ({ ...r, key: { ...r.key } })),
     // Each loop's last row notice: every row up to it has been named.
     cut: { main: null, ...Object.fromEntries(state.cut) },
     // This module keeps a block after its block-row (named, in `streaming`)

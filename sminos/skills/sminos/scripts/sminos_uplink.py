@@ -985,6 +985,7 @@ class Link:
         self.frames = {}          # RL10: session → (what its frame was built from, the frame or None, the record
                                   # when it names a spawner): fresh_frame
         self.visibility = False   # RL10: the endpoint's welcome advertised `access` (P5 O18 D9): member frames carry it
+        self.takes_ledger = False    # RL10: the welcome listed `ledger-name`: a name learned late is sent on its own
         self.serves_channels = False  # RL10: the welcome listed `channels` (CH1, §7): a thread's frame carries its set
         self.takes_moved = False  # RL10: it advertised `moved` (the session move's X1): its snapshots carry them
         self.move_asks = {}       # a session that left this machine → [when (monotonic) its project's `have` is asked
@@ -1209,6 +1210,7 @@ class Link:
         self.press = "press" in caps   # this link's own, never the kept file's, which can be an earlier link's (G5)
         self.serves_channels = "channels" in caps
         self.takes_moved = "moved" in caps
+        self.takes_ledger = "ledger-name" in caps
         try:
             audience.keep_capabilities(caps)
         except OSError as e:
@@ -1541,7 +1543,7 @@ class Link:
             return
         peer = frame.get("peer") if isinstance(frame.get("peer"), str) and frame.get("peer") else None
         view = self.rpcs.query(op, rpc.created_at(frame.get("opCreated")), peer=peer)
-        out = {"t": "queried", "opId": op, **view}
+        out = {"t": "queried", "opId": op, **(view if peer is not None else self.rpcs.named(view))}
         if peer is not None:
             out["peer"] = peer
         self.session_lane.send([out])
@@ -1555,7 +1557,7 @@ class Link:
             return
         peer = frame.get("peer") if isinstance(frame.get("peer"), str) and frame.get("peer") else None
         done = self.rpcs.tombstone(op, rpc.created_at(frame.get("opCreated")), peer=peer)
-        out = {"t": "tombstoned", "opId": op, **done}
+        out = {"t": "tombstoned", "opId": op, **(done if peer is not None else self.rpcs.named(done))}
         if peer is not None:
             out["peer"] = peer
         self.session_lane.send([out])
@@ -2413,7 +2415,12 @@ class Link:
         commands' runs, up, one entry per project: a result goes again on
         every stream until `rpc-ack`; a compact or op message is owed as a
         settlement is (sminos_owed). A `/reload-plugins` is finished by the
-        plane's probe seeing its bridge answer from another child."""
+        plane's probe seeing its bridge answer from another child. First, the
+        ledger's name, when the hello could not carry it."""
+        ledger = self.rpcs.ledger
+        if self.takes_ledger and ledger.name not in (None, ledger.said):
+            ledger.said = ledger.name
+            self.session_lane.send([{"t": "ledger", "name": ledger.name}])
         self.rpcs.compacted(self.requests.take_compacts())
         self.rpcs.ops(self.requests.take_ops())
         self.rpcs.effects(self.plane.bridges.answering)
@@ -4097,16 +4104,17 @@ class Kept:
     since each is the one owner of its file under daemon/ (the RPC ledger,
     what is owed) and of the threads that write it — an RPC's worker may be
     inside its checks across the welcome, and a second owner would run its
-    op again."""
+    op again. `ledger`: the RPCs', read before the first hello, which tells
+    its name."""
 
-    def __init__(self, cred, feed, words_index=None, watch=None):
+    def __init__(self, cred, feed, words_index=None, watch=None, ledger=None):
         # Each bridge's pushed status line is followed (M5, E8); one that pushes none is probed (Bridges).
         self.bridges, self.warmer = plane.Bridges(), plane.Warmer()
         self.feed, self.words_index, self.watch = feed, words_index, watch   # the projection (M4)
         self.wake = lambda: None   # the connection's in hand (serve)
         self.cred = None
         self.reqs = requests.Requests(cred["machine"])
-        self.rpcs = rpc.Rpcs(cred["machine"])
+        self.rpcs = rpc.Rpcs(cred["machine"], ledger=ledger)
         self.adopt(cred)
 
     def adopt(self, cred):
@@ -4124,7 +4132,7 @@ class Kept:
             self.watch.close()
 
 
-def rl10_connection(info, kept, ended, setup):
+def rl10_connection(info, kept, ended, setup, ledger):
     """One connection to the endpoint (RL10): dialled, `hello` and its
     welcome, the identity kept (sminos_rl10.welcomed: the cutover), then its
     frames served until it closes; what the uplink keeps, or False when it
@@ -4136,7 +4144,10 @@ def rl10_connection(info, kept, ended, setup):
         log("the endpoint does not answer at %s (%s)" % (info["socket"], " ".join(str(e).split()) or type(e).__name__))
         return False
     try:
-        welcome = conn.handshake(rl10.hello_frame(info["token"], hublog.desk()["sminos"], policy.wire_policy()))
+        ledger.readable()   # one that could not be read or named is tried again
+        ledger.said = ledger.name
+        welcome = conn.handshake(rl10.hello_frame(info["token"], hublog.desk()["sminos"], policy.wire_policy(),
+                                                  ledger.said))
         identity = rl10.welcomed(welcome)
     except (rl10.Refused, ValueError) as e:
         log("the endpoint did not welcome this machine: %s" % e)
@@ -4148,7 +4159,7 @@ def rl10_connection(info, kept, ended, setup):
         return False
     cred = rl10.credential(identity)
     if kept is None:
-        kept = Kept(cred, *setup())
+        kept = Kept(cred, *setup(), ledger=ledger)
     else:
         kept.adopt(cred)
     transport = SocketTransport(conn, welcome, ended)
@@ -4170,6 +4181,7 @@ def run_rl10(ended, halt):
     plane.sweep_builds()
     backoff, kept = 1, None
     held = {}
+    ledger = rpc.Ledger(time.time)   # this process's one owner of the file, from the first hello on
 
     def setup():
         # The projection's feed (sminos_feed: daemon run's when it answers, else one of this uplink's own), the
@@ -4201,7 +4213,7 @@ def run_rl10(ended, halt):
             log("no endpoint (%s): nothing to connect" % (why or "none at %s" % rl10.path()))
             break
         try:
-            got = rl10_connection(info, kept, ended, setup)
+            got = rl10_connection(info, kept, ended, setup, ledger)
         except FeedLost as e:
             log("%s: the uplink ends, for its supervisor to start it again" % e)
             break

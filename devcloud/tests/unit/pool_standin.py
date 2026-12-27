@@ -324,7 +324,7 @@ class ClientBase(unittest.TestCase):
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                     mock.patch("pool.client.run.interruptible"):
-                code = cli.main(list(argv), host_marker=self.tmp / "no-boot.env")
+                code = cli.main(list(argv))
         finally:
             os.chdir(before)
         return code, out.buffer.getvalue().decode(), err.getvalue()
