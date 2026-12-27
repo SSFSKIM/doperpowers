@@ -55,6 +55,8 @@ import sys
 import tempfile
 import time
 
+from sminos_move_process import Refused
+
 MOVE_V = 2                 # the journal's and the far verbs' form; both ends of a move speak the same one
 SOURCE, DESTINATION = "source", "destination"
 TAG = {SOURCE: "a", DESTINATION: "b"}
@@ -69,10 +71,6 @@ UNDONE = {SOURCE: "undone", DESTINATION: "dropped"}      # the state that closes
 FINAL = {SOURCE: ("done", "undone"), DESTINATION: ("live", "dropped")}
 DECIDED = ("committed", "undone")                        # A's words at B, one of which can ever exist
 WORDS = ("cancel", "place") + DECIDED
-
-
-class Refused(Exception):
-    """A step that cannot be done; its text is one plain sentence for the person."""
 
 
 class Fault(RuntimeError):

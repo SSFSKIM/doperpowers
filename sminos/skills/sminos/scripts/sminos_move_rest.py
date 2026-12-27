@@ -15,7 +15,7 @@ Why the engine is not simply stopped (measured on 2.1.358): `claude stop` lets t
 background commands of subagents and names them nowhere, and writes interruptions no one made. So the process is frozen
 (SIGSTOP), the rows on disk are compared once more, the supervisor is told to stop the job, so that nothing starts it
 again, and the process is ended (SIGKILL) before it can act on that. Its commands run on. What it would have ended itself
-(monitors, MCP servers) is ended here, each by its pid and start time.
+(monitors, MCP servers) is ended here, each by its name (sminos_move_process).
 """
 import contextlib
 import glob
@@ -24,21 +24,15 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import time
 
 import sminos as S
 import sminos_bridge as B
 import sminos_control as C
-import sminos_holder_deliveries as HD
 import sminos_jobs as jobs
+import sminos_move_process as P
 import sminos_subagents as A
-
-try:
-    from sminos_move_journal import Refused
-except ImportError:
-    class Refused(Exception):
-        """The part cannot be done; its text is one plain sentence."""
+from sminos_move_process import Refused
 
 MAIN = "main"
 LEASE_S = 60
@@ -56,7 +50,7 @@ REPORT_WAIT = re.compile(r"sminos_move_follow\.py.{0,1000}?/commands/report-")
 NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the supervisor has not (2.1.358)
 OUTPUT = re.compile(r"/tasks/([A-Za-z0-9_-]+)\.output$")
 TAIL = 1 << 22
-LOOKS_S = (0, 0.1, 0.5, 2)   # a child between two programs is another at the next look
+TREE_S = 20              # how long a child that cannot be named is looked at again: one between two programs is another at the next look
 MODEL_ROWS = ("user", "assistant")
 SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a loop was given on the way to its next request
 
@@ -84,38 +78,9 @@ def ask(session, op, body, wait_ms=20000):
 # ------------------------------------------------------------------ processes
 
 
-def _is_linux():
-    return sys.platform.startswith("linux")
-
-
-def started(pid):
-    """A process's start as text, "" for none; the pid and this name one process. On Linux it is the boot and the start's
-    ticks since: what ps says there is reckoned from the wall clock, and changes when that is set."""
-    if not S.pid_alive(pid):
-        return ""
-    return (HD._linux_identity(pid) or ("",))[0] if _is_linux() else S.read_proc_start(pid)
-
-
-def runs(p):
-    return bool(p) and bool(p.get("start")) and started(p.get("pid")) == p["start"] and _stat(p["pid"])[:1] != "Z"
-
-
-def _gone(p):
-    """Whether the process is surely no more. Neither this nor runs() holds of one that could not be looked at."""
-    if not S.pid_alive(p["pid"]):
-        return True
-    now = started(p["pid"])
-    return bool(now) and now != p["start"] or _stat(p["pid"])[:1] == "Z"
-
-
-def _stat(pid):
-    out = subprocess.run(["ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True).stdout
-    return out.strip()
-
-
 def _table():
     """{pid: (ppid, command)} of every process; the command None where one is there and its command could not be read."""
-    if _is_linux():
+    if P.is_linux():
         return _proc_table()
     out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
     table = {}
@@ -133,11 +98,11 @@ def _proc_table():
     left out, and nothing else: of one of this user's whose parent cannot be read, it cannot be told whose child it is."""
     table = {}
     try:
-        pids = [int(name) for name in os.listdir(S.PROC) if name.isdigit()]
+        pids = [int(name) for name in os.listdir(P.PROC) if name.isdigit()]
     except OSError:
         pids = []
     for pid in pids:
-        at = os.path.join(S.PROC, str(pid))
+        at = os.path.join(P.PROC, str(pid))
         try:
             with open(os.path.join(at, "stat"), errors="replace") as f:
                 name, _, rest = f.read().partition("(")[2].rpartition(")")
@@ -175,27 +140,41 @@ def _under(table, pid):
     return out
 
 
-def _pinned(table, pids):
-    """{pid: start} of those the table named that are still what it named: a pid is looked at after its line was read, and may
-    be another process's by then. The rest are left out, and so get no signal."""
-    starts = {p: started(p) for p in pids}
-    again = _table()
-    return {p: s for p, s in starts.items() if s and again.get(p) == table[p]}
+def _there(p, wait=0):
+    """Whether a process runs, None where that cannot be told: for one that is then left alone, and named."""
+    try:
+        return P.runs(p, wait)
+    except P.Unknown:
+        return None
 
 
 def _tree(engine):
-    """(_table, {pid: start} of what runs under a process) for what is decided on that. Each child of its own is in it, named and
-    pinned, or this is Refused: one left out unseen would run on with nobody told. Further down a build starts and ends some all
-    the time, and what cannot be pinned there is left out."""
-    for pause in LOOKS_S:
-        time.sleep(pause)
-        table = _table()
-        start = _pinned(table, _under(table, engine))
-        odd = [p for p, (parent, command) in table.items() if parent == engine and (p not in start or command is None)]
-        odd = [p for p in odd if S.pid_alive(p) and _stat(p)[:1] != "Z" and S.pid_alive(p)]
+    """(_table, {pid: start} of what runs under a process) for what is decided on that. Each child of its own is in it, by its name and its
+    command, or this is Refused: one left out unseen would run on with nobody told. Further down a build starts and ends some all
+    the time, and what cannot be named there is left out."""
+    until, pause = time.monotonic() + TREE_S, 0.05
+    while True:
+        table, start, odd = _table(), {}, []
+        names = {}
+        for p in _under(table, engine["pid"]):
+            with contextlib.suppress(P.Unknown):
+                names[p] = P.name(p, 0)
+        again = _table()   # a pid is named after its line was read, and may be another process's by then
+        for p in _under(table, engine["pid"]):
+            named, is_child = names.get(p, {}), table[p][0] == engine["pid"]
+            if named and table[p][1] is not None and again.get(p) == table[p]:
+                start[p] = named["start"]
+            elif is_child and named is not None and not (named and _there(named) is False):
+                odd.append(p)
         if not odd:
-            return table, {p: s for p, s in start.items() if table[p][1] is not None}
-    raise Refused("a process of the session's (%d) could not be looked at" % odd[0])
+            break
+        if time.monotonic() > until:
+            raise Refused("a process of the session's (%d) could not be looked at" % odd[0])
+        time.sleep(pause)
+        pause = min(pause * 2, 1)
+    if not P.runs(engine):   # what it left has another parent by now
+        raise Refused("the session's process ended while it was looked at")
+    return table, start
 
 
 def _stdio(pids):
@@ -203,14 +182,14 @@ def _stdio(pids):
     found = {}
     if not pids:
         return found
-    if _is_linux():
+    if P.is_linux():
         with contextlib.suppress(OSError):
-            with open(os.path.join(S.PROC, "net", "unix")) as f:   # one to another machine, or a port, is no engine's
+            with open(os.path.join(P.PROC, "net", "unix")) as f:   # one to another machine, or a port, is no engine's
                 local = {"socket:[%s]" % x[6] for x in map(str.split, f) if len(x) > 6}
             for pid in pids:
                 for fd in (0, 1, 2):
                     with contextlib.suppress(OSError):
-                        path = os.readlink(os.path.join(S.PROC, str(pid), "fd", str(fd))).removesuffix(" (deleted)")
+                        path = os.readlink(os.path.join(P.PROC, str(pid), "fd", str(fd))).removesuffix(" (deleted)")
                         found.setdefault(pid, {})[fd] = (path in local, path)
         return _seen(found, pids)
     out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, pids)), "-d", "0,1,2", "-Fpftn"],
@@ -260,6 +239,20 @@ def _record(session):
     return S.running_now(session)
 
 
+def who(session, wait=P.WAIT_S):
+    """(the engine's record, the name of its process) of the process that has the session; None where it is established that none has it.
+    Anything between is looked at again and then Unknown: a record that is being written, or that may mean another process."""
+    def ask():
+        rec = _record(session)
+        if rec is None and S.absent_now(session):
+            return None
+        named = P.of_record(rec) if rec else None
+        if named is None:
+            raise P.Unknown("whether a process has the session open cannot be told yet")
+        return rec, named
+    return P.asked(ask, wait)
+
+
 def _job(session, rec):
     """(the job's short id, its state file, what it says) of a session the engine's supervisor runs, or (None, None, {})."""
     short = str(rec.get("jobId") or "") if rec else ""
@@ -296,10 +289,10 @@ def running(session):
     """What a stop now would leave running, and end, looked at while the session works, nothing held: {commands: [{task, loop,
     description, command, since (epoch seconds), pid}], monitors: [{task, loop, description, command}] (which end with the process), unknown:
     [{pid, command}] (which stay, followed by nothing)}. A call under way is in none. Refused where it cannot be told."""
-    if _record(session) is None:
+    if who(session) is None:
         raise Refused("the session does not run")
-    who, transcript = ask(session, "move-who", {}), _transcript(session)
-    agents, seen = Agents(transcript), who.get("loops") or []
+    transcript, seen = _transcript(session), ask(session, "move-who", {}).get("loops") or []
+    agents = Agents(transcript)
     loops = [{"id": v["id"], "transcript": transcript if v["id"] == MAIN else agents.paths.get(v["id"])} for v in seen]
     got = _work(session, transcript, loops, agents, calls=[c.get("what") for v in seen for c in v.get("calls") or () if c.get("begun") and c.get("tool") == "Bash"])
 
@@ -311,18 +304,16 @@ def running(session):
 
 
 def facts(session):
-    """What a move needs to know of the session beforehand: {running, transcript, config, cwd, process: {pid, start,
-    short}, job: the supervisor's word on it (flags, provider env, name, state), who: what its bridge says (model, mode,
+    """What a move needs to know of the session beforehand: {running, transcript, config, cwd, job: the supervisor's word on it (flags, provider env, name, state), who: what its bridge says (model, mode,
     override, launch), can_rest, why}. `can_rest` False says in `why` what is missing."""
-    rec = _record(session)
+    rec = (who(session) or [None])[0]
     transcript = S.transcript_now(session) or ""
     out = {"session": session, "running": bool(rec), "transcript": transcript, "config": S.session_config_dir(session),
-           "cwd": (rec or {}).get("cwd") or "", "process": None, "job": None, "who": None, "can_rest": False, "why": ""}
+           "cwd": (rec or {}).get("cwd") or "", "job": None, "who": None, "can_rest": False, "why": ""}
     if not rec:
         out["why"] = "the session does not run"
         return out
     short, _, state = _job(session, rec)
-    out["process"] = {"pid": rec.get("pid"), "start": started(rec.get("pid")), "short": short}
     if short:
         out["job"] = {"short": short, "state": state.get("state"), "flags": state.get("respawnFlags") or [],
                       "env": sorted((state.get("providerEnv") or {}).keys()), "name": state.get("name"),
@@ -377,7 +368,7 @@ def release(session, op):
     try:
         return {"released": bool(ask(session, "move-release", {"move": op}).get("released"))}
     except Refused:
-        if _record(session) is None:
+        if who(session) is None:
             return {"released": False}
         raise
 
@@ -450,7 +441,7 @@ def _scheduled(session, jobs):
     for it, and the engine says itself where its time has passed."""
     if not jobs:
         return []
-    short, path, _ = _job(session, _record(session))
+    short, path, _ = _job(session, (who(session) or [None])[0])
     try:
         wakeup = S.json_at(os.path.join(os.path.dirname(path), ".pending-wakeup")).get("scheduledFor") if short else None
     except (OSError, ValueError, AttributeError):
@@ -516,9 +507,12 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
     `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
     names is known by its text, and one that not even that tells is left to run as main's. `since` (ms): a command that ended after it
     and whose end no row of its loop shows is `queued` too. `calls`: how the commands of the calls under way begin, which are none of these."""
-    rec = _record(session)
-    table, start = _tree(rec["pid"]) if rec else ({}, {})
-    kids = [p for p in start if table[p][0] == rec["pid"]]
+    got = who(session)
+    if got is None:
+        raise Refused("the session's process is gone")
+    rec, engine = got
+    table, start = _tree(engine)
+    kids = [p for p in start if table[p][0] == engine["pid"]]
     stdio = _stdio(kids)
     running = _outputs({p: stdio.get(p, {}) for p in kids})
     told = {pid for pid, _ in running.values()}
@@ -692,17 +686,6 @@ def _keep(op, note):
     S.write_json(_note_path(op), note, durable=True)
 
 
-def _signal(p, sig):
-    """A signal to a process, its pid looked at right before: whether it was there."""
-    if not runs(p):
-        return False
-    try:
-        os.kill(p["pid"], sig)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 def _until(is_so, seconds, step=0.05):
     end = time.monotonic() + seconds
     while not is_so():
@@ -755,34 +738,34 @@ def stop(session, op):
     if note.get("done"):
         return note["done"]
     if not note:
-        rec = _record(session)
-        if rec is None:
+        got = who(session)
+        if got is None:
             raise Refused("the session's process is gone, and this move did not stop it")
+        # Who is stopped is settled before the session is asked: the pid might be another's by the time it has answered.
+        (rec, engine), asked = got, time.time()
         short, _, _ = _job(session, rec)
         if not short:
             raise Refused("the session is open in a terminal: send it to the background first")
-        # Who is stopped is settled before the session is asked: the pid might be another's by the time it has answered.
-        engine, asked = {"pid": rec["pid"], "start": started(rec["pid"])}, time.time()
-        if not engine["start"] or S.record_match(rec, fresh=True) is not True:
-            raise Refused("whether process %s is the session's could not be told" % rec["pid"])
         seen = _SEEN.get(session) or _shown_rows(state(session, op))
         rest = state(session, op, seal_s=SEAL_S)
         if not rest["at_rest"]:
             raise Refused("the session is not at rest: %s" % ", ".join("%s (%s)" % (w["id"], w["state"]) for w in rest["waits_for"]))
         for x in rest["loops"]:
             x["disk_row"] = _last(x["transcript"]) if x["transcript"] else None
-        if (_record(session) or {}).get("pid") != engine["pid"] or not runs(engine):
+        if (who(session) or (None, None))[1] != engine:
             raise Refused("the session's process changed while it was asked")
-        table, start = _tree(rec["pid"])
+        table, start = _tree(engine)
         tree = [{"pid": p, "parent": table[p][0], "start": s, "command": _name(table[p][1])} for p, s in start.items()]
         note = {"session": session, "engine": engine, "short": short, "config": S.session_config_dir(session),
                 "record": os.path.join(S.session_config_dir(session), "sessions", "%d.json" % rec["pid"]), "tree": tree,
                 "rest": rest, "seen": seen, "at": asked, "until": asked + (rest["sealed_until"] - rest["now"]) / 1000}
         _keep(op, note)
     engine = note["engine"]
-    if runs(engine):
-        _signal(engine, signal.SIGSTOP)
-        if not _until(lambda: _stat(engine["pid"])[:1] == "T" or not runs(engine), 5):
+    if P.send(engine, signal.SIGSTOP):
+        is_frozen = False
+        with contextlib.suppress(P.Unknown):
+            is_frozen = _until(lambda: P.state(engine) in ("T", ""), 5)
+        if not is_frozen:
             if not note.get("telling"):
                 _thaw(op, note)
             raise Refused("the session's process could not be frozen")
@@ -799,7 +782,7 @@ def stop(session, op):
             note["telling"] = True
             _keep(op, note)
             for n in range(TOLD_TRIES):
-                told = _claude_stop(note)
+                told = tell_to_stop(session, engine, note["short"])
                 if told is not None:
                     isnew = isnew and n == 0
                     break
@@ -808,40 +791,42 @@ def stop(session, op):
                 raise Refused("the engine's supervisor could not be told to stop the job")
             note["told"] = bool(told)
             _keep(op, note)
-        _signal(engine, signal.SIGKILL)
-        if not _until(lambda: _gone(engine), 10):
+        P.send(engine, signal.SIGKILL)
+        if not _until(lambda: not P.runs(engine), 10):
             raise Refused("the session's process did not end")
         if not note["told"]:   # whatever it did with what it was told, there is nothing left of the process to run on
-            note["told"] = bool(_claude_stop(note))
-    elif not _gone(engine):
-        raise Refused("the session's process could not be looked at")
+            note["told"] = bool(tell_to_stop(session, engine, note["short"]))
     note["rest"]["caught"] = _caught(op, note["rest"]["caught"], note["rest"]["now"] or 0)
     # While the supervisor still counts the process, starting the session starts a copy of it under another id.
-    _until(lambda: not _is_listed(note), 10, 0.1)
+    _until(lambda: not is_listed(session, note["short"]), 10, 0.1)
     after = _after(note)
-    note["rest"]["unknown"] = [p for p in note["rest"].get("unknown") or [] if runs(p)]
+    note["rest"]["unknown"] = [p for p in note["rest"].get("unknown") or [] if _there(p) is not False]
     done = {"stopped": True, **after, "rest": note["rest"]}
     _keep(op, {**note, "done": done})
     return done
 
 
-def _is_listed(note):
+def is_listed(session, short):
     """Whether the engine's supervisor has the session's process among those it runs."""
     try:
-        return note["short"] in (S.json_at(os.path.join(note["config"], "daemon", "roster.json")).get("workers") or {})
+        return short in (S.json_at(os.path.join(S.session_config_dir(session), "daemon", "roster.json")).get("workers") or {})
     except FileNotFoundError:
         return False
     except (OSError, ValueError, AttributeError):
         return True
 
 
-def _claude_stop(note):
-    """The supervisor told to end the job, by the command's own answer: the job's state says nothing of it, an idle
+def tell_to_stop(session, p, short):
+    """The supervisor told to end the job of `p`, the session's process: every order of a move's that goes by the session's id. It falls on
+    whoever has the job, so it is given while `p` surely runs; or where `p` is gone and it is established that nobody has the session, whose
+    job the supervisor may be about to start again. Whether it was told, by the command's own answer: the job's state says nothing of it, an idle
     session's being `done` while its process runs on. False where it surely was not told, None where that cannot be known:
     the order may be waiting for the process then, which is not to run again."""
+    if not P.runs(p) and who(session) is not None:
+        return False
     try:
-        r = subprocess.run(["claude", "stop", note["short"]], capture_output=True, text=True, errors="replace", timeout=STOP_S,
-                           env={**os.environ, "CLAUDE_CONFIG_DIR": note["config"]})
+        r = subprocess.run(["claude", "stop", short], capture_output=True, text=True, errors="replace", timeout=STOP_S,
+                           env={**os.environ, "CLAUDE_CONFIG_DIR": S.session_config_dir(session)})
     except OSError:
         return False
     except subprocess.SubprocessError:
@@ -855,10 +840,13 @@ def _thaw(op, note):
     engine = note["engine"]
 
     def is_settled():
-        _signal(engine, signal.SIGCONT)
-        return _gone(engine) or runs(engine) and _stat(engine["pid"])[:1] not in ("T", "")
-    if not _until(is_settled, 5, 0.1):
-        raise Refused("the session's process may stand frozen: it could not be seen to run again")
+        P.send(engine, signal.SIGCONT)
+        return P.state(engine) != "T"
+    try:
+        if not _until(is_settled, 5, 0.1):
+            raise Refused("it does not run on")
+    except Refused as e:
+        raise Refused("the session's process may stand frozen: %s" % e)
     with contextlib.suppress(OSError):
         os.unlink(_note_path(op))
 
@@ -871,17 +859,15 @@ def thaw(session, op):
     if note.get("done"):
         return {"process": "gone"}
     if not note:
-        rec = _record(session)
-        if rec is None and not S.absent_now(session):
-            raise Refused("whether the session's process runs cannot be told")
-        if rec is not None and _stat(rec["pid"])[:1] in ("T", ""):
-            raise Refused("the session's process stands frozen, or could not be looked at")
-        return {"process": "gone" if rec is None else "running"}
+        got = who(session)
+        if got and P.state(got[1]) == "T":
+            raise Refused("the session's process stands frozen")
+        return {"process": "running" if got else "gone"}
     if note.get("telling"):
         stop(session, op)
         return {"process": "gone"}
     _thaw(op, note)
-    return {"process": "gone" if _gone(note["engine"]) else "running"}
+    return {"process": "running" if P.runs(note["engine"]) else "gone"}
 
 
 def _after(note):
@@ -894,17 +880,18 @@ def _after(note):
         more = {p["pid"] for p in note["tree"] if p["parent"] in end} - end
         end, grown = end | more, bool(more)
     helpers = [p for p in note["tree"] if p["pid"] in end]
-    _until(lambda: not any(runs(p) for p in helpers), HELPERS_S, 0.25)
-    ended = [p for p in helpers if runs(p)]
+    _until(lambda: not any(_there(p) for p in helpers), HELPERS_S, 0.25)
+    ended = [p for p in helpers if _there(p) is not False]
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for p in ended:
-            _signal(p, sig)
-        if _until(lambda: not any(runs(p) for p in ended), 3, 0.1):
+            with contextlib.suppress(P.Unknown):
+                P.send(p, sig, 0)
+        if _until(lambda: not any(_there(p) for p in ended), 3, 0.1):
             break
     with contextlib.suppress(OSError, ValueError):   # the process's record and what is named after it (its inbox's key)
         if S.json_at(note["record"]).get("sessionId") == note["session"]:
             for path in glob.glob(glob.escape(note["record"][:-len("json")]) + "*"):
                 os.unlink(path)
     show = [{k: p[k] for k in ("pid", "command")} for p in ended]
-    return {"commands": [c for c in note["rest"].get("commands") or [] if runs(c)], "ended": show,
-            "left": [{k: p[k] for k in ("pid", "command")} for p in ended + (note["rest"].get("unknown") or []) if runs(p)]}
+    return {"commands": [c for c in note["rest"].get("commands") or [] if _there(c) is not False], "ended": show,
+            "left": [{k: p[k] for k in ("pid", "command")} for p in ended + (note["rest"].get("unknown") or []) if _there(p) is not False]}

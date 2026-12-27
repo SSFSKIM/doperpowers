@@ -18063,19 +18063,8 @@ def _lstart_struct(text):
 
 
 def same_process(rec, fresh=False):
-    """Might the record's pid still be the process the record described?
-    What cannot be told counts as yes: a seat stays occupied. No ground for a
-    signal, which asks record_match for a plain yes."""
-    return record_match(rec, fresh) is not False
-
-
-BOOT_SLACK = 60   # seconds the wall clock may have been set by since a session began
-
-
-def record_match(rec, fresh=False):
-    """Whether the record's pid is the process the record described: True or
-    False, None where that cannot be told. (`fresh`: its start time read
-    afresh, read_proc_start.)
+    """Is the record's pid still the process the record described? (`fresh`:
+    its start time read afresh, read_proc_start.)
 
     Both sides are wall-clock strings with no zone in them: `ps -o lstart=`
     prints the LOCAL zone, while the harness writes `procStart` in UTC (every
@@ -18086,27 +18075,24 @@ def record_match(rec, fresh=False):
     the recorded string under either reading — a recycled pid would have to
     have started at the very same wall-clock second (or exactly a whole zone
     offset away) to slip through, and a wrong guess only costs a failed socket
-    connect. When either side cannot be parsed it cannot be told.
+    connect (what a move does to a process asks sminos_move_process, which
+    does not guess). When either side cannot be parsed the check is skipped and the
+    pid + socket rule decides.
 
     On Linux the harness writes the start's clock ticks since the boot instead
     (seen on 2.1.358, as /proc/<pid>/stat has them), which no setting of the
-    clock changes: held against the same number. Another boot counts from
-    nothing again, and the record does not name its own: the same number is a
-    plain yes only where the session began in this one, by its `startedAt`.
+    clock changes: held against the same number.
     """
     said = rec.get("procStart")
     if isinstance(said, str) and said.isdigit():
         try:
-            if _start_ticks(rec.get("pid")) != int(said):
-                return False
-            began, at = _linux_start(rec.get("pid")), rec.get("startedAt")
+            return _start_ticks(rec.get("pid")) == int(said)
         except (OSError, ValueError, IndexError, TypeError):
-            return None
-        return True if began and isinstance(at, (int, float)) and at / 1000 >= began - BOOT_SLACK else None
+            return True
     live = _parse_lstart(read_proc_start(rec.get("pid")) if fresh else proc_start(rec.get("pid")))
     recorded = _parse_lstart(rec.get("procStart"))
     if not live or not recorded:
-        return None
+        return True
     live_epoch = time.mktime(live)
     return any(abs(reading - live_epoch) <= 2
                for reading in (time.mktime(recorded), calendar.timegm(recorded)))

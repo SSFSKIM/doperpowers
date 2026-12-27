@@ -7,7 +7,6 @@ Below it:  h HOME (h/.claude the engine's config)   s SMINOS_HOME   m the endpoi
            tree the plugin tree of the commit under test   rig this directory   me.json this machine
 Names are short because a Unix socket's path is at most 104 bytes.
 """
-import calendar
 import json
 import os
 import pwd
@@ -85,46 +84,26 @@ def until(pred, bound, every=0.5):
 # ------------------------------------------------------------ processes
 
 
-PLAIN = {**os.environ, "LC_ALL": "C"}     # ps writes a process's start in the caller's language
+def _who():
+    """The mover's own word for which process one is: beside this file on a machine (rig.put_rig), in its place in the repository here."""
+    sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "skills", "sminos", "scripts")]
+    import sminos_move_process
+    return sminos_move_process
+
+
+P = _who()
 
 
 def started(pid):
-    """What names one process together with its pid: when it began, as ps says it; "" for none, and for a zombie. On Linux
-    the boot and the ticks since then, as ps's words change there when the clock is set."""
-    if not LINUX:
-        return began(pid)
-    try:
-        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f, open("/proc/sys/kernel/random/boot_id") as g:
-            w = f.read().rpartition(")")[2].split()
-            return "" if w[0] in "ZX" else "%s:%s" % (g.read().strip(), w[19])
-    except OSError:
-        return ""
+    """What names one process together with its pid (sminos_move_process); "" for none, and for one that ended and is not collected."""
+    return (P.name(pid) or {"start": ""})["start"]
 
 
 def as_engine(pid):
     """The process's start as the engine writes it in its record."""
-    return started(pid).rpartition(":")[2] if LINUX else time.strftime(
-        "%a %b %d %H:%M:%S %Y", time.gmtime(time.mktime(time.strptime(began(pid), "%a %b %d %H:%M:%S %Y"))))
-
-
-def began(pid):
-    """When the process began, in ps's words; "" for none, and for a zombie."""
-    p = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, env=PLAIN)
-    stat, _, at = p.stdout.strip().partition(" ")
-    return "" if not stat or stat.startswith("Z") else " ".join(at.split())
-
-
-def is_process(rec):
-    """Whether the engine's record names a process that runs now: the pid alone may be another's by now, so the start the
-    engine wrote (`procStart`: ps's own words, in UTC; on Linux the ticks since the boot) is held against what it is. A
-    record that says none names nothing."""
     if LINUX:
-        return bool(rec.get("procStart")) and started(rec["pid"]).rpartition(":")[2] == rec["procStart"]
-    try:
-        said = calendar.timegm(time.strptime(rec.get("procStart") or "", "%a %b %d %H:%M:%S %Y"))
-        return abs(said - time.mktime(time.strptime(began(rec["pid"]), "%a %b %d %H:%M:%S %Y"))) <= 2
-    except (ValueError, KeyError, TypeError):
-        return False
+        return started(pid).rpartition("-")[2]
+    return time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(time.mktime(time.strptime(started(pid), "%a %b %d %H:%M:%S %Y"))))
 
 
 def spawn(root, name, argv, env, cwd=None):
@@ -155,15 +134,16 @@ def stop(root, name, wait=10):
 
 
 def end(pid, start, wait=10):
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        if not start or started(pid) != start:
-            return "gone"
-        try:
-            os.kill(pid, sig)
-        except ProcessLookupError:
-            return "gone"
-        until(lambda: started(pid) != start, wait if sig == signal.SIGTERM else 5, 0.1)
-    return "killed" if started(pid) != start else "still there"
+    """What became of it. A signal goes to that process alone, and what cannot be looked at is said to be that."""
+    p = {"pid": pid, "start": start}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if not P.send(p, sig):
+                return "gone"
+            until(lambda: not P.runs(p), wait if sig == signal.SIGTERM else 5, 0.1)
+        return "still there" if P.runs(p) else "killed"
+    except P.Unknown as e:
+        return str(e)
 
 
 # ------------------------------------------------------------ one machine, from inside
@@ -204,9 +184,10 @@ def sessions(root):
     """[(engine record, alive)] of every process the rig's engine registered here."""
     out, d = [], os.path.join(config(root), "sessions")
     for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-        rec = read(os.path.join(d, name)) if name.endswith(".json") else None
-        if rec and rec.get("pid"):
-            out.append((rec, is_process(rec)))
+        path = os.path.join(d, name)
+        rec = read(path) if name.endswith(".json") else None
+        if rec and rec.get("pid"):   # read again while it cannot be told: the engine may be writing it
+            out.append((rec, bool(P.asked(lambda: P.of_record(read(path) or rec)))))
     return out
 
 

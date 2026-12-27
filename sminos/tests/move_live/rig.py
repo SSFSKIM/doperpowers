@@ -58,6 +58,7 @@ def put_rig(m):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as t:
         t.add(C.HERE, "rig", filter=lambda i: None if "__pycache__" in i.name else i)
+        t.add(C.P.__file__, "rig/sminos_move_process.py")
         with tempfile.TemporaryDirectory() as d:
             seed.seed(d, os.path.join(m.root, "w"))
             s = io.BytesIO()
@@ -97,10 +98,12 @@ def up(ms, commit="HEAD"):
         gb = m.rec.get("disk_gb") if not m.rec.get("container") else None      # its root is a disk of its own already
         if gb:
             # local.py is not there before the disk is: it goes in through a pipe the first time
-            with open(os.path.join(C.HERE, "local.py"), encoding="utf-8") as f, \
-                    open(os.path.join(C.HERE, "common.py"), encoding="utf-8") as g:
-                boot = "import sys,types\nm=types.ModuleType('common');m.__file__='%s/common.py'\nsys.modules['common']=m\n" \
-                       "exec(compile(%r,'common','exec'),m.__dict__)\n%s" % (m.root, g.read(), f.read())
+            boot = "import sys,types\n"
+            for name, path in (("sminos_move_process", C.P.__file__), ("common", os.path.join(C.HERE, "common.py")), ("", os.path.join(C.HERE, "local.py"))):
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+                boot += "m=types.ModuleType(%r);m.__file__='%s/%s.py'\nsys.modules[%r]=m\nexec(compile(%r,%r,'exec'),m.__dict__)\n" % (
+                    name, m.root, name, name, text, name) if name else text
             m.sh("RIG_ROOT=%s RIG_LIVE=%s %s -B - disk %s" % (shlex.quote(m.root), shlex.quote(m.live),
                                                              shlex.quote(m.python), int(gb)), stdin=boot)
         put_rig(m)

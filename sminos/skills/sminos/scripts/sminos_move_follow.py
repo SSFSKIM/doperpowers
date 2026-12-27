@@ -8,7 +8,7 @@ that waited for the command waits on, by the engine's own rules; it ends when th
 The order, written by sminos_move_gate.write:
   {"kind": "command", "task", "machine", "reach": [argv] | null, "output", "copy": path | null, "pid", "start",
    "description", "changed": [argv] | null}
-    `start`: sminos_move_rest.started's on the command's machine.
+    `pid`, `start`: its name (sminos_move_process) on the command's machine.
     `reach`: what runs, on the command's machine, the shell command appended to it (ssh); null: this machine.
     `copy`: where the log is kept here too, the path the agent knows it by. `changed`: prints the files the command's
     machine has that this one does not, a line each, asked once it ended. `end`: what is followed there is a stand-in itself, of a
@@ -19,7 +19,7 @@ The order, written by sminos_move_gate.write:
 
 Nothing is said until the session's agents are all started again (`live` in the gate's folder): a stand-in that ended before
 would wake an agent whose turn is still to be ended. What ended is left in `ends/<task>.json`, from which the engine's
-notification of this process is put in the words of the command it stands for. Standard library only, and nothing of sminos.
+notification of this process is put in the words of the command it stands for. Standard library only, and nothing of sminos but that module.
 
 The other machine may sleep or be offline for hours: it is asked again, from where the log had come to, at growing pauses up to
 five minutes, and the log here says that it cannot be reached and since when. Nothing of that is taken for the command's end.
@@ -36,6 +36,8 @@ import sys
 import tempfile
 import time
 
+import sminos_move_process
+
 QUIET_S = 45           # the other end says something every BEAT_S: past this the link is dead
 BEAT_S = 10
 RETRY_S = (2, 5, 10, 20, 40, 60, 120, 300)
@@ -44,31 +46,20 @@ SHOWN = 4000           # of the log's end, in the words the agent is woken with
 CHANGED_MAX = 60
 ORPHAN_S = 20          # how often it is looked whether the engine is still there
 
-# What runs beside the command: the log from an offset, a line of JSON a piece, until the process is gone.
-FAR = r'''
-import base64, json, os, re, subprocess, sys, time
+with open(sminos_move_process.__file__, encoding="utf-8") as f:
+    WHO = f.read()
+# What runs beside the command: the log from an offset, a line of JSON a piece, until the process is gone. One that cannot be looked at ends it
+# with no word of that, and is asked about again.
+FAR = WHO + r'''
+import base64, json, os, sys, time
 path, at, pid, start = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
-def when(text):
-    try: return time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y"))
-    except ValueError: return None
-def runs():
-    if not pid.isdigit() or pid == "0": return False
-    if re.match("[0-9a-f]{32}-[0-9]+$", start):   # Linux: the boot, and the ticks since; what cannot be read is asked again
-        with open("/proc/sys/kernel/random/boot_id") as f: boot = f.read().strip().replace("-", "").lower()
-        try:
-            with open("/proc/%s/stat" % pid, errors="replace") as f: has = f.read().rpartition(")")[2].split()
-        except (FileNotFoundError, ProcessLookupError): return False
-        return has[0] not in ("Z", "X") and start == boot + "-" + has[19]
-    r = subprocess.run(["ps", "-o", "lstart=,stat=", "-p", pid], capture_output=True, text=True, env={"PATH": os.environ.get("PATH", "/bin:/usr/bin"), "LC_ALL": "C", **({"TZ": os.environ["TZ"]} if "TZ" in os.environ else {})})
-    f = r.stdout.split()
-    if len(f) < 6 or f[5].startswith("Z"): return False
-    a, b = when(" ".join(f[:5])), when(start)
-    return a is not None and b is not None and abs(a - b) <= 2
+def running():
+    return pid.isdigit() and pid != "0" and runs({"pid": int(pid), "start": start})
 def say(**o):
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
 last = 0
 while True:
-    alive = runs()
+    alive = running()
     try:
         with open(path, "rb") as f:
             if os.fstat(f.fileno()).st_size < at: at = 0

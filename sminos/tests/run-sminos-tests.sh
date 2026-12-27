@@ -820,6 +820,9 @@ run_suites_move() {
     pass "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"
   else fail "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"; fi
   # M4: rest and stop, the gate and the stand-ins, the shell hooks behind a gate (the module: tests/mods/move.test.ts).
+  if python3 -B "$SCRIPT_DIR/test_move_process.py"; then
+    pass "which process one is: its name, frozen, gone, not to be told, what the engine's record means (test_move_process.py)"
+  else fail "which process one is: its name, frozen, gone, not to be told, what the engine's record means (test_move_process.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_move_rest.py"; then
     pass "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"
   else fail "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"; fi

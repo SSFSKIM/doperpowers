@@ -40,9 +40,10 @@ class Processes(unittest.TestCase):
             self.assertTrue(name)
             time.sleep(1.1)
             self.assertEqual(name, C.started(p.pid))
-            rec = {"pid": p.pid, "procStart": C.as_engine(p.pid)}
-            self.assertTrue(C.is_process(rec))
-            self.assertFalse(C.is_process({**rec, "procStart": "11" if C.LINUX else "Sat Jan 01 00:00:00 2022"}))
+            rec = {"pid": p.pid, "procStart": C.as_engine(p.pid), "startedAt": time.time() * 1000}
+            for procStart, alive in ((rec["procStart"], True), ("11" if C.LINUX else "Sat Jan 01 00:00:00 2022", False)):
+                C.write(os.path.join(C.config(BASE), "sessions", "1.json"), {**rec, "procStart": procStart})
+                self.assertEqual([alive], [alive for _, alive in C.sessions(BASE)])
         finally:
             p.kill()
         C.until(lambda: not C.started(p.pid), 5, 0.05)
@@ -87,6 +88,17 @@ class Processes(unittest.TestCase):
             t.join(30)
         self.assertEqual([child], got[0]["killed"])
         self.assertTrue(C.until(lambda: not C.started(child), 5, 0.05))
+
+    def test_a_command_that_is_gone_or_has_no_name_is_none_that_was_ended(self):
+        p, child, start = self.tree()
+        with mock.patch.object(local, "descendants", lambda pids: [(child, "another's"), (99999998, start), (child, start)]), \
+                mock.patch.object(C, "sessions", lambda root: [({"pid": p.pid, "sessionId": "s"}, True)]):
+            t = threading.Timer(1, p.kill)
+            t.start()
+            self.assertEqual([child], local.kill_commands("s", 60)["killed"])
+        self.assertNotIn(p.pid, local.table(), "it ended and is not collected")
+        with mock.patch.object(C.P, "asked", side_effect=C.P.Unknown("process 1 could not be looked at")):
+            self.assertIn("could not be looked at", C.end(1, "x", 0))
 
     def test_what_is_left_over_is_ended_and_not_called_gone(self):
         _, child, start = self.tree()

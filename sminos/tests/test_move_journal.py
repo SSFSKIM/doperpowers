@@ -19,6 +19,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "skills", "sminos", "scripts"))
+import sminos_move_process as process  # noqa: E402
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 import sminos_move_worker as W  # noqa: E402
@@ -273,12 +274,10 @@ class Journal(Home):
     def test_a_process_that_goes_on_and_says_nothing_for_a_moment_is_not_ended(self):
         self.new(side=J.DESTINATION)
         j = self.held()
-        j.save("opening", opening=True, launched={"pid": 7, "start": "x", "short": "s", "at": 1.0, "run": "r"})
+        j.save("opening", opening=True, launched={"pid": 7, "start": "x", "said": "X", "short": "s", "at": 1.0, "run": "r"})
         said, ended = [{"silent": True, "why": "no answer"}] * 3 + [{"open": True}], []
-        engine = types.SimpleNamespace(running=lambda s: {"pid": 7, "start": "x", "short": "s", "at": 1.0, "run": "r"}, end=lambda s, p: ended.append(p), absent=lambda s: bool(ended))
+        engine = types.SimpleNamespace(running=lambda s: None if ended else {"pid": 7, "start": "x", "said": "X", "short": "s", "at": 1.0, "run": "r"}, end=lambda s, p: ended.append(p))
         gate = types.SimpleNamespace(proof=lambda s, op: said.pop(0) if len(said) > 1 else said[0], revival=lambda s, op: {"open": True, "running": True})
-        looks, runs = [1], engine.running
-        engine.running = lambda s: None if len(looks) == 2 and not looks.append(1) else (looks.append(1), runs(s))[1]   # one record that did not read
         b = W.Destination(j, types.SimpleNamespace(engine=engine, gate=gate))
         with mock.patch.dict(W.TIMES, {"start_wait": 2, "poll": 0.01}):
             self.assertEqual((b.bring_up({}, {}), ended), ({"open": True}, []))
@@ -288,35 +287,27 @@ class Journal(Home):
                 b.bring_up({}, {})   # its time is over: it is started again
             self.assertEqual(len(ended), 1)
 
-    def test_a_process_that_cannot_be_matched_is_nobody_s_to_end(self):
-        self.new(side=J.DESTINATION)
+    def test_where_the_process_cannot_be_told_nothing_is_stopped_and_nothing_noted(self):
+        """A stop is begun of a process that has a name, so that a way back knows it again."""
+        self.new(peer={"machine": "b", "ref": "r", "ssh": "b", "back": "a"})
         j = self.held()
-        j.save("launching", launching={"at": time.time() - 5}, launched={"pid": 7, "start": "", "short": "s", "at": 1.0, "run": "r"})
-        engine = types.SimpleNamespace(running=lambda s: {"pid": 7, "start": "", "short": "s", "at": time.time(), "run": "r"}, absent=lambda s: False)
-        b = W.Destination(j, types.SimpleNamespace(engine=engine))
-        with mock.patch.dict(W.TIMES, {"poll": 0.01, "torn_wait": 0.05}):
-            for asked in (b.here, b.end, b.nobody):
-                with self.assertRaisesRegex(J.Refused, "cannot be told yet"):
-                    asked()
-
-    def test_a_start_whose_process_is_not_read_at_once_is_still_this_move_s(self):
-        self.new(side=J.DESTINATION)
-        j = self.held()
-        now = {"pid": 7, "start": "x", "short": "s", "at": time.time(), "run": "r"}
-        up, looks = [], []
+        j.to("copying")
+        j.to("resting")
+        said, asked, j.rec["thread"] = ["checked"], [], "t"
 
         def running(s):
-            looks.append(1)
-            return now if up and len(looks) > 3 else None
-        engine = types.SimpleNamespace(running=running, absent=lambda s: not up, prepare=lambda *a: None, start=lambda *a: up.append(1) or {"session": S})
-        parts = types.SimpleNamespace(engine=engine, cargo=types.SimpleNamespace(fresh=lambda *a: None, verify=lambda *a: {"equal": True, "differs": []}),
-                                      check=types.SimpleNamespace(may_run=lambda o: []),
-                                      gate=types.SimpleNamespace(write=lambda *a: None, age=lambda s: None, proof=lambda s, op: {"holds": True}))
-        b = W.Destination(j, parts)
-        b.verified = True
-        with mock.patch.dict(W.TIMES, {"poll": 0.01}):
-            self.assertTrue(b.bring_up({}, {"cwd": "/", "settings": ""}, {})["holds"])
-            self.assertEqual((j.rec["launched"], b.here()), (now, (now, True)))
+            raise process.Unknown("whether a process has the session open cannot be told yet")
+        engine = types.SimpleNamespace(running=running, flags=lambda s: {}, launch=lambda s: {}, hold_wake=lambda t, s: None)
+        rest = types.SimpleNamespace(options=lambda s: {"model": "star"}, stop=lambda s, op: self.fail("stopped"))
+        check = types.SimpleNamespace(model=lambda op, link, name: asked.append(name) or ([] if said else [{"text": "B has no way to star."}]))
+        a = W.Source(j, types.SimpleNamespace(engine=engine, rest=rest, check=check))
+        with mock.patch.object(a, "at_rest", lambda: {"at_rest": True}), mock.patch.object(W.Source, "link", None):
+            with self.assertRaisesRegex(process.Refused, "cannot be told yet"):
+                a.stop(types.SimpleNamespace(end=lambda s: None))
+            del said[:]
+            with self.assertRaisesRegex(process.Refused, "no way to star"):   # the model it would be started with, before it is stopped
+                a.stop(types.SimpleNamespace(end=lambda s: None))
+        self.assertEqual((j.state, "process" in j.rec and j.rec["process"], asked), ("resting", False, ["star"] * 2))
 
     def test_an_agent_s_time_counts_until_the_session_is_let_go(self):
         self.new(peer={"machine": "b", "ref": "r", "ssh": "b", "back": "a"}, limit=600)

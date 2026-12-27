@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 import sminos as S  # noqa: E402
 import sminos_move_follow as F  # noqa: E402
 import sminos_move_gate as G  # noqa: E402
+import sminos_move_process as P  # noqa: E402
 import sminos_move_rest as R  # noqa: E402
 
 
@@ -383,7 +384,7 @@ def linux_proc(at, **process):
             os.replace(path + ".new", path)
     folder = types.SimpleNamespace(boot=os.path.join(root, "sys/kernel/random/boot_id"), write=write)
     write()
-    with mock.patch.object(F, "FAR", F.FAR.replace('"/proc/', '"%s/' % root)):
+    with mock.patch.object(F, "FAR", F.FAR.replace('PROC = "/proc"', 'PROC = %r' % root).replace('sys.platform.startswith("linux")', "True").replace("WAIT_S = 10.0", "WAIT_S = 0.2")):
         yield folder
 
 
@@ -415,7 +416,7 @@ class Follow(Home):
         # reaped as it ends: the far ps would show a zombie of this test's
         threading.Thread(target=p.wait, daemon=True).start()
         return p, {"kind": "command", "task": "b1", "machine": "ay", "reach": ["/bin/bash", self.reach], "output": self.output, "copy": self.copy,
-                   "pid": p.pid, "start": R.started(p.pid), "description": "the build", "command": shell, "changed": None}
+                   "pid": p.pid, **P.name(p.pid), "description": "the build", "command": shell, "changed": None}
 
     def follow(self, order, **more):
         got, said = [], []

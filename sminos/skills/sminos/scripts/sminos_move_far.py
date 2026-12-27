@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 import sminos_move_worker as W  # noqa: E402
-from sminos_move_journal import Refused  # noqa: E402
+from sminos_move_process import Refused  # noqa: E402
 
 
 def hello(_req):

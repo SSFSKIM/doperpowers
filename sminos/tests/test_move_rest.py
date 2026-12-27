@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "skills", "sminos", "scripts"))
 import sminos as S  # noqa: E402
 import sminos_move_gate as G  # noqa: E402
+import sminos_move_process as P  # noqa: E402
 import sminos_move_rest as R  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import wake_engine  # noqa: E402
@@ -95,6 +96,17 @@ class Rig(unittest.TestCase):
         self.engine.wait()
         self.engine.stdout.close()
 
+    def at_once(self):
+        """What cannot be told is not asked again."""
+        return mock.patch.object(P, "asked", lambda what, wait=0: what())
+
+    def unseen(self, *pids):
+        def seen(pid, real=P._seen):
+            if pid in pids:
+                raise P.Unknown("process %d could not be looked at" % pid)
+            return real(pid)
+        return mock.patch.multiple(P, _seen=seen, asked=lambda what, wait=0: what())
+
     def write(self, path, value):
         with open(path, "a" if path.endswith("l") else "w") as f:
             f.write(json.dumps(value, separators=(",", ":")) + "\n")
@@ -121,13 +133,13 @@ class Rig(unittest.TestCase):
     def run_(self, argv, **kw):
         if argv[0] == "claude":
             self.assertEqual(argv, ["claude", "stop", self.session[:8]])
-            self.assertIn(R._stat(self.engine.pid)[:1], "TZ", "the supervisor is told of a frozen process only, or of none")
+            self.assertIn((P._seen(self.engine.pid) or ("", "Z"))[1], "TZ", "the supervisor is told of a frozen process only, or of none")
             code = self.during_stop()
             return subprocess.CompletedProcess(argv, code, "", "No session matching 'x'." if code else "")
         return REAL_RUN(argv, **kw)
 
     def alive(self):
-        return {R._table().get(p, (0, ""))[1].split()[-1] for p in self.tree if R.runs({"pid": p, "start": R.started(p)})}
+        return {R._table().get(p, (0, ""))[1].split()[-1] for p in self.tree if P.name(p)}
 
 
 class Stop(Rig):
@@ -138,7 +150,7 @@ class Stop(Rig):
         self.assertEqual([c["task"] for c in got["commands"]], ["b1"])
         self.assertEqual([e["command"] for e in got["ended"]], ["sleep 61"])
         self.assertEqual(got["left"], [])
-        self.assertTrue(R.runs(got["commands"][0]))
+        self.assertTrue(P.runs(got["commands"][0]))
         self.assertIn("60", self.alive())
         self.assertNotIn("61", self.alive())
         self.assertFalse(os.path.exists(self.record_path))
@@ -162,7 +174,7 @@ class Stop(Rig):
         self.rest_is = False
         with self.assertRaisesRegex(R.Refused, r"not at rest: a1 \(calls\)"):
             R.stop(self.session, self.op)
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertNotEqual((P._seen(self.engine.pid) or ("", "Z"))[1], "T")
 
     def test_a_loop_whose_last_row_is_not_on_disk_is_not_at_rest(self):
         self.rows[self.agent] = row("assistant")
@@ -186,7 +198,7 @@ class Stop(Rig):
                 late[:] = [r]
                 with self.assertRaisesRegex(R.Refused, "loop a1 wrote after"):
                     R.stop(self.session, self.op)
-                self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+                self.assertNotEqual((P._seen(self.engine.pid) or ("", "Z"))[1], "T")
                 self.assertFalse(os.path.exists(R._note_path(self.op)))
                 R._SEEN.clear()
                 self.assertTrue(R.state(self.session, self.op)["at_rest"])    # seen now, though the module does not name it
@@ -197,7 +209,7 @@ class Stop(Rig):
         self.during_stop = lambda: 1
         with self.assertRaisesRegex(R.Refused, "could not be told"):
             R.stop(self.session, self.op)
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertNotEqual((P._seen(self.engine.pid) or ("", "Z"))[1], "T")
 
     def test_a_session_whose_job_reads_done_is_told_all_the_same_and_let_go_of(self):
         self.write(self.job, {"sessionId": self.session, "state": "done"})
@@ -215,67 +227,106 @@ class Stop(Rig):
         with mock.patch.object(R, at, side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 R.stop(self.session, self.op)
-        self.assertTrue(UNTIL(lambda: R._stat(self.engine.pid)[:1] == "T", 5))
+        self.assertTrue(UNTIL(lambda: (P._seen(self.engine.pid) or ("", "Z"))[1] == "T", 5))
 
     def test_a_mover_that_died_after_the_freeze(self):
         self.frozen()
         self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertNotEqual((P._seen(self.engine.pid) or ("", "Z"))[1], "T")
         self.assertTrue(R.stop(self.session, self.op)["stopped"], "and it can be stopped again")
 
     def test_a_mover_that_died_after_the_supervisor_was_told(self):
-        self.frozen("_claude_stop")
+        self.frozen("tell_to_stop")
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
         self.assertIsNotNone(self.engine.wait(5))
         self.assertIn("60", self.alive())
 
     def test_one_that_may_have_been_told_is_not_let_run_by_a_row_either(self):
-        self.frozen("_claude_stop")
+        self.frozen("tell_to_stop")
         self.write(self.transcript, row("user"))
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
 
     def test_one_that_cannot_be_seen_to_run_again_keeps_the_word_that_it_was_frozen(self):
         self.frozen()
-        with mock.patch.object(R, "started", lambda pid: ""), mock.patch.object(R, "_until", lambda is_so, s, step=0: is_so()):
+        with self.unseen(self.engine.pid):
             with self.assertRaisesRegex(R.Refused, "may stand frozen"):
                 R.thaw(self.session, self.op)
         self.assertTrue(os.path.exists(R._note_path(self.op)))
         self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertNotEqual((P._seen(self.engine.pid) or ("", "Z"))[1], "T")
 
     def test_a_stop_that_did_not_end_it_is_not_taken_for_one_that_let_it_run(self):
-        self.frozen("_claude_stop")
-        with mock.patch.object(R, "_gone", lambda p: False), mock.patch.object(R, "_until", lambda is_so, s, step=0: is_so()):
+        self.frozen("tell_to_stop")
+        with mock.patch.object(P, "send", lambda p, sig, wait=0: P.runs(p)), mock.patch.object(R, "_until", lambda is_so, s, step=0: is_so()):
             with self.assertRaises(R.Refused):
                 R.thaw(self.session, self.op)
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
 
     def test_a_pid_that_changed_hands_while_it_was_looked_at_is_nobodys(self):
-        tables = iter([{7: (1, "helper"), 8: (1, "other")}, {7: (1, "someone else"), 8: (1, "other")}])
-        table = next(tables)
-        with mock.patch.object(R, "_table", lambda: next(tables)), mock.patch.object(R, "started", lambda pid: "now"):
-            self.assertEqual(R._pinned(table, [7, 8]), {8: "now"})
+        me = P.name(os.getpid())
+        tables = iter([{7: (me["pid"], "helper"), 8: (me["pid"], "other"), 9: (8, "a"), 10: (8, "d")},
+                       {7: (me["pid"], "helper"), 8: (me["pid"], "other"), 9: (8, "someone else"), 10: (8, "d")}])
+        with mock.patch.object(R, "_table", lambda: next(tables)), \
+                mock.patch.object(P, "_seen", lambda pid, real=P._seen: real(pid) if pid == me["pid"] else ("now", "S", 1)):
+            self.assertEqual(R._tree(me)[1], {7: "now", 8: "now", 10: "now"})
 
     def test_a_record_that_names_another_process_or_none_for_sure_stops_nothing(self):
         for began in ({"procStart": "Mon Jan  1 00:00:00 2001"}, {"procStart": "7"}, {}):
-            with self.subTest(began), mock.patch.object(self, "began", began), self.assertRaisesRegex(R.Refused, "is the session's could not be told"):
+            with self.subTest(began), mock.patch.object(self, "began", began), self.at_once(), self.assertRaisesRegex(R.Refused, "cannot be told"):
                 R.stop(self.session, self.op)
-        with mock.patch.object(S, "read_proc_start", lambda pid: ""), mock.patch.object(S, "_start_ticks", side_effect=PermissionError(13, "no")), \
-                self.assertRaisesRegex(R.Refused, "could not be told"):
+        with self.unseen(self.engine.pid), self.assertRaisesRegex(R.Refused, "could not be looked at"):
             R.stop(self.session, self.op)
-        self.assertNotIn(R._stat(self.engine.pid)[:1], ("", "T", "Z"))
+        self.assertNotIn(P._seen(self.engine.pid)[1], ("T", "Z"))
         self.assertEqual(self.asked, [], "settled before the session is asked")
+
+    def test_a_record_that_does_not_read_for_a_moment_is_no_absence(self):
+        """The engine writes it anew all the time: what runs beside the session is not nothing meanwhile."""
+        looks, real = [], self.record
+
+        def torn():
+            looks.append(1)
+            return real() if len(looks) % 3 == 0 else None
+        with mock.patch.object(self, "record", torn), mock.patch.object(S, "absent_now", lambda s: False):
+            self.assertEqual([c["task"] for c in R.stop(self.session, self.op)["commands"]], ["b1"])
+        with self.at_once(), mock.patch.object(S, "absent_now", lambda s: False), self.assertRaisesRegex(R.Refused, "cannot be told yet"):
+            R.facts(self.session)
+
+    def test_what_cannot_be_looked_at_is_not_taken_for_frozen(self):
+        """No order to the supervisor and no signal but to the process itself, seen to stand still."""
+        real, sent = P._seen, []
+
+        def seen(pid):
+            if pid == self.engine.pid and os.path.exists(R._note_path(self.op)):
+                raise P.Unknown("process %d could not be looked at" % pid)
+            return real(pid)
+        with mock.patch.object(P, "_seen", seen), self.at_once(), mock.patch.object(os, "kill", lambda pid, sig: sent.append(sig)), \
+                mock.patch.object(R, "tell_to_stop", side_effect=AssertionError("told")), self.assertRaisesRegex(R.Refused, "could not be looked at"):
+            R.stop(self.session, self.op)
+        self.assertEqual(sent, [])
+        self.assertEqual(R.thaw(self.session, self.op), {"process": "running"})
+        with mock.patch.object(P, "send", lambda p, sig, wait=0: P.runs(p)), mock.patch.object(R, "_until", lambda is_so, s, step=0: is_so()), \
+                mock.patch.object(R, "tell_to_stop", side_effect=AssertionError("told")), self.assertRaisesRegex(R.Refused, "could not be frozen"):
+            R.stop(self.session, self.op)   # a signal that did not take
+
+    def test_the_supervisor_is_told_nothing_of_a_job_that_another_has(self):
+        engine, told = R.who(self.session)[1], []
+        with mock.patch.object(self, "during_stop", lambda: told.append(1) or 0):
+            self.assertIs(R.tell_to_stop(self.session, {**engine, "start": "another"}, self.session[:8]), False)
+            with self.at_once(), self.unseen(self.engine.pid), self.assertRaises(P.Unknown):
+                R.tell_to_stop(self.session, engine, self.session[:8])
+        self.assertEqual(told, [])
 
     def test_a_child_that_cannot_be_looked_at_refuses_the_stop(self):
         """It would run on with nobody told: the list without it looks whole."""
         shell = next(p for p in self.tree if R._table()[p][0] == self.engine.pid)
-        table, started = R._table, R.started
-        for name, seen in (("_table", lambda: {p: (up, None if p == shell else said) for p, (up, said) in table().items()}),
-                           ("started", lambda pid: "" if pid == shell else started(pid))):
-            with self.subTest(name), mock.patch.object(R, "LOOKS_S", (0, 0.01)), mock.patch.object(R, name, seen), \
-                    self.assertRaisesRegex(R.Refused, r"\(%d\) could not be looked at" % shell):
+        table = R._table
+
+        def nameless():
+            return {p: (up, None if p == shell else said) for p, (up, said) in table().items()}
+        for how in (mock.patch.object(R, "_table", nameless), self.unseen(shell)):
+            with mock.patch.object(R, "TREE_S", 0.05), how, self.assertRaisesRegex(R.Refused, r"\(%d\) could not be looked at" % shell):
                 R.stop(self.session, self.op)
-        self.assertNotIn(R._stat(self.engine.pid)[:1], ("", "T", "Z"))
+        self.assertNotIn(P._seen(self.engine.pid)[1], ("T", "Z"))
         looks = []
 
         def once():   # between its fork and its program: another at the next look
@@ -321,7 +372,7 @@ class Stop(Rig):
             json.dump([{"text": "late", "at": 1500}], f)
         self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
         with mock.patch.object(R.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "")), \
-                mock.patch.object(S, "PROC", os.path.join(self.dir, "none")), self.assertRaisesRegex(R.Refused, "could not be listed"):
+                mock.patch.object(P, "PROC", os.path.join(self.dir, "none")), self.assertRaisesRegex(R.Refused, "could not be listed"):
             R._table()
 
     def test_what_was_caught_after_the_last_answer_is_kept(self):
@@ -332,7 +383,7 @@ class Stop(Rig):
 
     def test_a_transcript_that_cannot_be_read_any_more_refuses_the_stop(self):
         real = R._talk
-        with mock.patch.object(R, "_talk", lambda path, kinds: iter(()) if R._stat(self.engine.pid)[:1] == "T" else real(path, kinds)):
+        with mock.patch.object(R, "_talk", lambda path, kinds: iter(()) if (P._seen(self.engine.pid) or ("", "Z"))[1] == "T" else real(path, kinds)):
             with self.assertRaisesRegex(R.Refused, "wrote after"):
                 R.stop(self.session, self.op)
 
@@ -352,9 +403,10 @@ class Stop(Rig):
 
     def test_a_pid_taken_by_another_process_gets_no_signal(self):
         with mock.patch.object(os, "kill") as kill:
-            self.assertFalse(R._signal({"pid": self.engine.pid, "start": "Mon Jan  1 00:00:00 2001"}, signal.SIGKILL))
-            self.assertFalse(R._signal({"pid": self.engine.pid, "start": ""}, signal.SIGKILL))
-        self.assertEqual({c.args[1] for c in kill.call_args_list} - {0}, set())
+            self.assertFalse(P.send({"pid": self.engine.pid, "start": "Mon Jan  1 00:00:00 2001"}, signal.SIGKILL))
+            with self.assertRaises(P.Unknown):
+                P.send({"pid": self.engine.pid, "start": ""}, signal.SIGKILL, 0)
+        self.assertEqual(kill.call_args_list, [])
 
     def test_the_note_of_another_session(self):
         R.stop(self.session, self.op)
@@ -370,18 +422,18 @@ class Stop(Rig):
                 raise KeyboardInterrupt
         with mock.patch.object(R, "_keep", cut), self.assertRaises(KeyboardInterrupt):
             R.stop(self.session, self.op)
-        self.assertEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertEqual((P._seen(self.engine.pid) or ("", "Z"))[1], "T")
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"}, "it has its order to shut down: it never runs again")
 
     def test_a_stop_that_comes_after_the_seal(self):
         self.seal_ms = -1000
         with self.assertRaisesRegex(R.Refused, "while its hold was sealed"):
             R.stop(self.session, self.op)
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+        self.assertNotEqual((P._seen(self.engine.pid) or ("", "Z"))[1], "T")
         self.assertFalse(os.path.exists(R._note_path(self.op)))
 
     def test_a_process_that_cannot_be_looked_at_is_not_a_stopped_one(self):
-        with mock.patch.object(R, "started", lambda pid: ""), self.assertRaisesRegex(R.Refused, "could not be told"):
+        with self.unseen(self.engine.pid), self.assertRaisesRegex(R.Refused, "could not be looked at"):
             R.stop(self.session, self.op)
         self.assertTrue(os.path.exists(self.record_path))
 
@@ -396,7 +448,7 @@ class Stop(Rig):
                 self.assertEqual(R.state(self.session, self.op)["unread"], [said])
 
     def test_one_that_may_have_been_told_never_runs_again(self):
-        self.frozen("_claude_stop")
+        self.frozen("tell_to_stop")
         self.during_stop = lambda: 1
         self.assertEqual(R.thaw(self.session, self.op), {"process": "gone"})
 
@@ -519,7 +571,7 @@ class AnothersPid(unittest.TestCase):
                 "tree": [{"pid": 5, "parent": 4, "start": "later", "command": "make"}, {"pid": 6, "parent": 5, "start": "later", "command": "cc"},
                          {"pid": 7, "parent": 1, "start": "then", "command": "server"}, {"pid": 8, "parent": 7, "start": "then", "command": "child"}]}
         sent = set()
-        with mock.patch.object(R, "runs", lambda p: p["pid"] not in sent), mock.patch.object(R, "_signal", lambda p, sig: sent.add(p["pid"])), \
+        with mock.patch.object(P, "runs", lambda p, wait=0: p["pid"] not in sent), mock.patch.object(P, "send", lambda p, sig, wait=0: sent.add(p["pid"])), \
                 mock.patch.object(R, "HELPERS_S", 0):
             R._after(note)
         self.assertEqual(sent, {7, 8})
@@ -554,9 +606,8 @@ class OnLinux(unittest.TestCase):
         self.proc, self.me = tmp.name, os.getpid()
         self.write("sys/kernel/random/boot_id", BOOT + "\n")
         self.write("net/unix", "Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 10000 1 1 77 /run/x\n")
-        self.boot(1000)
         self.process(self.me, 1, ["python3", "the tests"])
-        for at, name, value in ((R.sys, "platform", "linux"), (S, "PROC", self.proc), (R.HD, "_boot_now", lambda: 1e6)):
+        for at, name, value in ((P.sys, "platform", "linux"), (P, "PROC", self.proc)):
             p = mock.patch.object(at, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -567,27 +618,12 @@ class OnLinux(unittest.TestCase):
         with open(path, "w") as f:
             f.write(text)
 
-    def boot(self, at):
-        S._BOOT.clear()
-        self.addCleanup(S._BOOT.clear)
-        self.write("stat", "cpu 1 2 3\nbtime %d\n" % at)
-
     def process(self, pid, parent, argv, ticks=500, **fds):
         self.write("%d/stat" % pid, "%d (a (name) x) S %d %s %d 0 0\n" % (pid, parent, " ".join("0" * 17), ticks))
         self.write("%d/cmdline" % pid, "".join(a + "\0" for a in argv))
         os.makedirs(os.path.join(self.proc, str(pid), "fd"), exist_ok=True)
         for fd, to in fds.items():
             os.symlink(to, os.path.join(self.proc, str(pid), "fd", fd.removeprefix("fd")))
-
-    def test_a_clock_that_was_set_makes_no_process_another(self):
-        was = {"pid": self.me, "start": R.started(self.me)}
-        self.boot(9000)
-        self.assertFalse(R._gone(was), "it runs, whatever the clock says of when it began")
-        self.assertTrue(R.runs(was))
-        self.process(self.me, 1, ["another"], ticks=501)
-        self.assertTrue(R._gone(was), "the pid is another process's")
-        self.write("sys/kernel/random/boot_id", "")
-        self.assertEqual((R.runs(was), R._gone(was)), (False, False), "neither, where it cannot be looked at")
 
     def test_a_command_is_told_by_its_own_text(self):
         command = "make all\n\techo \"끝\"  # é"

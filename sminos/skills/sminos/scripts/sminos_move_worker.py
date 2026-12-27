@@ -86,7 +86,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
-from sminos_move_journal import Refused  # noqa: E402
+from sminos_move_process import Refused, same  # noqa: E402
 
 TIMES = {
     "poll": 1.0,             # between looks at a session coming to rest, at B's answer, at B for a word
@@ -104,7 +104,6 @@ TIMES = {
     "proof_age": 30.0,       # the oldest proof a commit rests on
     "proof_every": 5.0,      # B's proof looked at again while it waits
     "start_wait": 300.0,     # from the engine's start to the gate's word: a busy machine loads a person's plugins for over a minute
-    "torn_wait": 10.0,       # how long a record of the engine's that does not read is looked at again
     "stall_left": 90.0,      # before the engine ends a held agent for standing still, what the last questions and the stop take
     "launch_wait": 30.0,     # a start cut short with its worker: its process may come up this long after it began at least
     "launch_limit": 360.0,   # and this long at most, while the launcher that worker left behind still runs
@@ -134,7 +133,7 @@ LOCK_FD = 3                  # the journal's lock as `duty` hands it over
 # ------------------------------------------------------------ the parts
 
 SOURCE_CALLS = (
-    "check.again", "link.open", "cargo.copy", "home.hold", "rest.hold", "rest.state", "rest.options", "engine.launch",
+    "check.again", "check.model", "link.open", "cargo.copy", "home.hold", "rest.hold", "rest.state", "rest.options", "engine.launch",
     "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send", "link.place",
     "link.committed", "home.transfer", "home.transferred", "cargo.settle", "rest.thaw", "rest.release", "home.release",
     "cargo.unfence", "home.retake", "tell", "link.undone")
@@ -317,28 +316,21 @@ class Worker:
         start left, the one a start came to whose worker did not live to note it (waited for while it may still come),
         or the one the engine's supervisor put in its place, by the supervisor's own mark of the launch (`run`), which
         a later resume of the same job does not have. Only a background job is ever this move's."""
-        began = self.rec.get("launching")
-        while True:
-            now, mine = self.P.engine.running(self.s), self.rec.get("launched")
-            if now is not None or not began:
-                break
+        began, mine, now = self.rec.get("launching"), self.rec.get("launched"), self.P.engine.running(self.s)
+        while now is None and began:
             since = time.time() - began["at"]
-            if since > TIMES["launch_wait"] and not self.P.engine.starting(self.s):
+            over = since > TIMES["launch_wait"] and not self.P.engine.starting(self.s)
+            now = self.P.engine.running(self.s)   # after the launcher: what it started is there by the time that is gone
+            if now is not None or over:
                 break
             if since > TIMES["launch_limit"]:
                 raise Refused("a start of the session that was cut short is still under way")
             time.sleep(min(TIMES["poll"], 0.5))
-        if now is None and began:
-            now = self.other()
-            if now is None:
-                self.j.save("launched", launched=None, launching=None)
         if now is None:
+            if began:
+                self.j.save("launched", launched=None, launching=None)
             return None, False
-        if not now["start"]:   # whose it is cannot be told of one that could not be matched
-            now = self.other()
-            if now is None:
-                return None, False
-        if is_same(now, mine):
+        if same(now, mine):
             if now.get("run") and not mine.get("run"):
                 self.j.save("launched", launched=now)
             return now, True
@@ -354,28 +346,14 @@ class Worker:
             if not ours:
                 return
             self.call("engine.end", self.s, now)
-            if self.other() is None:
+            if self.P.engine.running(self.s) is None:
                 return self.j.save("launched", launched=None, launching=None)
         if self.here()[1]:
             raise Refused("the session's process here does not end")
 
-    def other(self):
-        """The process that has the session, None once it is established that none has (the engine's records are read whole).
-        A record that does not read, or whose process could not be matched with it, is looked at again for a while, and is
-        Refused then: it may be the session's."""
-        until = time.monotonic() + TIMES["torn_wait"]
-        while not self.P.engine.absent(self.s):
-            now = self.P.engine.running(self.s)
-            if now is not None and now["start"]:
-                return now
-            if time.monotonic() > until:
-                raise Refused("whether a process has the session open cannot be told yet")
-            time.sleep(min(TIMES["poll"], 0.5))
-        return None
-
     def nobody(self):
         """Refused while a process has the session here. Asked right before what would pull the ground from under one."""
-        now = self.here()[0] or self.other()
+        now = self.here()[0]
         if now is not None:
             raise Refused(stranger(now))
 
@@ -414,11 +392,12 @@ class Worker:
         try:
             got = self.call("engine.start", s, launch["cwd"], launch["settings"])
         except Refused:
-            if self.P.engine.absent(s):   # the start is over, and came to nothing
-                self.j.save("launched", launched=None, launching=None)
+            with contextlib.suppress(Refused):
+                if self.P.engine.running(s) is None:   # the start is over, and came to nothing
+                    self.j.save("launched", launched=None, launching=None)
             raise
         itself = got.get("session") == s
-        self.j.save("launched", launched=self.other() if itself else None, launching=None)
+        self.j.save("launched", launched=self.P.engine.running(s) if itself else None, launching=None)
         if not itself:
             raise Refused("the engine started another session (%s) in place of this one"
                           % str(got.get("session") or got.get("short") or "?")[:8])
@@ -439,7 +418,7 @@ class Worker:
                 proof.pop("open", None)
             if proof.get("holds") or proof.get("open"):
                 return proof
-            now = self.other()
+            now = self.P.engine.running(self.s)
             if now is None:
                 return proof
             if time.time() - (began if proof.get("silent") else now["at"]) > TIMES["start_wait"]:
@@ -485,9 +464,9 @@ class Worker:
             self.j.problem("the record for a move back: %s" % words_of(e))
 
 
-def is_same(now, was):
-    """Whether two of engine.running's words are of one process. One without a name is nobody's."""
-    return bool(now and was and now.get("start")) and (now.get("pid"), now["start"]) == (was.get("pid"), was.get("start"))
+def refused(refusals):
+    if refusals:
+        raise Refused(" ".join(str(r.get("text") if isinstance(r, dict) else r) for r in refusals))
 
 
 def stranger(now):
@@ -622,9 +601,12 @@ class Source(Worker):
 
     def again(self):
         with self.asked():
-            refusals = self.call("check.again", self.s, self.op, self.link, self.P)
-        if refusals:
-            raise Refused(" ".join(str(r.get("text") if isinstance(r, dict) else r) for r in refusals))
+            refused(self.call("check.again", self.s, self.op, self.link, self.P))
+
+    def has_model(self, options):
+        """The model it is started with there is one that B has a way to, by an answer to that very question."""
+        with self.asked():
+            refused(self.call("check.model", self.op, self.link, options.get("model")))
 
     def forward(self):
         j, s, op = self.j, self.s, self.op
@@ -642,6 +624,7 @@ class Source(Worker):
         self.lease.end()
         self.stopped()
         options = self.options()
+        self.has_model(options)
         j.to("stopped", options=options)
         moved = self.call("cargo.fence", s, op)
         self.nobody()
@@ -787,6 +770,7 @@ class Source(Worker):
             self.cancelled()
             flags = self.P.engine.flags(s)
             launch, options = self.call("engine.launch", s), self.call("rest.options", s)
+            self.has_model(options)   # where a refusal costs nothing yet
             if self.wake is None:
                 self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
             got = self.at_rest()
@@ -1048,8 +1032,7 @@ class Source(Worker):
             return False
         self.unhold()
         time.sleep(TIMES["settle"])
-        now, was = self.other(), self.rec["process"]
-        return is_same(now, was)
+        return same(self.P.engine.running(self.s), self.rec["process"])
 
     def start_again(self):
         s, op, j = self.s, self.op, self.j
@@ -1258,7 +1241,7 @@ class Destination(Worker):
             was = self.rec["launched"]
             self.call("home.arrived", self.s, self.op, mail=False)
             now, ours = self.here()
-            if not ours or not is_same(now, was):
+            if not ours or not same(now, was):
                 raise Refused("its process changed as it was about to be opened")
         self.let_go()
 

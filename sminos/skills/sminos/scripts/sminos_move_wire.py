@@ -34,21 +34,19 @@ import platform
 import re
 import stat
 import struct
-import subprocess
 import sys
 import tempfile
 import time
 import zlib
+
+import sminos_move_process as process
+from sminos_move_process import Refused
 
 V = 1
 BLOCK = 1 << 20
 ANCHOR = 32
 HEAD_Z = 1 << 31
 ABSENT = (FileNotFoundError, NotADirectoryError)   # the two errors that say a thing is not there; any other says nothing
-
-
-class Refused(Exception):
-    """It cannot be done; str() is one plain sentence that says why."""
 
 
 class LinkLost(Exception):
@@ -609,25 +607,13 @@ def cargo_dir(op):
     return os.path.join(state_root(), "moves", op, "cargo")
 
 
-def name_of(pid):
-    """A process by its pid and its start, "" where that cannot be told: a pid alone may be another's by the time it is used."""
-    try:
-        if sys.platform.startswith("linux"):   # by the boot and the ticks since; the clock may be set
-            with open("/proc/sys/kernel/random/boot_id") as f, open("/proc/%d/stat" % pid, errors="replace") as g:
-                return "%d %s %s" % (pid, f.read().strip(), g.read().rpartition(")")[2].split()[19])
-        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
-                               env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.decode().split()
-        return "%d %s" % (pid, " ".join(start)) if start else ""
-    except (OSError, IndexError, subprocess.SubprocessError):
-        return ""
-
-
 class Lock:
     """One writer of a move's cargo folder at a time. A connection that was cut may leave its far end waiting on a dead
     socket with the lock held; the next one ends that process, whose every step can be made again."""
 
     def __init__(self, path, end_holder=False, wait=20.0):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        mine = process.name(os.getpid()) if end_holder else None   # only a connection's far end may be ended this way
         self.f = open(path, "a+")
         until, asked = time.monotonic() + wait, False
         while True:
@@ -640,12 +626,11 @@ class Lock:
             if end_holder and not asked:
                 asked = True
                 self.f.seek(0)
-                held = self.f.read().strip()
-                pid = held.partition(" ")[0]
-                if pid.isdigit() and int(pid) != os.getpid() and name_of(int(pid)) == held:
+                pid, _, start = self.f.read().strip().partition(" ")
+                if pid.isdigit():
                     try:
-                        os.kill(int(pid), 15)
-                    except OSError:
+                        process.send({"pid": int(pid), "start": start}, 15, 0)
+                    except process.Unknown:
                         pass
             if time.monotonic() > until:
                 self.f.close()
@@ -653,8 +638,8 @@ class Lock:
             time.sleep(0.05)
         self.f.seek(0)
         self.f.truncate()
-        if end_holder:   # only a connection's far end may be ended this way
-            self.f.write(name_of(os.getpid()))
+        if mine:
+            self.f.write("%(pid)d %(start)s" % mine)
             self.f.flush()
 
     def close(self):

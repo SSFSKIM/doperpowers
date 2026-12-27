@@ -288,7 +288,7 @@ class There(Stands):
         self.assertNotEqual(check.trial_kind({"cwds": [self.root]}), kind)
         with open(own, "w") as f:
             f.write("{")
-        self.assertIn("managed-settings.json does not read", check.there({"only": ["route"]})["unread"]["settings"])
+        self.assertIn("managed-settings.json does not read", check.there({"only": ["settings", "route"]})["unread"]["settings"])
 
     def test_trust(self):
         projects = {"/r": {"hasTrustDialogAccepted": True}, "/w/deep": {"hasTrustDialogAccepted": False}, "/": {}}
@@ -367,17 +367,20 @@ class Check(Stands):
         if "exist" in obj:
             return {"exist": {p: p in self.held for p in obj["exist"]}, "unread": {}}
         if obj.get("only") == []:
-            return {"tools": {t: True for t in obj["tools"]}, "hosts": {h: {"state": "ok", "named": True} for h in obj["hosts"]},
-                    "secrets": {k: True for k in obj["secrets"]}, "gh": True, "unread": {}, **self.leaned}
+            got = {"tools": {t: True for t in obj["tools"]}, "hosts": {h: {"state": "ok", "named": True} for h in obj["hosts"]},
+                   "secrets": {k: True for k in obj["secrets"]}, "mounts": {m: True for m in obj["mounts"]}, "unread": {}, **({"gh": True} if obj["gh"] else {})}
+            return {**got, **{k: {**got[k], **v} if isinstance(v, dict) and k in got else v for k, v in self.leaned.items() if k != "gh" or obj["gh"]}}
         now = time.time()
-        return {"unread": {}, "machine": "beta", "move_v": check.move_version(), "sminos": "1.0", "claude": "2.1.400",
+        got = {"unread": {}, "machine": "beta", "move_v": check.move_version(), "sminos": "1.0", "claude": "2.1.400",
                 "signed_in": True, "daemon": True, "policy": {"read_only": False, "ceiling": "auto"},
                 "disk": {"/": {"free": 50 * check.GB, "size": 500 * check.GB, "device": 1}},
                 "memory": {"physical": 64 * check.GB, "swap_used": 0, "pressure": ""}, "sessions": {"count": 2, "rss": check.GB},
                 "plugins": {}, "route": check.route({}, {}), "mcp": [], "home": sminos.home_dir(), "uid": os.getuid(),
                 "os": sys.platform, "trust": {t["path"]: True for t in obj.get("trust") or ()}, "clock": [now, now],
                 "system": check.system_here(), "shell": check.machine.shell({}), "git": "2.36.1", "ends_with_login": None,
-                "models": self.models, "set_up": {r: True for r in obj.get("set_up") or ()}, **self.far}
+                "models": self.models, "set_up": {r: True for r in obj.get("set_up") or ()}, "settings": True, "config": True, **self.far}
+        got["disk"] = {**dict.fromkeys(obj.get("paths") or (), next(iter(got["disk"].values()))), **got["disk"]}
+        return got
 
     def run_check(self, limit=20, back="alpha"):
         return check.run(self.sid, "beta", Link(self.answers), self.parts, limit=limit, back=back)
@@ -429,10 +432,10 @@ class Check(Stands):
         for far, code in (
                 ({"move_v": -1}, "version"), ({"git": "2.35.9"}, "git"), ({"git": ""}, "git"), ({"ends_with_login": True}, "login"),
                 ({"shell": {"named": "", "runs": ""}}, "shell"), ({"home": "/elsewhere"}, "home"), ({"uid": -5}, "uid"), ({"daemon": False}, "daemon"),
-                ({"signed_in": False}, "signed-in"), ({"trust": {"/x": False}}, "trust"),
+                ({"signed_in": False}, "signed-in"), ({"trust": {self.root: False}}, "trust"),
                 ({"policy": {"read_only": True, "ceiling": "auto"}}, "read-only"),
                 ({"policy": {"read_only": False, "ceiling": "default"}}, "ceiling"),
-                ({"policy": {"read_only": False}}, "ceiling"), ({"policy": None}, "policy"),
+                ({"policy": {"read_only": False}}, "ceiling"), ({"policy": None}, "there"),
                 ({"disk": {"/": {"free": 4 * check.GB, "size": 500 * check.GB, "device": 1}}}, "disk"),
                 ({"clock": [now + 300, now + 300]}, "clock"), ({"unread": {"policy": "ValueError"}}, "there")):
             with self.subTest(code):
@@ -762,7 +765,7 @@ class Check(Stands):
 
     def test_again(self):
         self.assertEqual(check.again(self.sid, "0" * 16, Link(self.answers), self.parts), [])
-        self.assertEqual(self.asked[-1]["only"], ["policy", "disk", "daemon", "route", "models"])
+        self.assertEqual(self.asked[-1]["only"], check.ASKED_AT_THE_CUT)
         self.far = {"policy": {"read_only": True, "ceiling": "auto"}, "disk": {"/": {"free": check.GB, "size": 500 * check.GB, "device": 1}}}
         self.parts.home.check = lambda s, to, op: {"refusals": ["Its owners changed."], "warnings": ["Not said now."]}
         self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],
@@ -814,40 +817,81 @@ class Check(Stands):
                     self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)], said, state)
 
     def test_the_model_is_asked_for_again_at_the_cut(self):
-        """Lost there meanwhile, or switched to since: what is started again is what the session runs on now."""
-        self.models = {**self.models, "names": ["claude/star-2[1m]", "claude/sun"]}
+        """Lost there meanwhile, or switched to since: what is started again is what the session runs on now. What this machine offers is the
+        newest list it gave: here at the cut, in the check before it, or never."""
+        J = check.sminos.sibling_module("sminos_move_journal")
         gateway = {**check.route({}, {}), "gateway": True}
-        again = lambda: [r["text"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)]  # noqa: E731
-        for ours, theirs, model, lost in ((self.models["names"], ["claude/sun"], "star-2", True), (self.models["names"], ["claude/sun"], "sun", False),
-                                          (self.models["names"], ["claude/sun"], "claude-opus-9", False), (["claude/sun"], ["claude/sun"], "star-2", False),
-                                          (None, ["claude/sun"], "star-2", True), (None, ["claude/sun"], "opus", False), (None, None, "star-2", False)):
-            with self.subTest((ours, theirs, model)), mock.patch.object(check.machine, "models", lambda s: {"state": "answers", "at": "x", "names": ours, "why": ""}):
+        ops = iter("%016x" % n for n in range(1, 99))
+        star, sun = ["claude/star-2[1m]", "claude/sun", "astra"], ["claude/sun"]
+        for before, ours, theirs, model, lost in (
+                (sun, star, sun, "star-2", True), (star, star, sun, "sun", False), (star, star, sun, "claude-opus-9", False), (star, sun, sun, "star-2", False),
+                (star, None, sun, "astra", True), (star, None, star, "astra", False), (None, star, sun, "astra", True),
+                (None, None, sun, "star-2", True), (None, None, sun, "opus", False), (star, star, None, "star-2", False)):
+            op = next(ops)
+            J.put(J.files(op, "check.json"), {"facts": {"here": {"models": {"names": before}}}})
+            with self.subTest((before, ours, theirs, model)), mock.patch.object(
+                    check.machine, "models", lambda s: {"state": "answers" if ours else "silent", "at": "x", "names": ours, "why": ""}):
                 self.far = {"models": {"at": "x", "state": "answers", "names": theirs, "why": ""}, "route": gateway}
                 self.parts.rest.facts = lambda s: {"options": {"permission_mode": "auto", "model": model}, "can_rest": True}
-                self.assertEqual(again(), ["The session runs on %s, which beta has no way to." % model] if lost else [])
+                said = ["The session runs on %s, which beta has no way to." % model] if lost else []
+                self.assertEqual([r["text"] for r in check.again(self.sid, op, Link(self.answers), self.parts)], said)
+                now = len(self.asked)   # and what it is started with in the end
+                self.assertEqual((check.model(op, Link(self.answers), model), len(self.asked)), ([], now), "judged by the answer that is there")
+                again = [r["text"] for r in check.model(op, Link(self.answers), "claude-sonnet-9")]
+                self.assertEqual((again, len(self.asked)), ([], now + 1), "another one is asked for")
+                self.assertEqual([r["text"] for r in check.model(op, Link(self.answers), model)], said, "and so is one switched to after that")
+        link = Link(lambda obj: RuntimeError("cut"))
+        self.assertIn("could not be told: cut.", check.model(op, link, "other")[0]["text"])
 
         def gone(s):
             raise RuntimeError("its bridge gave no answer")
         self.far, self.parts.rest.facts = {}, gone
+        again = lambda: [r["text"] for r in check.again(self.sid, op, Link(self.answers), self.parts)]  # noqa: E731
         self.assertEqual(again(), ["What the session is doing could not be looked at again before the cut: its bridge gave no answer."])
         why = "The session's bridge gave no answer."   # as the part has it: an answer, with no model in it
         self.parts.rest.facts = lambda s: {"options": {}, "can_rest": False, "refusals": [{"code": "rest", "text": why}]}
         self.assertEqual(again(), [why])
 
-    def test_what_the_other_machine_does_not_say_of_itself_refuses(self):
-        always, at_the_cut = ("disk", "daemon", "route", "models", "shell", "ends_with_login"), ("disk", "daemon", "route", "models")
-        for name in always:
-            for far, says in (({"unread": {name: "it broke"}}, "beta could not say %s: it broke."), ({}, "beta did not say %s.")):
+    def test_what_was_asked_and_has_no_answer_refuses(self):
+        """Each question there is, by itself: one that could not be answered and one that nothing is said of, first and at the cut."""
+        os.makedirs(os.path.join(self.root, "devenv"))
+        with open(os.path.join(self.root, "devenv", "setup.sh"), "w"):
+            pass
+        self.run_check()
+        first = self.asked[0]
+        self.assertEqual(first["only"], check.ASKED_FIRST + ("git",))
+        self.assertLessEqual(set(check.ASKED_AT_THE_CUT), set(check.ASKED_FIRST))
+        self.assertEqual(set(first["only"]) - set(check.there({"only": first["only"]})) - {"identity"}, set(), "all of them are known there")
+        for name in (*first["only"], "trust", "set_up"):
+            for far in ({"unread": {name: "it broke"}}, {}):
                 with self.subTest((name, far)):
                     def answers(obj, name=name, far=far):
                         got = {**self.answers(obj), **far}
-                        got.pop(name, None)
+                        got.pop("machine" if name == "identity" else name, None)
                         return got
-                    says = says % check.BINDING[name]
+                    called = check.CALLED.get(name) or "its " + name
+                    says = "beta could not say %s: it broke." % called if far else "beta did not say %s." % called
+                    if not far and name in ("system", "move_v"):   # another sminos, which does not know the rest
+                        says = "The sminos on beta (1.0) "
                     link = Link(answers)
                     report = check.run(self.sid, "beta", link, self.parts, limit=20, back="alpha")
-                    self.assertEqual([r["text"] for r in report["refusals"]], [says])
-                    self.assertEqual([r["text"] for r in check.again(self.sid, "0" * 16, link, self.parts)], [says] if name in at_the_cut else [])
+                    where, other = ("warnings", "refusals") if name in check.ONLY_SAID else ("refusals", "warnings")
+                    self.assertTrue([r for r in report[where] if r["text"].startswith(says)], report)
+                    self.assertEqual(report[other], [])
+                    self.assertEqual([r["text"] for r in check.again(self.sid, "0" * 16, link, self.parts)], [says] if name in check.ASKED_AT_THE_CUT else [])
+        for name in ("trust", "disk"):   # and each folder that was asked after
+            def one_less(obj, name=name):
+                got = self.answers(obj)
+                if name in got and "only" in obj:
+                    got[name] = {k: v for k, v in got[name].items() if k != self.root}
+                return got
+            [r] = check.run(self.sid, "beta", Link(one_less), self.parts, limit=20, back="alpha")["refusals"]
+            self.assertEqual(r["text"], "beta did not say %s: %s." % (check.CALLED[name], self.root))
+
+    def test_a_gateway_that_lists_no_models_still_runs_through_this_machine(self):
+        self.far = {"models": {"at": "x", "state": "answers", "names": None, "why": ""}, "route": {**check.route({}, {}), "via": "alpha", "gateway": True}}
+        with mock.patch.object(check, "is_here", lambda host: True):
+            self.assertIn("it stands still whenever this machine is off", " ".join(w["text"] for w in self.run_check()["warnings"]))
 
     def test_what_this_machine_lets_run_right_before_the_start(self):
         policy = check.sminos.sibling_module("sminos_policy")

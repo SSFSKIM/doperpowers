@@ -240,13 +240,12 @@ def kill_reviving(sid, when="", bound=1500):
             return (0, {})
         now = C.read(path) or {}
         rec = next((r for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid), None)
-        return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") \
+        return (C.P.name(rec["pid"]), now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") \
             and (when != "middle" or now.get("agents")) else None
     got = C.until(ask, float(bound), 0.05)
-    if not got or not got[0]:
+    if not got or not got[0] or not C.P.send(got[0], signal.SIGKILL):
         return {"killed": None}
-    os.kill(got[0], signal.SIGKILL)
-    return {"killed": got[0], "at": time.time(), "agents": {k: v.get("state") for k, v in (got[1].get("agents") or {}).items()},
+    return {"killed": got[0]["pid"], "at": time.time(), "agents": {k: v.get("state") for k, v in (got[1].get("agents") or {}).items()},
             "main": got[1].get("main")}
 
 
@@ -254,17 +253,16 @@ def kill_commands(sid, bound=400):
     """The session's commands here ended the moment its process is gone: an engine that ties them to itself by a pipe (its
     "lifeline", off on this one) leaves none behind. How many, and when."""
     pid = next(r["pid"] for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid)
-    began, below, end = C.started(pid), {}, time.time() + float(bound)
-    while C.started(pid) == began:
+    engine, below, end = C.P.name(pid), {}, time.time() + float(bound)
+    while engine and C.P.runs(engine):
         if time.time() > end:
             return {"killed": None}
         below = descendants([pid]) or below     # an engine that is just gone has none
         time.sleep(0.1)
     hit = []
     for q, at in below:
-        if C.started(q) == at:
+        if C.P.send({"pid": q, "start": at}, signal.SIGKILL):
             hit.append(q)
-            os.kill(q, signal.SIGKILL)
     return {"killed": hit, "at": time.time()}
 
 
@@ -357,12 +355,12 @@ def stop():
 
 
 def table():
-    """{pid: (ppid, start, command)}; the start as C.started names it, which C.end and every note of a process hold it against."""
+    """{pid: (ppid, start, command)} of every process that has a name."""
     out = {}
-    for ln in call(["/bin/ps", "-axo", "pid=,ppid=,lstart=,command="], env=C.PLAIN).splitlines():
-        w = ln.split(None, 7)
-        if len(w) == 8:
-            out[int(w[0])] = (int(w[1]), C.started(int(w[0])) if C.LINUX else " ".join(w[2:7]), w[7])
+    for ln in call(["/bin/ps", "-axo", "pid=,ppid=,command="]).splitlines():
+        w = ln.split(None, 2)
+        if len(w) == 3 and (start := C.started(int(w[0]))):
+            out[int(w[0])] = (int(w[1]), start, w[2])
     return out
 
 
@@ -405,7 +403,7 @@ def carrying(t):
                         out.add(q)
         return out
     whole, env = {}, " RIG_ROOT=%s " % ROOT
-    for ln in call(["/bin/ps", "-axEww", "-o", "pid=,command="], env=C.PLAIN).splitlines():
+    for ln in call(["/bin/ps", "-axEww", "-o", "pid=,command="], env={**os.environ, "LC_ALL": "C"}).splitlines():
         pid, _, cmd = ln.strip().partition(" ")
         whole[int(pid)] = cmd.strip()
     return {q for q, (_, _, cmd) in t.items() if env in whole.get(q, "")[len(cmd):] + " " and whole[q].startswith(cmd)}

@@ -5145,23 +5145,14 @@ class TickCost(unittest.TestCase):
         import sminos
         with open("/proc/self/stat") as f:
             ticks = f.read().rpartition(")")[2].split()[19]
-        rec = {"pid": os.getpid(), "procStart": ticks, "startedAt": time.time() * 1000}
-        self.assertIs(sminos.record_match(rec, fresh=True), True)
-        self.assertIs(sminos.record_match({**rec, "procStart": str(int(ticks) - 1)}, fresh=True), False, "a pid used again")
-        self.assertFalse(sminos.same_process({**rec, "procStart": str(int(ticks) - 1)}, fresh=True))
-        uptime = float(open("/proc/uptime").read().split()[0])
-        for rec in ({**rec, "startedAt": (time.time() - uptime - 900) * 1000}, {"pid": rec["pid"], "procStart": ticks}):
-            self.assertIsNone(sminos.record_match(rec, fresh=True), "the same number in another boot, or in one that is not named")
-            self.assertTrue(sminos.same_process(rec, fresh=True), "its seat stays occupied")
+        self.assertTrue(sminos.same_process({"pid": os.getpid(), "procStart": ticks}, fresh=True))
+        self.assertFalse(sminos.same_process({"pid": os.getpid(), "procStart": str(int(ticks) - 1)}, fresh=True), "a pid used again")
 
-    def test_what_cannot_be_told_occupies_a_seat_and_is_no_match(self):
-        """A seat's question and a signal's: `might it run`, and `is it surely that one`."""
+    def test_what_cannot_be_told_occupies_a_seat(self):
         import sminos
         for said in ("4711", "Mon Jan 1 00:00:00 2001"):
-            rec = {"pid": os.getpid(), "procStart": said, "startedAt": time.time() * 1000}
             with mock.patch.object(sminos, "read_proc_start", lambda pid: ""), mock.patch.object(sminos, "_start_ticks", side_effect=PermissionError(13, "no")):
-                self.assertIsNone(sminos.record_match(rec, fresh=True), said)
-                self.assertTrue(sminos.same_process(rec, fresh=True), said)
+                self.assertTrue(sminos.same_process({"pid": os.getpid(), "procStart": said}, fresh=True), said)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "read off /proc on Linux")
     def test_on_linux_the_reading_is_what_ps_prints(self):
