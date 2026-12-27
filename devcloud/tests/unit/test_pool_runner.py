@@ -1025,6 +1025,45 @@ class Store(unittest.TestCase):
             r.repos.tidy(stopped, r.sources_in_use)
         self.assertFalse(repo.exists(), "a source that nothing asked for in days")
 
+    def test_what_is_on_its_way_stays_when_room_is_made(self):
+        """A machine short of room threw away what had come of a directory so far, and the job had the rest, as if it were all."""
+        served = self.base / "elsewhere"
+        for n in range(6):
+            (served / "9-1/out/bin").mkdir(parents=True, exist_ok=True)
+            (served / f"9-1/out/bin/{n}").write_bytes(os.urandom(2 << 20))
+        server = outputs.Server(("127.0.0.1", 0), served, "key")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        r = self.runner()
+        r.take(self.grant(r, 1))
+        a = r.attempts["1-1"]
+        a.workspace = r.spaces.make(self.grant(r, 1), "1-1", time.time())
+        a.workspace.tree.mkdir(parents=True, exist_ok=True)
+        a.origin = {}
+        given = {"job": 9, "attempt": 1, "path": "bin", "url": f"{server.url}/out/9-1/bin", "ticket": wire.ticket("key", "9-1/bin", int(time.time()) + 60)}
+        read, reads = outputs.Reading.read, []
+
+        def slowly(reading, size=-1):
+            reads.append(size)
+            if len(reads) == 6:
+                clean()
+            return read(reading, size)
+        free = mock.patch.multiple(machine, disk_wanted=lambda _: 100.0, disk_free=lambda _: 0 if reads else 100)
+        clean = lambda: r.drop_fetched(0, short=True)
+        with free, mock.patch.object(outputs.Reading, "read", slowly):
+            r.input(a, given)
+        self.assertGreater(len(reads), 6)
+        got = a.workspace.tree / "bin"
+        self.assertEqual({p.name: p.read_bytes() for p in got.iterdir()}, {p.name: p.read_bytes() for p in (served / "9-1/out/bin").iterdir()})
+
+        reads.clear()       # and whoever takes it away all the same is noticed
+        clean = lambda: [outputs.delete(at / "new") for at in self.base.glob("tree/.scratch-*")]
+        (self.base / "tree/of").mkdir(parents=True)
+        with mock.patch.object(outputs.Reading, "read", slowly), self.assertRaises(OSError):
+            outputs.fetch(given["url"], given["ticket"], self.base / "tree/of", "bin", threading.Event())
+        self.assertFalse((self.base / "tree/of/bin").exists())
+
     @unittest.skipUnless(shutil.which("zstd"), "no zstd")
     def test_outputs_come_compressed_whole_or_not_at_all(self):
         tree = self.base / "attempts/1-1/out/bin"
