@@ -224,8 +224,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   again, with all it asks for kept: a background job, else one beyond what is kept for it, the latest begun; so does one that grows faster than that.
   From what is left then a job may take up to three times what it asked for; such a one is the first to end, as `memory`.
 - Of a card's memory likewise, on a machine whose facts say `"gpu_reserves": true` (`reserve_gpu_gb` in the grant): from three runs of its name that went
-  well, the highest peak of the last ten and a quarter more; from twenty of its project, the part of their claims that three in four stayed below, and a
-  tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there always stays room for any one job there to
+  well, the highest peak of the last ten and a quarter more; from twenty of its project that stated a claim, the part of it that half of them stayed
+  below, and a tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there always stays room for any one job there to
   reach its claim. A job may go beyond its claim while the card has room. When less than 1 GB
   is left with several jobs on it, one ends, the latest to begin: of those beyond their claim, as `memory`; else, where more than one is beyond what was
   kept for it, of these, as `room`.

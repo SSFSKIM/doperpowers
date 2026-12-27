@@ -13,6 +13,8 @@ from ..wire import UNHEARD_S, too_long
 from .plan_api import Decision, Job, Machine
 
 GPU_PRIOR = .22  # median shared card use; see tests/pool_sim.py
+LEAST_SHARE = .05
+ON_A_CARD = 16
 SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
@@ -53,10 +55,17 @@ class _Forecast:
             if len(ratios) >= COMMON:
                 gb, cores = (sorted(x) for x in zip(*ratios))
                 self.usual[project] = max(.05, gb[len(gb) * 9 // 10] * 1.1), cores[len(cores) * 3 // 4]
+        # The median, not more: a program has its peak for a small part of its run (Palladion's: at one minute in six the card held half of what
+        # those on it took at most), and for one of them there is always room to reach its claim.
         for project, ratios in cards.items():
             if len(ratios) >= COMMON:
-                self.usual_card[project] = max(.05, sorted(ratios)[len(ratios) * 3 // 4] * 1.1)
-        self.gpu = {k: (median(v) * len(v) + 3 * GPU_PRIOR) / (len(v) + 3) for k, v in shares.items()}
+                self.usual_card[project] = max(.05, median(ratios) * 1.1)
+        usual = defaultdict(list)
+        for run in history:
+            if (run.gpu or run.gpu_gb) and len(usual[run.project]) < 200:
+                usual[run.project].append(run.gpu)
+        self.prior = {k: max(LEAST_SHARE, mean(v)) for k, v in usual.items() if len(v) >= COMMON}
+        self.gpu = {k: (median(v) * len(v) + 3 * self.prior.get(k[0], GPU_PRIOR)) / (len(v) + 3) for k, v in shares.items()}
 
     def estimate(self, job):
         s = job.submission
@@ -70,7 +79,7 @@ class _Forecast:
         # Limit only the forecast: even a finite time limit can round to an empty
         # span or overflow on a busy host when multiplied by the slowdown.
         seconds = min(2 ** 31, max(1, seconds))
-        return _Request(job, s["needs"], key, seconds, self.gpu.get(key), *self.expected(job, key))
+        return _Request(job, s["needs"], key, seconds, self.gpu.get(key, self.prior.get(key[0])), *self.expected(job, key))
 
     def expected(self, job, key):
         """(GB, processors, GB of a card) to keep for it: what the runs before it used, not what it asks for. Its limit stays what it asks for; a job
@@ -135,7 +144,7 @@ class _Request:
                 gpu = j.use["gpu"]
         most = n.get("gpu_gb") or 4
         card = max(self.gpu_gb, j.use.get("gpu_gb") or 0) if j.state == "running" else self.gpu_gb
-        share = GPU_PRIOR if gpu is None else min(1, max(.1, gpu * 1.15))
+        share = GPU_PRIOR if gpu is None else min(1, max(LEAST_SHARE, gpu * 1.15))
         return _Demand(j.id, cores, gb, share if n.get("gpu") else 0,
                        card, max(most, card), n.get("risky", False), n.get("alone", False), aside)
 
@@ -191,7 +200,7 @@ class _Span:
             free, gb, count, grows = self.cards[card]
             if d.gpu_gb + max(grows, d.gpu_most - d.gpu_gb) > gb + 1e-8:
                 return "gpu-memory"
-            if count >= 10 or d.gpu > free + 1e-8:
+            if count >= ON_A_CARD or d.gpu > free + 1e-8:
                 return "gpu"
         return None
 
