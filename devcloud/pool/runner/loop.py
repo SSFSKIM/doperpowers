@@ -1067,28 +1067,28 @@ class Runner:
         machine gets short of memory, one of them ends (`squeeze`). Answers with the bound `new` starts under."""
         with self.memory_lock:
             jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new and not a.end] + ([new] if new else [])
-            uses = {a: a.use["gb"] for a in jobs}
-            beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < a.asked["needs"]["gb"]]
+            groups = {a: (record.read(a.at / "box.json") or {}).get("group") for a in jobs}         # without one its bound can't be moved
+            uses, claims = {a: a.use["gb"] for a in jobs}, {a: a.asked["needs"]["gb"] for a in jobs}
+            beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < claims[a]]
             free, left = machine.free_gb(), self.part_left(uses)
-            if not new and (free < self.facts["reserve_gb"] or left < 0) and self.squeeze(jobs, beyond):
+            if not new and (free < self.facts["reserve_gb"] or left < 0) and self.squeeze([a for a in jobs if groups[a]], beyond):
                 return None         # its memory comes back in a moment; until then the others keep their bounds, which one of them may be close to
-            lent = min(free - self.facts["reserve_gb"] / 2, left) - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs if a is new or a not in beyond)
+            spare = min(free - self.facts["reserve_gb"] / 2, left)
+            lent = spare - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs if a is new or a not in beyond)
             more = max(0.0, lent) / max(1, len(beyond))
-            claims = {a: a.asked["needs"]["gb"] for a in jobs}
-            caps = {a: min(claims[a], max(a.reserve_gb, (a.reserve_gb if a is new else uses[a] * 1.05) + more)) for a in beyond}
-            bound = caps.pop(new, None) if new else None
-            lent = max(0.0, lent) - sum(max(0.0, cap - max(a.reserve_gb, uses[a])) for a, cap in caps.items())
-            near = [a for a in jobs if a.state == "running" and caps.get(a, claims[a]) >= claims[a] and uses[a] > claims[a] / 2]
-            for a in jobs:
-                if a is not new and a.state == "running" and caps.get(a, claims[a]) >= claims[a]:
-                    over = uses[a] * 1.05 + max(0.0, lent) / len(near) if a in near else 0
-                    caps[a] = max(claims[a], min(launch.OVER * claims[a], over))
+            caps = {**claims, **{a: min(claims[a], max(a.reserve_gb, (a.reserve_gb if a is new else uses[a] * 1.05) + more)) for a in beyond}}
+            # What is left when all of these are reached is for those that are at their claim, or soon.
+            lent = max(0.0, spare - sum(max(0.0, caps[a] - uses[a]) for a in jobs))
+            near = [a for a in jobs if a.state == "running" and groups[a] and caps[a] == claims[a] and uses[a] > claims[a] / 2]
+            for a in near:
+                caps[a] = max(claims[a], min(launch.OVER * claims[a], uses[a] + lent / len(near)))
             moves = []
-            for a, cap in caps.items():
-                cap = int(cap * procs.GB)
-                group = (record.read(a.at / "box.json") or {}).get("group")
+            for a in jobs:
+                if a is new or not groups[a]:
+                    continue
+                cap = int(caps[a] * procs.GB)
                 try:
-                    at = pathlib.Path(group or "/nowhere") / "memory.max"
+                    at = pathlib.Path(groups[a]) / "memory.max"
                     old = int(at.read_text())
                     killed = re.search(r"^oom_kill [1-9]", at.with_name("memory.events").read_text(), re.M)     # its end says under which bound
                     if not killed and (abs(cap - old) > .01 * old or cap == int(claims[a] * procs.GB) != old):
@@ -1100,7 +1100,7 @@ class Runner:
                     at.write_text(str(cap))
                 except OSError:
                     pass
-            return bound
+            return caps[new] if new in beyond else None
 
     def part_left(self, uses):
         """What the jobs may still take where the pool has only a part of the machine."""

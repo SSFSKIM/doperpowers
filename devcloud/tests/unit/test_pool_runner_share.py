@@ -63,7 +63,7 @@ class Share(unittest.TestCase):
 
     def test_beyond_its_claim_a_job_goes_while_there_is_memory_and_ends_first_when_there_is_none(self):
         self.assertEqual(self.share(54, (10, 9, 10), (10, 1, 10)), ([30, 10], []))      # three times its claim at most
-        self.assertEqual(self.share(24, (10, 9, 10), (4, 3, 20))[0], [12.4, 20])        # what one within its claim may need comes first
+        self.assertEqual(self.share(24, (10, 9, 10), (4, 3, 20))[0], [11, 20])        # what one within its claim may need comes first
         self.assertEqual(self.share(7, (4, 1, 20), (10, 12, 10), (4, 6, 30), background=(0,))[1], [1])
         self.assertEqual(self.whys[1], "memory")
 
