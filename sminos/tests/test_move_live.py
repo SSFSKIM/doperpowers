@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -24,6 +25,7 @@ os.environ.update(RIG_LIVE=BASE, RIG_ROOT=os.path.join(BASE, "r"))
 import common as C  # noqa: E402
 import container  # noqa: E402
 import local  # noqa: E402
+import rig  # noqa: E402
 
 
 def tearDownModule():
@@ -62,6 +64,34 @@ class Processes(unittest.TestCase):
             for p in (ours, other):
                 p.kill()
                 p.wait()
+
+    def tree(self):
+        """An engine's place: a process with a child, and its record as the rig finds it."""
+        p = subprocess.Popen([sys.executable, "-c", "import subprocess, time\nsubprocess.Popen(['sleep', '300'])\nprint(1, flush=True)\ntime.sleep(300)"],
+                             stdout=subprocess.PIPE)
+        p.stdout.readline()
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        [(child, start)] = local.descendants([p.pid])
+        self.addCleanup(lambda: C.end(child, C.started(child), 1))
+        self.assertEqual(start, C.started(child), "one name for a process, whoever looks")
+        return p, child, start
+
+    def test_the_fault_that_takes_a_sessions_commands_finds_them(self):
+        p, child, _ = self.tree()
+        got = []
+        with mock.patch.object(C, "sessions", lambda root: [({"pid": p.pid, "sessionId": "s"}, True)]):
+            t = threading.Thread(target=lambda: got.append(local.kill_commands("s", 60)))
+            t.start()
+            time.sleep(1.5)     # it has seen the child by now
+            p.kill()
+            t.join(30)
+        self.assertEqual([child], got[0]["killed"])
+        self.assertTrue(C.until(lambda: not C.started(child), 5, 0.05))
+
+    def test_what_is_left_over_is_ended_and_not_called_gone(self):
+        _, child, start = self.tree()
+        C.end(child, start, 5)
+        self.assertEqual("", C.started(child))
 
     @unittest.skipUnless(C.LINUX, "a disk image on macOS")
     def test_a_disk_is_filled_by_what_is_held_and_given_back(self):
@@ -116,6 +146,42 @@ class Container(unittest.TestCase):
         self.assertEqual([C.MEMORY + "/back"], [c.split("cat > ")[1] for c, i in self.sent if "PRIVATE KEY" in (i or "")])
         run = next(a for a, _ in self.docker if a[0] == "run")
         self.assertIn("127.0.0.1:2299:22", run)
+
+    def test_down_takes_the_container_and_the_sshd_however_far_up_came(self):
+        """A machine whose rig was never put in, one that answers nothing, and one that will not stop."""
+        there = {"box": True, "home": True, "deaf": False}
+
+        def docker(m, *args, check=True, stdin=None, timeout=120):
+            self.docker.append((args, stdin))
+            if args[0] == "inspect":
+                return "true"
+            if there["deaf"]:
+                raise subprocess.TimeoutExpired("docker", 1)
+            if args[0] == "rm" and not there.get("stuck"):
+                there["box"] = False
+            if args[:2] == ("volume", "rm"):
+                there["home"] = False
+            return container.name(m) if args[0] == "ps" and there["box"] or args[:2] == ("volume", "ls") and there["home"] else ""
+
+        def unanswered(command, **_):
+            raise RuntimeError("ssh: no route")
+        with mock.patch.object(container, "docker", docker), mock.patch.object(rig.C, "machines", lambda: {"a": 1, "b": self.m}), \
+                mock.patch.object(C, "stop", lambda root, name, wait=10: self.docker.append((("ended", name), None)) or "gone"), \
+                mock.patch.object(rig.subprocess, "run"):
+            down = lambda wipe=False: rig.down([self.m], wipe)["rig-l"]  # noqa: E731
+            self.assertEqual({"sshd": "gone", "container": "gone", "home": "kept"}, down())
+            self.assertIn(("ended", "sshd"), [a for a, _ in self.docker])
+            there.update(box=True)
+            self.m.sh = unanswered
+            got = down(wipe=True)
+            self.assertEqual(("gone", "gone", 1), (got["container"], got["home"], len(got["failed"])))
+            self.assertIn("no route", got["failed"][0])
+            there.update(box=True, stuck=True)
+            self.assertEqual("the container", down()["failed"][-1])
+            there.update(deaf=True)
+            got = down()
+            self.assertEqual("gone", got["sshd"])
+            self.assertIn("timed out", got["failed"][-1])
 
     def test_ssh_finds_both_ways(self):
         container.up(self.m)

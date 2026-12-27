@@ -143,16 +143,24 @@ def down(ms, wipe):
         for name in ["relay"] + ["tunnel-%s" % m.key for m in ms]:
             C.stop(C.LIVE, name)
 
+    def boxed(m):
+        """However far its `up` came, and whatever it answers now: the container and this machine's sshd go."""
+        said, why = {}, ""
+        try:
+            if container.is_up(m) and m.sh("test -f %s/rig/local.py && echo yes || true" % shlex.quote(m.root)).strip() == "yes":
+                said = m.local("stop", timeout=300)
+        except Exception as e:  # noqa: BLE001 — said, and the rest is done
+            why = "what runs in it did not stop by itself: %s" % (str(e).strip().splitlines() or [type(e).__name__])[-1][:300]
+        gone = container.down(m, wipe)
+        return {**said, **gone, **({"failed": [why] + gone.get("failed", [])} if why else {})}
+
     def one(m):
-        boxed = m.rec.get("container")
-        if boxed and not container.is_up(m):
-            return container.down(m, wipe)
+        if m.rec.get("container"):
+            return boxed(m)
         if m.sh("test -f %s/rig/local.py && echo yes || true" % shlex.quote(m.root)).strip() != "yes":
             return {"not": "up"}
         said = m.local("stop", timeout=300)
-        if boxed:
-            said.update(container.down(m, wipe))
-        elif m.rec.get("disk_gb"):
+        if m.rec.get("disk_gb"):
             q = shlex.quote(m.root)
             m.sh("cd / && for i in 1 2 3 4 5; do /usr/bin/hdiutil detach %s >/dev/null 2>&1 && break; sleep 2; done; "
                  "! /sbin/mount | grep -q %s" % (q, shlex.quote(" on %s " % m.root)))
@@ -234,6 +242,7 @@ def main():
     else:
         sys.exit(__doc__)
     print(json.dumps(out, indent=1, ensure_ascii=False))
+    sys.exit(any(isinstance(x, dict) and x.get("failed") for x in out.values()) if isinstance(out, dict) else 0)
 
 
 if __name__ == "__main__":

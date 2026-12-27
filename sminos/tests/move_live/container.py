@@ -165,10 +165,19 @@ def up(m):
 
 def down(m, wipe):
     """The container gone, and with it all that was in its memory. Its home, the rig's root in it, stays for the next `up`
-    unless `wipe`."""
-    C.stop(C.LIVE, "sshd")
-    docker(m, "stop", "-t", "20", name(m), check=False)
-    docker(m, "rm", "--force", name(m), check=False)
-    if wipe:
-        docker(m, "volume", "rm", name(m), check=False)
-    return {"container": "gone", "home": "gone" if wipe else "kept"}
+    unless `wipe`. What did not go is said in `failed`."""
+    said = {"sshd": C.stop(C.LIVE, "sshd")}
+    failed = ["the rig's sshd (%s)" % said["sshd"]] if said["sshd"] == "still there" else []
+    listed = lambda *what: name(m) in docker(m, *what).split()  # noqa: E731
+    try:
+        docker(m, "stop", "-t", "20", name(m), check=False)
+        docker(m, "rm", "--force", name(m), check=False)
+        if wipe:
+            docker(m, "volume", "rm", name(m), check=False)
+        box = listed("ps", "--all", "--format", "{{.Names}}")
+        home = listed("volume", "ls", "--format", "{{.Name}}")
+        said.update(container="there" if box else "gone", home="kept" if home else "gone")
+        failed += ["the container"] * box + ["its home"] * (wipe and home)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:     # docker gives no answer
+        failed.append("the container: %s" % e)
+    return {**said, "failed": failed} if failed else said

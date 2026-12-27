@@ -357,12 +357,12 @@ def stop():
 
 
 def table():
-    """{pid: (ppid, start, command)}"""
+    """{pid: (ppid, start, command)}; the start as C.started names it, which C.end and every note of a process hold it against."""
     out = {}
     for ln in call(["/bin/ps", "-axo", "pid=,ppid=,lstart=,command="], env=C.PLAIN).splitlines():
         w = ln.split(None, 7)
         if len(w) == 8:
-            out[int(w[0])] = (int(w[1]), " ".join(w[2:7]), w[7])
+            out[int(w[0])] = (int(w[1]), C.started(int(w[0])) if C.LINUX else " ".join(w[2:7]), w[7])
     return out
 
 
