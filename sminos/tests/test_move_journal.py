@@ -462,6 +462,8 @@ class Link(Home):
         self.assertEqual(L.reach("ref-b", ["gone"])[0].host, "b", "the one that worked last")
         with self.assertRaises(L.NoFar):
             L.reach("ref-old", ["old"])
+        with self.assertRaisesRegex(L.NoRoute, "gone: .*; old was not tried any more"):
+            L.reach("ref-c", ["gone", "old"], within=0)
 
     def test_both_ends_must_speak_one_version(self):
         with self.assertRaisesRegex(J.Refused, "different versions"):

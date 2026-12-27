@@ -176,11 +176,14 @@ def remember(ref, host):
     J.put(_hosts(), {**held, ref: host}, durable=False)
 
 
-def reach(ref, candidates, connect=CONNECT, timeout=120):
+def reach(ref, candidates, connect=CONNECT, timeout=120, within=None):
     """(Link, its hello) of the first name behind which machine `ref` answers, remembered; NoRoute with what each
-    name came to. NoFar, or a refusal, only when no name did better."""
-    tried, better = [], None
+    name came to. NoFar, or a refusal, only when no name did better. `within`: past so many seconds no further name is tried."""
+    tried, better, began = [], None, time.monotonic()
     for host in dict.fromkeys(h for h in [*candidates[:1], known(ref), *candidates[1:]] if h):
+        if within is not None and tried and time.monotonic() - began > within:
+            tried.append("%s was not tried any more" % host)
+            continue
         link = Link(host, connect)
         try:
             hello = link.call("hello", {}, timeout=timeout, tries=1)
@@ -228,8 +231,9 @@ def own_names(machine):
 
 def back(link, ref, machine, given="", timeout=240):
     """The ssh name by which the other end reaches this machine, "" when none does: it tries the name given, then
-    those this machine offers."""
-    got = link.call("back", {"ref": ref, "candidates": [given] * bool(given) + own_names(machine)}, timeout=timeout)
+    those this machine offers. Asked once: it comes to an end by itself within that time, and one asked again after it
+    begins with the first name again."""
+    got = link.call("back", {"ref": ref, "candidates": [given] * bool(given) + own_names(machine)}, timeout=timeout, tries=1)
     return str(got.get("host") or "")
 
 
@@ -273,7 +277,7 @@ def reached_back(ref, candidates):
     """The far half of back."""
     client = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
     try:
-        link, _ = reach(ref, [*candidates, client], connect=60, timeout=75)
+        link, _ = reach(ref, [*candidates, client], connect=60, timeout=75, within=150)
     except (NoRoute, NoFar, Broken, Refused) as e:
         return {"host": "", "why": str(e)}
     return {"host": link.host}
