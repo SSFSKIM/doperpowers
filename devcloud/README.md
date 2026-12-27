@@ -813,7 +813,9 @@ writes nothing; the shape is in `driver/info.py`.
 
 **What it needs.** The profile's `driver.toml` (beside the host profile in
 `~/.claude/devcloud/`, or `$DEVCLOUD_PROFILE`): the caps, the default
-account, the descriptor fields every host gets (`[host]`), the desk
+account, on a network that lets no SSH out a machine to go through to public
+addresses (`[defaults] ssh_via = "user@machine"`: image builds and `adopt`
+need one there), the descriptor fields every host gets (`[host]`), the desk
 (`[desk]`: MAWS's `provisioning_secret_v2` with its `delegation_id`, and the
 `name_prefix` VM names are drawn under, `dc-` by default, the delegation's
 own; the v1 `provisioning_secret`, which enrolled sminos on DX2, is refused

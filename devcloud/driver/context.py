@@ -144,7 +144,7 @@ class Context:
     @property
     def remote(self):
         if self._remote is None:
-            self._remote = Ssh(self.paths, self.machine)
+            self._remote = Ssh(self.paths, self.machine, via=self.profile.ssh_via)
         return self._remote
 
     @contextlib.contextmanager

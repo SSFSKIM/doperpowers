@@ -19,6 +19,7 @@ _SECRET_ID = re.compile(r"[A-Za-z0-9_-]{1,255}\Z")
 _VAR = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _DELEGATION_ID = re.compile(r"[0-9a-f]{32}\Z")
+_SSH_TARGET = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*\Z")
 # What a VM's name starts with (`<prefix><label>-<4 hex>`, a host name): the
 # devcloud delegation's prefix, which the org state reserves for good once used.
 _NAME_PREFIX = re.compile(r"[a-z][a-z0-9-]{0,19}\Z")
@@ -89,6 +90,7 @@ class Profile:
     maws_secret: str | None = None   # [desk] provisioning_secret_v2: MAWS's code, provisioned at step 13
     delegation_id: str | None = None  # [desk] delegation_id: its delegation, the machine ref's prefix
     name_prefix: str = DEFAULT_NAME_PREFIX
+    ssh_via: str | None = None       # [defaults] ssh_via: `user@machine`, the way to public addresses (Ssh)
 
     def account(self, name):
         if name not in self.accounts:
@@ -195,7 +197,7 @@ def load(directory):
     _only(data, ("caps", "defaults", "host", "desk", "account"), "the top level")
     caps = _caps(data.get("caps", {}))
     defaults = data.get("defaults", {})
-    _only(defaults, ("account",), "[defaults]")
+    _only(defaults, ("account", "ssh_via"), "[defaults]")
     host = _host(data.get("host", {}))
     desk = _desk(data.get("desk", {}))
     accounts = {}
@@ -211,7 +213,8 @@ def load(directory):
     if default not in accounts:
         raise _bad(f"[defaults].account names {default!r}, which no [[account]] is")
     return Profile(dir=directory, caps=caps, default_account=default, host=host, accounts=accounts,
-                   build=_build(directory), **desk)
+                   build=_build(directory), ssh_via=_string(defaults, "ssh_via", "[defaults]", _SSH_TARGET, required=False),
+                   **desk)
 
 
 def _desk(table):
