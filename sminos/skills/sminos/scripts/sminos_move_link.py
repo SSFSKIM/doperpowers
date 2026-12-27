@@ -24,7 +24,10 @@ or not at all: a tar with its length and digest ahead of it, taken apart
 beside its place and renamed there.
 
 One connection a host is kept for all of a move's calls (ControlMaster), its
-socket in `moves/`; a home too deep for a Unix socket's name goes without.
+socket in `moves/`, or for a home too deep for a Unix socket's name in a folder
+of this user's in `/tmp` (`short`): a call costs a second over it, a new
+connection to a machine short of memory was measured at 15 to 96. `afresh`
+gives it up where it stands still, which it does without ending.
 `SMINOS_MOVE_SSH` names a program run in ssh's place (tests), with the
 host and the command as its last two arguments.
 
