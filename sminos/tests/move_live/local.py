@@ -5,7 +5,7 @@
     plugin                     the plugin tree under tree/ installed as the rig's sminos
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
     exec <JSON> | shell <cmd>  a program in the rig's environment
-    fault <point:act> | kill-reviving <session> [reported]    what is broken during a move (run.py)
+    fault <point:act> | kill-reviving <session> [middle|reported]    what is broken during a move (run.py)
     shift-tab <session> | options <session>        its permission mode changed at its screen; its options in effect
     age-move <op> <days>       a move that was made so long ago
     cut-ssh on|off             the rig's ssh from this machine
@@ -222,14 +222,16 @@ def cut_ssh(on):
 
 def kill_reviving(sid, when="", bound=400):
     """The session's process here ended by SIGKILL while it brings a moved session's loops back to work: once its word
-    on them (sminos_move_gate's revival.json) is there and not yet done, or with `reported` as soon as it is. What was
+    on them (sminos_move_gate's revival.json) is there and not yet done (`middle`: and says something of an
+    agent already), or with `reported` as soon as it is. What was
     killed, and how far it was."""
     path = os.path.join(ROOT, "s", "gate", sid, "revival.json")
 
     def ask():
         now = C.read(path) or {}
         rec = next((r for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid), None)
-        return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") else None
+        return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") \
+            and (when != "middle" or now.get("agents")) else None
     got = C.until(ask, float(bound), 0.05)
     if not got:
         return {"killed": None}
@@ -245,20 +247,21 @@ def shift_tab(sid):
         env = C.environment(ROOT)
         os.execve(os.path.join(ROOT, "bin", "claude"), ["claude", "attach", sid[:8]], env)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
-    seen, pressed, end = b"", False, time.time() + 40
-    while time.time() < end:
+    seen, start = b"", time.time()     # a working session's screen is never quiet
+    pressed = 0
+    while time.time() < (pressed or start + 40) + 5:
         if select.select([fd], [], [], 0.5)[0]:
             try:
                 seen += os.read(fd, 65536)
             except OSError:
                 break
-        elif not pressed and len(seen) > 2000:
+        if not pressed and len(seen) > 500 and time.time() > start + 6:
             os.write(fd, b"\x1b[Z")
-            pressed, end = True, time.time() + 4
+            pressed = time.time()
     os.kill(pid, signal.SIGHUP)
     os.close(fd)
     os.waitpid(pid, 0)
-    return {"pressed": pressed, **options(sid)}
+    return {"pressed": bool(pressed), "screen": len(seen), **options(sid)}
 
 
 def options(sid):
