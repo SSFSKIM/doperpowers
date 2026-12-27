@@ -56,7 +56,8 @@ machine, there is none for you to use; run the work as you did before.
 - **Build for a GPU job in a job of its own.** The processors beside a card are
   few, and a build there keeps the card idle and everybody's GPU jobs waiting.
   Build without `--gpu`, bring the result with `--after <id>:<path>`, and ask only
-  for the cores and memory the GPU program itself takes.
+  for the cores and memory the GPU program itself takes. Give it a `--limit`: some
+  machines with a card take only jobs that say they end soon.
 - **A GPU program that has not run clean before** on a card, or that hung one:
   `--risky`. A card fault ends every job on that card.
 - What a job leaves outside its outputs may be gone: name what you need with

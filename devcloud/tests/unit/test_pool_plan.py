@@ -71,6 +71,16 @@ class Placement(unittest.TestCase):
         self.assertEqual((set(d[3].reason["holders"]), d[3].reason["until"]), ({1, 2}, NOW + 150))
         self.assertEqual([d[i].reason["kind"] for i in (4, 5)], ["none-fits"] * 2)
 
+    def test_a_part_may_take_only_what_ends_soon(self):
+        part = host(cards=[12])
+        part.facts["share"] = {"jobs": 4, "limit_s": 1200}
+        jobs = [job(i) for i in range(1, 4)]
+        for j, limit in zip(jobs, (1200, 1201, None)):
+            j.submission["limit_s"] = limit
+        d = self.decide(jobs, [part])
+        self.assertEqual([d[i].machine for i in (1, 2, 3)], ["a", None, None])
+        self.assertIn("--limit of 20m or less", d[3].reason["text"])
+
     def test_a_job_for_a_card_hears_of_the_machines_that_have_one(self):
         d = self.decide([job(1, gpu_gb=20)], [host("a", cards=[12]), host("b")])
         self.assertEqual(d[1].reason["machine"], "a")

@@ -584,7 +584,8 @@ class Jobs(standin.Case):
         self.assertRegex(c.log(job + 1), f"^/tmp/dcp-{job + 1}-1-.+")
         self.assertEqual((list(theirs.iterdir()), os.path.exists(c.log(job + 1).strip())), ([], False))
         refused = self.run_job(job + 2, "true", commit, needs={"gb": 9999})
-        self.assertEqual((refused["state"], os.path.lexists(f"/tmp/dcp-{job + 2}-1")), ("refused", False))
+        self.assertEqual(refused["state"], "refused")
+        c.until(lambda: not os.path.lexists(f"/tmp/dcp-{job + 2}-1"), "its directory to go")        # after the refusal is told
 
     @unittest.skipUnless(procs.LINUX, "sync -f is Linux's")
     def test_a_build_tree_the_machine_went_down_on_is_not_built_on(self):
@@ -804,6 +805,9 @@ class Store(unittest.TestCase):
             with mock.patch.object(machine, "free_gb", lambda: 60.0), mock.patch.object(machine, "disk_free", lambda _: 99.0):
                 return (r.no_room(a) or workspace.Refused("")).why
         self.assertEqual((r.facts["cores"], r.facts["gb"], seen()), (1, 3, (8, 0, 0)))
+        r.part["limit_s"] = 600
+        self.assertIn("--limit of 10m or less", why(attempt(8, placed=False)))
+        del r.part["limit_s"]
         self.assertLessEqual(r.report(True)[0]["now"]["free_gb"], 3)
         hog = attempt(9)
         hog.state = "running"
@@ -1029,6 +1033,25 @@ class Store(unittest.TestCase):
         self.assertEqual(r.owner(other.pid), "1-1")
         with self.later(1):
             self.assertIsNone(r.owner(other.pid), "a number whose process is long gone")
+
+    def test_how_long_a_job_has_nothing_on_its_card(self):
+        r = self.runner()
+        r.take(self.grant(r, 1, gpu=0))
+        a = r.attempts["1-1"]
+        a.placed, now, programs = True, [100.0], {}
+        card = {"index": 0, "name": "Card", "gb": 24.0, "use": .5, "used_gb": 1.0, "programs": programs}
+        with mock.patch.object(loop.gpu, "cards", lambda: [dict(card)]), mock.patch.object(loop.gpu, "shares", lambda: {}), \
+                mock.patch.object(r, "owner", lambda pid: "1-1"), mock.patch.object(loop.time, "monotonic", lambda: now[0]):
+            r.look_at_cards()       # it is prepared: not its time yet
+            a.state = "running"
+            for passed, there in ((50, {}), (2, {}), (2, {}), (2, {7: 1.0}), (2, {7: 1.0}), (300, {})):
+                now[0] += passed
+                programs.clear()
+                programs.update(there)
+                r.look_at_cards()
+        self.assertEqual(record.read(a.at / "gpu.json"), {"peak_gb": 1.0, "used_s": 2.0, "off_s": 34.0})       # of a long gap no more than half a minute
+        again = loop.Attempt(a.at)
+        self.assertEqual((again.gpu_peak, again.gpu_s, again.gpu_off_s), (1.0, 2.0, 34.0))
 
     def test_a_card_fault_ends_the_job_it_names(self):
         r = self.runner()

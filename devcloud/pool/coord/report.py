@@ -39,6 +39,7 @@ class _Run:
     gpu: int | None
     cores: float | None     # used, on average, by the processor time at its end
     cut: bool               # the machine went away under it
+    card: tuple | None      # of a job that had a card and is over: (seconds there, those with nothing of it on the card, of the card's time used)
     h: float = 0
     unpriced_h: float = 0
     cost: dict = field(default_factory=dict)
@@ -65,7 +66,7 @@ def report(store, since, until):
         "machines": sorted(machines, key=lambda m: (-sum(m["cost"].values()), -m["on_h"], m["name"])),
         "unpriced": sorted(m["name"] for m in machines if m["unpriced_h"]),
         "projects": _by(runs, "project"), "sessions": _by(runs, "project", "by"),
-        "used": _used(past, machines), "made": _made(past), "waits": waits, "waste": wasted, "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
+        "used": _used(past, machines), "made": _made(past), "waits": waits, "waste": wasted, "cards": _cards(runs), "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
         "starts": _starts(past), "failed_starts": _failed(past),
         "cut_short": [dict(job=r.job.id, name=r.job.name, project=r.job.project, machine=r.machine, h=r.h, cost=r.cost)
                       for r in runs if r.cut],
@@ -163,7 +164,8 @@ def _place_runs(past, attempts):
         seconds = end and end["ended"] - end["began"]
         run = _Run(job, a["attempt"], a["machine"], a["granted"], max(ended, a["granted"]), a["gpu"],
                    end["cpu_s"] / seconds if seconds and seconds > 0 and end.get("cpu_s") is not None else None,
-                   a["state"] == "lost" or bool(end) and end["why"] == "interrupted" or not end and job.state == "lost")
+                   a["state"] == "lost" or bool(end) and end["why"] == "interrupted" or not end and job.state == "lost",
+                   (seconds, end["gpu_off_s"], end.get("gpu_s") or 0) if seconds and end.get("gpu_off_s") is not None else None)
         job.runs.append(run)
         if run.end > past.since and run.start < past.until:
             m.runs.append(run)
@@ -576,6 +578,17 @@ def _asked(past):
         if spare:
             found.append((spare, row))
     return [row for _, row in sorted(found, key=lambda f: -f[0])]
+
+
+def _cards(runs):
+    """What became of the graphics cards while jobs had them, and the jobs that did longest what needs no card."""
+    had = [r for r in runs if r.card]
+    if not had:
+        return None
+    ran, off, used = (sum(r.card[k] for r in had) / 3600 for k in range(3))
+    return dict(jobs=len(had), h=ran, off_h=off, used_h=used, most=[
+        dict(job=r.job.id, name=r.job.name, by=r.job.by, project=r.job.project, h=r.card[0] / 3600, off_h=r.card[1] / 3600)
+        for r in sorted(had, key=lambda r: -r.card[1]) if r.card[1] >= max(120, r.card[0] / 4)][:20])
 
 
 def _named(past, change):

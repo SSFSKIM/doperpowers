@@ -59,7 +59,10 @@ class Attempt:
         self.placed = False                     # past the final check: its limits count
         self.workspace = self.origin = self.end = None
         self.outputs, self.not_kept, self.kept_at = [], {}, threading.Lock()
-        self.gpu_use, self.gpu_gb, self.gpu_peak = 0.0, 0.0, 0.0
+        card = record.read(at / "gpu.json") or {}
+        self.gpu_use, self.gpu_gb, self.gpu_peak = 0.0, 0.0, card.get("peak_gb") or 0.0
+        # Of the time it runs: how much of a card's its programs used, and how long none of them was on the card.
+        self.gpu_s, self.gpu_off_s, self.gpu_seen = card.get("used_s") or 0.0, card.get("off_s") or 0.0, None
         self.acked, self.acked_at = False, 0.0       # by the present generation of the coordinator, and when
         self.sent = record.read(at / "sent.json")    # {"generation", "paths"}: outputs that this coordinator has a copy of
         self.version, self.told = 1, 0
@@ -152,11 +155,13 @@ class Runner:
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
                       "reserves": self.systemd and launch.limits_memory()}
-        self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs"}
+        self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs", "limit_s"}
         self.facts["cores"] = min(self.facts["cores"], self.part.get("cores", math.inf))
         self.facts["gb"] = min(self.facts["gb"], self.part.get("gb", math.inf) + self.facts["reserve_gb"])
         if self.part:
-            self.facts["share"] = {"jobs": self.part.get("jobs")}
+            self.facts["share"] = {"jobs": self.part.get("jobs"), "limit_s": self.part.get("limit_s")}
+        if self.systemd and login.real(self.base):
+            launch.hold_to(self.part.get("cores"))
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
         self.login_ca, self.still = None, (self.store / "still").exists()
         if self.still and not self.config.get("rule"):
@@ -621,6 +626,8 @@ class Runner:
             return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
         if self.part and (needs.get("alone") or needs.get("risky")):
             return Refused("the pool has only a part of this machine, where nothing runs --alone or --risky")
+        if long := wire.too_long(self.part, a.asked):
+            return Refused(long)
         if len(others) >= (self.part.get("jobs") or math.inf):
             return Refused(f"the pool has only a part of this machine, for {self.part['jobs']} jobs at a time")
         most = self.facts["gb"] - self.facts["reserve_gb"]
@@ -1167,9 +1174,13 @@ class Runner:
                 same = [x for x in on if x is not a and x.grant["gpu"] == a.grant["gpu"]]
                 a.gpu_gb = sum(mine.values())
                 a.gpu_use = min(1.0, sum(shares.get(pid, 0.0) for pid in mine)) if shares or same or not card else card["use"]
-                if a.gpu_gb > a.gpu_peak:
-                    a.gpu_peak = a.gpu_gb
-                    record.replace(a.at / "gpu.json", {"peak_gb": round(a.gpu_peak, 2)})
+                a.gpu_peak = max(a.gpu_peak, a.gpu_gb)
+                if card and a.state == "running":
+                    now = time.monotonic()
+                    past, a.gpu_seen = min(now - a.gpu_seen, 30) if a.gpu_seen else 0, now
+                    a.gpu_s += past * a.gpu_use * bool(mine)
+                    a.gpu_off_s += past * (not mine)
+                    record.replace(a.at / "gpu.json", {"peak_gb": round(a.gpu_peak, 2), "used_s": round(a.gpu_s, 1), "off_s": round(a.gpu_off_s, 1)})
                 figure = a.asked["needs"].get("gpu_gb")
                 if figure and same and a.gpu_gb > figure * 1.05 + 0.1:       # alone on the card it takes nothing from anybody
                     say(f"{a.key}: {a.gpu_gb:.1f} GB on the card, its figure is {figure}")

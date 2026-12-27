@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from statistics import mean, median
 
-from ..wire import UNHEARD_S
+from ..wire import UNHEARD_S, too_long
 from .plan_api import Decision, Job, Machine
 
 GPU_PRIOR = .22  # median shared card use; see tests/pool_sim.py
@@ -247,6 +247,8 @@ def eligible(s, required, machines):
             too_small = _reason(m.name, "none-fits", "machine too small")
         elif f and f.get("share") and (needs.get("alone") or needs.get("risky")):
             too_small = _reason(m.name, "none-fits", "the pool has only a part of it, where nothing runs --alone or --risky")
+        elif f and (long := too_long(f.get("share"), s)):
+            too_small = _reason(m.name, "none-fits", long)
         else:
             matches.append(m)
     return matches, None if matches else too_small or denied or _reason(required or on, "none-fits", "no eligible machine")
