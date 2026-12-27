@@ -241,6 +241,18 @@ class Jobs(standin.Case):
         over = c.over(1)["end"]
         self.assertEqual((over["why"], over["peak_gb"] < 1), ("machine-memory", True), over)
 
+    def test_a_bound_the_runner_drew_below_the_jobs_limit(self):
+        if not self.systemd:
+            self.skipTest("only a control group's bound can be moved")
+        c, m = self.c, self.machine()
+        c.grant(1, "sleep 3; " + HOG % (300, 60) + " & sleep 60; echo not reached", c.state({"a": "1"}), needs={"gb": 2})
+        c.reached(1, "running")
+        c.until(lambda: list(m.home.rglob("box.json")), "the job's control group")
+        group = json.loads(next(m.home.rglob("box.json")).read_text())["group"]
+        (pathlib.Path(group) / "memory.max").write_text(str(150 << 20))
+        over = c.over(1)["end"]
+        self.assertEqual((over["why"], over["peak_gb"] < 1), ("room", True), over)
+
     def test_what_the_pool_says_of_a_checkout_that_says_nothing(self):
         c = self.c
         self.machine()

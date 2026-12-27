@@ -18,7 +18,7 @@ KEEP_ENDED_S = 7 * 86400    # a runner keeps an ended attempt's record this long
 KEEP_OUTPUT_S = 3 * 86400   # and its outputs this long
 FINAL = ("finished", "cancelled", "lost")
 STATES = ("queued", "granted", "running", *FINAL)
-ENDS = ("exit", "cancelled", "memory", "machine-memory", "limit", "gpu-fault", "interrupted")
+ENDS = ("exit", "cancelled", "memory", "room", "machine-memory", "limit", "gpu-fault", "interrupted")
 
 
 class WireError(Exception):

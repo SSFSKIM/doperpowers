@@ -104,13 +104,13 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "serve": "http://<address>:<port>", "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "serve": "http://<address>:<port>", "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
              "disk_wanted_gb": 30, "people": 1},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
@@ -118,8 +118,9 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
                    "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
-`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
-"gpu_gb", "log_bytes"}`. `memory` means over its own limit, `machine-memory` that the machine had none left while
+`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
+"gpu_gb", "log_bytes"}`. `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),
+`machine-memory` that the machine had none left while
 the job kept to it. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
 `seq` rises for the life of the runner's store, across boots and restarts. A report not newer than the last one taken is
@@ -202,13 +203,20 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   and short jobs fill it, and nothing starves.
 - Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
   ten minutes earlier.
-- Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by their figure before; for
-  memory and GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
+- Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by what is expected before; for
+  memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
   free for foreground work, which its runner puts before it.
+- What is kept for a job on a machine whose facts say `"reserves": true` is what jobs like it used, not what it asks for (`reserve_gb` in the
+  grant; its limit stays what it asks for). From three runs of its name that went well: the highest peak of the last ten and a quarter more, and
+  the median of their processors and a fifth more. Before: of what it asks for, the part that nine in ten of the project's jobs stayed under (three
+  in four, of processors), once there are twenty that went well and took five seconds. All it asks for: with `once`, `in` and `alone`, on its second run, and on other machines. The
+  runner lets such a job grow by its part of the memory that is free and kept for nobody. One that wants more ends as `room` and is queued
+  again, with all it asks for kept.
 - Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
   had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".
-- Among places that finish within a tenth of each other, the one whose machine other waiting or usual work needs least.
+- Among places that finish within a tenth of each other, or five seconds, the one whose machine other waiting or usual work needs least; then one the
+  pool would not switch off anyway; then the fullest, so that the emptiest runs dry.
 
 A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
 "until": <unix or null>, "text": "<one sentence>"}`. A job no eligible machine in the record could serve, or whose project none takes, is refused at submission

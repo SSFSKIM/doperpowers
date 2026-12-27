@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS due_accounts(account TEXT PRIMARY KEY, copied REAL);
 CREATE TABLE IF NOT EXISTS kept(job INTEGER, attempt INTEGER, path TEXT, until REAL, bytes INTEGER, mode TEXT, tar INTEGER,
  PRIMARY KEY(job, attempt, path));
 """
-COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"), ("jobs", "before", "JSON"))
+COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"), ("jobs", "before", "JSON"),
+           ("use_history", "asked_cores", "REAL"), ("use_history", "asked_gb", "REAL"), ("use_history", "exit", "INTEGER"))
 
 POOL, KIND, CHANGE = "devcloud-pool", "devcloud-kind", "devcloud-change"
 UP_S = {"create": 240, "start": 90}     # until a kind or a machine has shown its own
@@ -156,7 +157,7 @@ class Fleet:
         if row and row["facts"]:        # a card that one machine failed to find is no lack of the kind
             return dict(row["facts"], gpus=row["facts"]["gpus"] or cards)
         return dict(os="linux", arch=spec.get("arch", "x86_64"), cores=spec["cores"], gb=spec["gb"], disk_gb=spec.get("disk_gb") or 100,
-                    reserve_gb=max(2, spec["gb"] / 16),
+                    reserve_gb=max(2, spec["gb"] / 16), reserves=True,
                     gpus=cards)
 
     # --- as the planner sees them -----------------------------------------------
@@ -204,7 +205,7 @@ class Fleet:
                               "json_extract(config,'$.cloud') IS NOT NULL AND json_extract(power,'$.is')!='gone'", k["name"])[0]
             if k["account"] in self.accounts and there < (k.get("most") or NEVER):
                 facts = self._kind_facts(k)
-                place = Machine(k["name"], facts, {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"],
+                place = Machine(k["name"], facts, {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"], goes=True,
                                 ready=now + self._up_time("create", kind=k["name"]))
                 found.append(Option("create", k["name"], place, k.get("price") or facts["cores"] * .01, (k.get("most") or 1 << 30) - there))
         for m in self._run("SELECT * FROM machines WHERE json_extract(power,'$.is') IN ('off','leaving')"):

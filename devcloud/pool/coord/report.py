@@ -457,7 +457,7 @@ def _waits(past):
         length, before = r.end - r.start, r.end - LEAST_S
         if job.state != "finished" or r is not job.runs[-1] or r.end >= past.until or s.get("in") or ready + length >= before:
             continue
-        q = forecast.estimate(Job(job.id, s, job.submitted))
+        q = forecast.estimate(Job(job.id, s, job.submitted, full=True))       # room for all it asks for: less is told, and that surely
         d = q.demand(0)
         key = s["project"], s.get("on"), json.dumps(s["needs"], sort_keys=True)
         if key not in fitting:

@@ -65,6 +65,9 @@ class Group:
         stat = self.table("memory.stat")
         return sum(stat.get(k, 0) for k in ("anon", "shmem", "slab_unreclaimable", "kernel_stack", "pagetables")) / procs.GB
 
+    def bound(self):
+        return int((self.at / "memory.max").read_text()) / procs.GB
+
     def over(self, limit):
         """Killed for its own limit, or because the machine, or the bound around everything of this user, had none left."""
         events = self.table("memory.events")
@@ -156,8 +159,10 @@ class Supervisor:
         self.box = None
         if plan["unit"]:
             try:
-                self.box = Group(plan["gb"])
+                self.box = Group(plan.get("bound_gb") or plan["gb"])
             except OSError as error:
+                if plan.get("bound_gb"):    # it may have only a part of its limit here, and nothing would hold it to that
+                    self.told = "room"
                 print(f"no control group for the job, so it is watched: {error}", file=sys.stderr, flush=True)
         self.box = self.box or Watched(plan["mark"], at, self.start)
         record.replace(at / "box.json", {"group": str(self.box.at) if isinstance(self.box, Group) else None})
@@ -223,7 +228,7 @@ class Supervisor:
                     print(f"measuring: {error}", file=sys.stderr, flush=True)
                 sample_at = now + max(self.box.sample_s, 25 * (time.monotonic() - now))
             if not self.told:
-                if over := self.box.over(self.plan["gb"]):
+                if over := self.over():
                     self.told = over
                     self.box.kill()           # at once: it is others' memory
                     kill_at = now + 1
@@ -240,6 +245,17 @@ class Supervisor:
                 os.read(self.waker, 4096)
             except BlockingIOError:
                 pass
+
+    def over(self):
+        """Why its memory ended it, or nothing. `room`: not for its own limit, but for a lower bound, since the runner had no more to
+        give (loop.share_memory)."""
+        over = self.box.over(self.plan["gb"])
+        if over == "memory":
+            bound = self.box.bound() if isinstance(self.box, Group) else self.plan["gb"]
+            self.peak = max(self.peak, bound)
+            if bound < self.plan["gb"] - .001:          # the kernel keeps whole pages
+                return "room"
+        return over
 
     def reap(self, main):
         found = None
@@ -300,9 +316,7 @@ class Supervisor:
         why = self.told or "exit"
         try:
             self.cpu = max(self.cpu, self.box.cpu_s())
-            over = self.box.over(self.plan["gb"])
-            if over == "memory":
-                self.peak = max(self.peak, self.plan["gb"])
+            over = self.over()
             why = over if over and why == "exit" and status else why
         except OSError:
             pass
