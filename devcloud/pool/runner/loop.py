@@ -1062,20 +1062,22 @@ class Runner:
 
     def share_memory(self, new=None):
         """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. One may grow beyond that by
-        its part of what is free now, also where that is kept for another who doesn't use it yet: most never do. When the machine
-        gets short of it, one that costs little ends (`squeeze`). Answers with the bound `new` starts under."""
+        its part of what is free now, also where that is kept for another of this sort who doesn't use it yet: most never do. What
+        a job has not used yet that keeps its whole limit is not lent. When the machine gets short of memory, one that costs little
+        ends (`squeeze`). Answers with the bound `new` starts under."""
         with self.memory_lock:
-            jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new] + ([new] if new else [])
+            jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new and not a.end] + ([new] if new else [])
             uses = {a: a.use["gb"] for a in jobs}
-            free = machine.free_gb()
-            if self.part:
-                free = min(free, self.facts["gb"] - sum(uses.values()))
             beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < a.asked["needs"]["gb"]]
-            more = max(0.0, free - self.facts["reserve_gb"] / 2 - (new.reserve_gb if new else 0)) / max(1, len(beyond))
+            free, left = machine.free_gb(), self.part_left(uses)
+            if not new and (free < self.facts["reserve_gb"] or left < 0) and self.squeeze(beyond):
+                return None         # its memory comes back in a moment; until then the others keep their bounds, which one of them may be close to
+            lent = min(free - self.facts["reserve_gb"] / 2, left) - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs if a is new or a not in beyond)
+            more = max(0.0, lent) / max(1, len(beyond))
             moves, bound = [], None
             for a in beyond:
                 limit = int(a.asked["needs"]["gb"] * procs.GB)
-                cap = min(limit, int(max(a.reserve_gb, (a.reserve_gb if a is new else uses[a]) + more) * procs.GB))
+                cap = min(limit, int(max(a.reserve_gb, (a.reserve_gb if a is new else uses[a] * 1.05) + more) * procs.GB))
                 if a is new:
                     bound = cap / procs.GB
                     continue
@@ -1093,22 +1095,26 @@ class Runner:
                     at.write_text(str(cap))
                 except OSError:
                     pass
-            if not new and free < self.facts["reserve_gb"]:
-                self.squeeze(beyond, uses)
             return bound
 
-    def squeeze(self, jobs, uses):
-        """The machine runs short of memory: one of `jobs`, for which less than its limit is kept, ends to run again with all of it, as `room`.
-        A background job goes first, else one that is beyond what was kept for it, and of these the latest to begin, which loses least.
-        One at a time: it takes a moment until its memory is back."""
+    def part_left(self, uses):
+        """What the jobs may still take where the pool has only a part of the machine."""
+        return self.facts["gb"] - self.facts["reserve_gb"] - sum(uses.values()) if self.part else math.inf
+
+    def squeeze(self, jobs):
+        """One of `jobs`, for which less than its limit is kept, ends to run again with all of it, as `room`. A background job goes first, else
+        one that is beyond what was kept for it, and of these the latest to begin, which loses least. One at a time. Whether one is ending."""
         jobs = [a for a in jobs if a.state == "running"]
         if any((a.at / "stop").exists() for a in jobs):
-            return
+            return True
+        uses = {a: a.use["gb"] for a in jobs}
         able = [a for a in jobs if a.asked.get("background")] or [a for a in jobs if uses[a] > a.reserve_gb]
-        if able:
-            last = max(able, key=lambda a: (record.read(a.at / "began") or {}).get("at") or 0)
-            say(f"{last.key} makes room: the machine is short of memory")
-            record.stop(last.at, "room")
+        if not able:
+            return False
+        last = max(able, key=lambda a: (record.read(a.at / "began") or {}).get("at") or 0)
+        say(f"{last.key} makes room: the machine is short of memory")
+        record.stop(last.at, "room")
+        return True
 
     def ballast(self):
         path, free = self.store / "ballast", machine.disk_free(self.base)
