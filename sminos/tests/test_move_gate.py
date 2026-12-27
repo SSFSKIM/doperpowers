@@ -4,6 +4,7 @@ stand-in that follows a command left on the other machine (sminos_move_follow). 
 these files is tested in mods/move.test.ts."""
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import uuid
 from unittest import mock
@@ -367,6 +369,24 @@ class Prove(Home):
         self.assertEqual((self.ran, self.gates()), (["--bg"], []))
 
 
+@contextlib.contextmanager
+def linux_proc(at, **process):
+    """A stand-in of Linux's /proc with one process, for the far half."""
+    root = os.path.join(at, "proc")
+
+    def write(pid=process["pid"], state=process["state"], ticks=process["ticks"]):
+        for path, text in ((folder.boot, "0f" * 4 + "-0f0f-0f0f-0f0f-" + "0f" * 6), (os.path.join(root, str(pid), "stat"),
+                           "%d (a b) c) %s 1 %s %d 0" % (pid, state, " ".join("0" * 17), ticks))):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".new", "w") as f:
+                f.write(text)
+            os.replace(path + ".new", path)
+    folder = types.SimpleNamespace(boot=os.path.join(root, "sys/kernel/random/boot_id"), write=write)
+    write()
+    with mock.patch.object(F, "FAR", F.FAR.replace('"/proc/', '"%s/' % root)):
+        yield folder
+
+
 class Follow(Home):
     """The far end is a shell on this machine, reached through a script that can refuse and cut, as a link does."""
 
@@ -433,8 +453,27 @@ class Follow(Home):
     def test_a_pid_that_is_another_process_now_is_the_commands_end(self):
         _, order = self.command("echo done; sleep 30")
         time.sleep(0.2)
-        ended, log, _, _ = self.follow({**order, "start": "Mon Jan  1 00:00:00 2001"})
-        self.assertEqual((ended, log), (True, "done\n"))
+        for another in ("Mon Jan  1 00:00:00 2001", "0" * 32 + "-5"):
+            with self.subTest(another), linux_proc(self.dir, pid=order["pid"], state="S", ticks=9):
+                ended, log, _, _ = self.follow({**order, "start": another})
+                self.assertEqual((ended, log), (True, "done\n"))
+
+    def test_a_process_of_linux_is_told_by_its_boot_and_ticks(self):
+        _, order = self.command("echo one")
+        order.update(pid=41, start="0f" * 16 + "-500")
+        asked = []
+
+        def sleep(_):
+            """The first look found no /proc to read: that is no end, and it is asked again."""
+            asked.append(1)
+            folder.write()
+        with linux_proc(self.dir, pid=41, state="S", ticks=500) as folder:
+            os.unlink(folder.boot)
+            threading.Timer(2.5, lambda: folder.write(state="Z")).start()
+            began = time.monotonic()
+            ended, log, _, _ = self.follow(order, sleep=sleep)
+        self.assertEqual((ended, log, len(asked)), (True, "one\n", 1))
+        self.assertGreater(time.monotonic() - began, 2, "it ran on until then")
 
     def run_order(self, order):
         path = os.path.join(self.gate, "commands", order["task"] + ".json")

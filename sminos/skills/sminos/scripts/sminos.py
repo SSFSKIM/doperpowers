@@ -18084,7 +18084,26 @@ def same_process(rec, fresh=False):
         return True
     live_epoch = time.mktime(live)
     return any(abs(reading - live_epoch) <= 2
-               for reading in (time.mktime(recorded), calendar.timegm(recorded)))
+               for reading in (time.mktime(recorded), calendar.timegm(recorded))) or _held_since_boot(rec)
+
+
+def _held_since_boot(rec):
+    """On Linux ps reckons a start from the wall clock: one set since (a host
+    that was suspended, a late time sync) makes every running engine's start
+    another than its record's, and each would read as ended. There the pid is
+    still the record's process where the inbox the record names, which is
+    named by the pid, is held by that pid, and the record was written since
+    this boot, whose pids it can mean."""
+    boot, written = _BOOT.get(PROC), rec.get("updatedAt") or rec.get("startedAt")
+    if sys.platform == "darwin" or boot is None or not isinstance(written, (int, float)) or written / 1000 < boot:
+        return False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2)
+        try:
+            s.connect(socket_path_of(rec))
+            return struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0] == rec.get("pid")
+        except OSError:
+            return False
 
 
 def peer_live(rec):

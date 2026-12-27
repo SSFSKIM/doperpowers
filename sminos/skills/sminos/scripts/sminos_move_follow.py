@@ -8,6 +8,7 @@ that waited for the command waits on, by the engine's own rules; it ends when th
 The order, written by sminos_move_gate.write:
   {"kind": "command", "task", "machine", "reach": [argv] | null, "output", "copy": path | null, "pid", "start",
    "description", "changed": [argv] | null}
+    `start`: sminos_move_rest.started's on the command's machine.
     `reach`: what runs, on the command's machine, the shell command appended to it (ssh); null: this machine.
     `copy`: where the log is kept here too, the path the agent knows it by. `changed`: prints the files the command's
     machine has that this one does not, a line each, asked once it ended. `end`: what is followed there is a stand-in itself, of a
@@ -45,13 +46,19 @@ ORPHAN_S = 20          # how often it is looked whether the engine is still ther
 
 # What runs beside the command: the log from an offset, a line of JSON a piece, until the process is gone.
 FAR = r'''
-import base64, calendar, json, os, subprocess, sys, time
+import base64, json, os, re, subprocess, sys, time
 path, at, pid, start = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 def when(text):
     try: return time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y"))
     except ValueError: return None
 def runs():
     if not pid.isdigit() or pid == "0": return False
+    if re.match("[0-9a-f]{32}-[0-9]+$", start):   # Linux: the boot, and the ticks since; what cannot be read is asked again
+        with open("/proc/sys/kernel/random/boot_id") as f: boot = f.read().strip().replace("-", "").lower()
+        try:
+            with open("/proc/%s/stat" % pid, errors="replace") as f: has = f.read().rpartition(")")[2].split()
+        except (FileNotFoundError, ProcessLookupError): return False
+        return has[0] not in ("Z", "X") and start == boot + "-" + has[19]
     r = subprocess.run(["ps", "-o", "lstart=,stat=", "-p", pid], capture_output=True, text=True, env={"PATH": os.environ.get("PATH", "/bin:/usr/bin"), "LC_ALL": "C", **({"TZ": os.environ["TZ"]} if "TZ" in os.environ else {})})
     f = r.stdout.split()
     if len(f) < 6 or f[5].startswith("Z"): return False

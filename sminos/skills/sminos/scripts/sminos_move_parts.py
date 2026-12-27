@@ -300,6 +300,7 @@ class cargo(metaclass=_Part):
         out = [x["path"] for x in c.changed_since(op)]
         source, last = c.departed(op)
         top = _git((J.read(op).get("launch") or {}).get("cwd") or "/", "rev-parse", "--show-toplevel").strip()
+        top = top and _module("sminos_move_wire").real(top)
         if top and not any(top == u["path"] or top.startswith(u["path"] + "/") for u in source.kept["units"].values()):
             changed = _git(top, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", unknown=None)
             if changed is None:

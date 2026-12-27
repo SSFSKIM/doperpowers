@@ -5139,6 +5139,24 @@ class TickCost(unittest.TestCase):
                              "another process's start time")
             self.assertEqual(sminos.read_proc_start(gone.pid), "", "no process holds the pid now")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "ps reckons from the wall clock on Linux")
+    def test_on_linux_an_engine_outlives_a_clock_that_was_set(self):
+        """Its start reads an hour later than its record says; the inbox it holds says that it is the same process."""
+        import sminos
+        folder = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, folder)
+        inbox = os.path.join(folder, "1.sock")
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(s.close)
+        s.bind(inbox)
+        rec = {"pid": os.getpid(), "procStart": time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(time.time() - 90000)),
+               "messagingSocketPath": inbox, "startedAt": time.time() * 1000}
+        self.assertFalse(sminos.same_process(rec, fresh=True), "nobody answers there")
+        s.listen(4)
+        self.assertTrue(sminos.same_process(rec, fresh=True))
+        self.assertFalse(sminos.same_process({**rec, "pid": os.getppid()}, fresh=True), "another process holds it")
+        self.assertFalse(sminos.same_process({**rec, "startedAt": 1000}, fresh=True), "a record from before this boot")
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "read off /proc on Linux")
     def test_on_linux_the_reading_is_what_ps_prints(self):
         import sminos

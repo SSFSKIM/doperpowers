@@ -30,6 +30,7 @@ import time
 import sminos as S
 import sminos_bridge as B
 import sminos_control as C
+import sminos_holder_deliveries as HD
 import sminos_jobs as jobs
 import sminos_subagents as A
 
@@ -81,9 +82,16 @@ def ask(session, op, body, wait_ms=20000):
 # ------------------------------------------------------------------ processes
 
 
+def _is_linux():
+    return sys.platform.startswith("linux")
+
+
 def started(pid):
-    """A process's start as text, "" for none; the pid and this name one process."""
-    return S.read_proc_start(pid) if S.pid_alive(pid) else ""
+    """A process's start as text, "" for none; the pid and this name one process. On Linux it is the boot and the start's
+    ticks since: what ps says there is reckoned from the wall clock, and changes when that is set."""
+    if not S.pid_alive(pid):
+        return ""
+    return (HD._linux_identity(pid) or ("",))[0] if _is_linux() else S.read_proc_start(pid)
 
 
 def runs(p):
@@ -105,12 +113,34 @@ def _stat(pid):
 
 def _table():
     """{pid: (ppid, command)} of every process."""
+    if _is_linux():
+        return _proc_table()
     out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
     table = {}
     for line in out.splitlines():
         f = line.split(None, 2)
         if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
             table[int(f[0])] = (int(f[1]), f[2] if len(f) > 2 else "")
+    if os.getpid() not in table:
+        raise Refused("the machine's processes could not be listed")
+    return table
+
+
+def _proc_table():
+    """_table on Linux, where ps writes a command's line breaks, and in some locales its letters, as `?`."""
+    table = {}
+    try:
+        pids = [int(name) for name in os.listdir(S.PROC) if name.isdigit()]
+    except OSError:
+        pids = []
+    for pid in pids:
+        at = os.path.join(S.PROC, str(pid))
+        with contextlib.suppress(OSError, ValueError, IndexError):   # one that ended meanwhile
+            with open(os.path.join(at, "stat"), errors="replace") as f:
+                name, _, rest = f.read().partition("(")[2].rpartition(")")
+            with open(os.path.join(at, "cmdline"), "rb") as f:
+                said = f.read().rstrip(b"\0").replace(b"\0", b" ").decode(errors="replace")
+            table[pid] = (int(rest.split()[1]), said or "[%s]" % name)
     if os.getpid() not in table:
         raise Refused("the machine's processes could not be listed")
     return table
@@ -142,16 +172,16 @@ def _stdio(pids):
     found = {}
     if not pids:
         return found
-    if sys.platform.startswith("linux"):
-        local = set()
-        with contextlib.suppress(OSError), open("/proc/net/unix") as f:   # one to another machine, or a port, is no engine's
-            local = {"socket:[%s]" % x[6] for x in map(str.split, f) if len(x) > 6}
-        for pid in pids:
-            for fd in (0, 1, 2):
-                with contextlib.suppress(OSError):
-                    path = os.readlink("/proc/%d/fd/%d" % (pid, fd))
-                    found.setdefault(pid, {})[fd] = (path in local, path)
-        return found
+    if _is_linux():
+        with contextlib.suppress(OSError):
+            with open(os.path.join(S.PROC, "net", "unix")) as f:   # one to another machine, or a port, is no engine's
+                local = {"socket:[%s]" % x[6] for x in map(str.split, f) if len(x) > 6}
+            for pid in pids:
+                for fd in (0, 1, 2):
+                    with contextlib.suppress(OSError):
+                        path = os.readlink(os.path.join(S.PROC, str(pid), "fd", str(fd))).removesuffix(" (deleted)")
+                        found.setdefault(pid, {})[fd] = (path in local, path)
+        return _seen(found, pids)
     out = subprocess.run(["lsof", "-nP", "-a", "-p", ",".join(map(str, pids)), "-d", "0,1,2", "-Fpftn"],
                          capture_output=True, text=True, errors="replace").stdout
     pid = fd = None
@@ -165,6 +195,11 @@ def _stdio(pids):
             kind = line[1:]
         elif line[:1] == "n" and fd is not None:
             found.setdefault(pid, {})[fd] = (kind == "unix", line[1:])
+    return _seen(found, pids)
+
+
+def _seen(found, pids):
+    """What the processes read from and write to, unless none of it could be seen of any that is there."""
     if not found and any(S.pid_alive(p) for p in pids):
         raise Refused("what the session's processes write to could not be looked at")
     return found
@@ -237,10 +272,10 @@ def running(session):
     loops = [{"id": v["id"], "transcript": transcript if v["id"] == MAIN else agents.paths.get(v["id"])} for v in seen]
     got = _work(session, transcript, loops, agents, calls=[c.get("what") for v in seen for c in v.get("calls") or () if c.get("begun") and c.get("tool") == "Bash"])
 
-    def since(start):
-        at = S._parse_lstart(start)
+    def since(pid):
+        at = S._parse_lstart(S.read_proc_start(pid))
         return time.mktime(at) if at else None
-    return {"commands": [{**{k: c[k] for k in ("task", "loop", "description", "command", "pid")}, "since": since(c["start"])} for c in got["commands"]],
+    return {"commands": [{**{k: c[k] for k in ("task", "loop", "description", "command", "pid")}, "since": since(c["pid"])} for c in got["commands"]],
             "monitors": got["monitors"], "unknown": [{k: p[k] for k in ("pid", "command")} for p in got["unknown"]]}
 
 

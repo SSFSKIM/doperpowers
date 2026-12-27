@@ -495,5 +495,80 @@ class Told(Rig):
 
 REAL_RUN, UNTIL = subprocess.run, R._until
 
+BOOT = "0f0e0d0c-0b0a-4908-8706-050403020100"
+
+
+class OnLinux(unittest.TestCase):
+    """What Linux says of processes, read from a stand-in of its /proc, on either system."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.proc, self.me = tmp.name, os.getpid()
+        self.write("sys/kernel/random/boot_id", BOOT + "\n")
+        self.write("net/unix", "Num RefCount Protocol Flags Type St Inode Path\n0: 2 0 10000 1 1 77 /run/x\n")
+        self.boot(1000)
+        self.process(self.me, 1, ["python3", "the tests"])
+        for at, name, value in ((R.sys, "platform", "linux"), (S, "PROC", self.proc), (R.HD, "_boot_now", lambda: 1e6)):
+            p = mock.patch.object(at, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def write(self, rel, text):
+        path = os.path.join(self.proc, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def boot(self, at):
+        S._BOOT.clear()
+        self.addCleanup(S._BOOT.clear)
+        self.write("stat", "cpu 1 2 3\nbtime %d\n" % at)
+
+    def process(self, pid, parent, argv, ticks=500, **fds):
+        self.write("%d/stat" % pid, "%d (a (name) x) S %d %s %d 0 0\n" % (pid, parent, " ".join("0" * 17), ticks))
+        self.write("%d/cmdline" % pid, "".join(a + "\0" for a in argv))
+        os.makedirs(os.path.join(self.proc, str(pid), "fd"), exist_ok=True)
+        for fd, to in fds.items():
+            os.symlink(to, os.path.join(self.proc, str(pid), "fd", fd.removeprefix("fd")))
+
+    def test_a_clock_that_was_set_makes_no_process_another(self):
+        was = {"pid": self.me, "start": R.started(self.me)}
+        self.boot(9000)
+        self.assertFalse(R._gone(was), "it runs, whatever the clock says of when it began")
+        self.assertTrue(R.runs(was))
+        self.process(self.me, 1, ["another"], ticks=501)
+        self.assertTrue(R._gone(was), "the pid is another process's")
+        self.write("sys/kernel/random/boot_id", "")
+        self.assertEqual((R.runs(was), R._gone(was)), (False, False), "neither, where it cannot be looked at")
+
+    def test_a_command_is_told_by_its_own_text(self):
+        command = "make all\n\techo \"끝\"  # é"
+        self.process(7, self.me, ["/bin/bash", "-c", "source /x/shell-snapshots/snapshot-1.sh && eval '%s' && pwd -P >| /x/cwd" % command])
+        self.process(8, 2, [])
+        table = R._table()
+        self.assertEqual((table[7][0], table[8][1]), (self.me, "[a (name) x]"))
+        self.assertTrue(R._runs_text(table[7][1], command))
+        self.assertEqual(R._under(table, self.me), [7])
+        os.unlink(os.path.join(self.proc, str(self.me), "stat"))
+        with self.assertRaisesRegex(R.Refused, "could not be listed"):
+            R._table()
+
+    def test_what_could_not_be_looked_at_is_not_nothing(self):
+        self.process(self.me, 1, ["x"], fd1="socket:[77]", fd2="/t/tasks/b1.output (deleted)")
+        seen = R._stdio([self.me, 999999])
+        self.assertTrue(R._engine_reads(seen[self.me]))
+        self.assertEqual(R._outputs(seen), {"b1": (self.me, "/t/tasks/b1.output")}, "a log that was removed is a command's still")
+        os.rename(os.path.join(self.proc, "net", "unix"), os.path.join(self.proc, "net", "gone"))
+        with self.assertRaisesRegex(R.Refused, "could not be looked at"):
+            R._stdio([self.me])
+        os.rename(os.path.join(self.proc, "net", "gone"), os.path.join(self.proc, "net", "unix"))
+        for fd in "12":
+            os.unlink(os.path.join(self.proc, str(self.me), "fd", fd))
+        with self.assertRaisesRegex(R.Refused, "could not be looked at"):
+            R._stdio([self.me])
+        self.assertEqual(R._stdio([999999]), {}, "of a process that ended there is nothing to see")
+
+
 if __name__ == "__main__":
     unittest.main()
