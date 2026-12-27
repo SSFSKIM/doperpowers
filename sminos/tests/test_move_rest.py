@@ -400,12 +400,12 @@ class Again(Rig):
 
 class Quiet(Rig):
     """Commands that sent their output elsewhere: known by the shell the engine starts them in, and never ended."""
-    extra = ("true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 62; echo \"done\"' && pwd -P >| /dev/null",
+    extra = ("true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1\nsleep 62\necho \"done\"' && pwd -P >| /dev/null",
              "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 63; true' && pwd -P >| /dev/null",
              "true shell-snapshots/snapshot-x && eval 'exec >/dev/null 2>&1; sleep 64; true' && pwd -P >| /dev/null")
 
     def test_they_run_on(self):
-        jobs = [{"taskId": "b2", "kind": "shell", "status": "running", "description": "quiet", "command": 'exec >/dev/null 2>&1; sleep 62; echo "done"'},
+        jobs = [{"taskId": "b2", "kind": "shell", "status": "running", "description": "quiet", "command": 'exec >/dev/null 2>&1\nsleep 62\necho "done"'},
                 {"taskId": "m1", "kind": "monitor", "status": "running", "description": "watch", "command": "exec >/dev/null 2>&1; sleep 63; true"}]
         ledger = mock.Mock(jobs_body=lambda _: jobs)
         with mock.patch.object(R.A, "LoopLedger", lambda path: mock.Mock(read=lambda: ledger if path == self.agent else None)):
