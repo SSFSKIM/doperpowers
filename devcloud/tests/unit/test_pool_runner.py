@@ -584,7 +584,8 @@ class Jobs(standin.Case):
         self.assertRegex(c.log(job + 1), f"^/tmp/dcp-{job + 1}-1-.+")
         self.assertEqual((list(theirs.iterdir()), os.path.exists(c.log(job + 1).strip())), ([], False))
         refused = self.run_job(job + 2, "true", commit, needs={"gb": 9999})
-        self.assertEqual((refused["state"], os.path.lexists(f"/tmp/dcp-{job + 2}-1")), ("refused", False))
+        self.assertEqual(refused["state"], "refused")
+        c.until(lambda: not os.path.lexists(f"/tmp/dcp-{job + 2}-1"), "its directory to go")        # after the refusal is told
 
     @unittest.skipUnless(procs.LINUX, "sync -f is Linux's")
     def test_a_build_tree_the_machine_went_down_on_is_not_built_on(self):
