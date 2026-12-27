@@ -125,6 +125,15 @@ class TestRecord(Pool):
         self.assertEqual(self.states(b), ["granted"])
         self.assertEqual(len(self.wait()["grants"]), 1)
 
+    def test_what_the_machine_says_it_keeps_for_a_job_is_kept(self):
+        grant, second = self.grant(), self.submit()
+        self.assertEqual(self.states(second), ["queued"])
+        run = dict(job=grant["job"], attempt=1, state="running", began=self.now, why="", job_fault=False, end=None, outputs=[], not_kept={}, log_bytes=0)
+        self.report(run | dict(use=dict(cores=1, gb=1, kept_gb=6)))
+        self.assertEqual(self.states(second), ["queued"])
+        self.report(run | dict(use=dict(cores=1, gb=1, kept_gb=2)))
+        self.assertEqual(self.states(second), ["granted"])
+
     def test_unheard_absent_and_old_reports_are_not_fences(self):
         g = self.grant()
         j = g["job"]

@@ -196,6 +196,17 @@ class Placement(unittest.TestCase):
         self.assertAlmostEqual(self.decide([run, job(2, cores=8, gb=4)], [m])[2].stretch, 1.05)
         self.assertEqual(self.decide([run, job(2, alone=True)])[2].reason["kind"], "alone")
 
+    def test_background_jobs_do_not_share_the_processors_that_each_of_them_waits_for(self):
+        def second(cores, **use):
+            return self.decide([active(job(1, cores=8, background=True), cores=cores, gb=1, **use), job(2, cores=4, background=True)])[2]
+        self.assertEqual(second(.3).reason["kind"], "cores")                 # from a runner that doesn't say
+        self.assertEqual(second(.3, short=.6).reason["kind"], "cores")       # it would use more if it could
+        self.assertEqual(second(.3, short=.02).machine, "a")
+        history = [History("p", "task1", 60, "a", 6, 1, exit=0)] * 3
+        for short, there in ((.6, None), (.02, "a")):                       # one that somebody waits for
+            run = active(job(1, cores=8), cores=1, gb=1, short=short)
+            self.assertEqual(self.decide([run, job(2, cores=4)], history=history)[2].machine, there)
+
     def test_do_not_spend_the_only_place_for_another_job(self):
         a, b = host("a", gb=40), host("b")
         d = self.decide([job(1, cores=8), job(2, gb=24)], [a, b])

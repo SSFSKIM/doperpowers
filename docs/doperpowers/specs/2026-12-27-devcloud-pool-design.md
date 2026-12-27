@@ -40,6 +40,8 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) Phase 2: growth, shrinking, reruns, cost, `report` (devcloud 0.22.0), tried on real accounts of Hetzner
       and Google.
 - [x] (2026-12-27) The pool takes jobs of two projects and makes machines for them (devcloud 0.23).
+- [x] (2026-12-27) GPU jobs of two projects ran through the pool: suites side by side on one card with binaries built elsewhere, a fault
+      made on purpose seen and blamed rightly (acceptance 8; 9 with one card so far).
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
@@ -183,7 +185,9 @@ never with a guess.
   compare. `hold <machine>` is for measuring by hand and ends by itself when unused: it is a job that runs alone there and does
   nothing but look whether the machine is used.
 - Background work takes what is left and stands aside for foreground: its processors count as free for foreground, its memory
-  does not.
+  does not. Among each other background jobs do not share processors: one starts where as many as it asks for are idle, and
+  one that stands in line for them counts in full. (By what they used under each other's pressure each seemed to need next to nothing, so
+  that nine ran at a tenth of their speed and held the memory that foreground jobs waited for.)
 - On Linux a job runs inside its own limits, so an overrun of memory ends that job alone, and the record says that this is
   what happened. macOS has no such enforcement: there the runner measures, and ends a job that exceeds its figure.
 - A GPU fault ends everybody's work on that card and cannot be contained. So a program not yet seen to run clean on a card is

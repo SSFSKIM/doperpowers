@@ -7,6 +7,7 @@ import errno
 import fcntl
 import http.client
 import json
+import math
 import os
 import pathlib
 import queue
@@ -28,6 +29,7 @@ from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_
 
 COME_UP_S = 10         # how long a supervisor may take to begin before another is started
 FORGOTTEN = f"what is left of a job is kept for {wire.KEEP_ENDED_S // 86400} days after its end"
+SETTLED_S = 180        # after which a background job's peak so far tells what it needs
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
@@ -58,6 +60,7 @@ class Attempt:
         self.sent = record.read(at / "sent.json")    # {"generation", "paths"}: outputs that this coordinator has a copy of
         self.version, self.told = 1, 0
         self.shipper = None
+        self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
         refused = record.read(at / "refused.json")
         if refused:
             self.state, self.why, self.job_fault = "refused", refused["why"], refused["job_fault"]
@@ -77,9 +80,22 @@ class Attempt:
 
     @property
     def reserve_gb(self):
-        """The memory kept for it, which its limit may be above."""
-        kept = self.grant.get("reserve_gb")
-        return self.asked["needs"]["gb"] if kept is None else kept
+        """The memory kept for it, which its limit may be above. A background job that has run for a while keeps from others half as much
+        again as it took until then: nobody waits for it, and what it may still outgrow is a second run. That is settled once, since
+        the rest is promised to others from then on. A job whose whole limit is kept (it may not run twice, or its limit cannot be
+        moved here) keeps it."""
+        kept, limit = self.grant.get("reserve_gb"), self.asked["needs"]["gb"]
+        if kept is None or kept >= limit:
+            return limit
+        if self.settled is None and self.asked.get("background") and self.state == "running":
+            began, peak = (record.read(self.at / "began") or {}).get("at"), self.use.get("peak_gb")
+            if began and peak is not None and time.time() - began > SETTLED_S:
+                with self.settling:
+                    if self.settled is None:
+                        settled = math.ceil(min(kept, 1.5 * peak + .5) * 100) / 100
+                        wire.write_durably(self.at / "settled.json", {"kept_gb": settled})
+                        self.settled = settled
+        return kept if self.settled is None else min(kept, self.settled)
 
     @property
     def use(self):
@@ -98,7 +114,8 @@ class Attempt:
                 pass
         if self.state == "running":
             use = self.use
-            said["use"] = {"cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2)}
+            said["use"] = {"kept_gb": self.reserve_gb, "cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
+                           **({"short": use["short"]} if use.get("short") is not None else {})}
         if full:
             said["grant"] = self.grant
         return said
@@ -794,10 +811,11 @@ class Runner:
                     entries.append({"job": job, "attempt": attempt, "not_kept": dict.fromkeys(paths, FORGOTTEN)})
             pool_cores = sum(a.use["cores"] for a in self.attempts.values()
                              if a.state == "running" and not a.asked.get("background"))
+            aside_cores = sum(a.use["cores"] for a in self.attempts.values() if a.state == "running" and a.asked.get("background"))
             cards = [self.card(c) for c in self.cards]
             facts = {**self.facts, "gpus": [{k: c[k] for k in ("index", "name", "gb")} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
-                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "free_gb": round(machine.free_gb(), 1),
+                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(machine.free_gb(), 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
                             "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
