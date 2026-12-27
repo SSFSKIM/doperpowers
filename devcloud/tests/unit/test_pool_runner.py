@@ -120,6 +120,12 @@ class Jobs(standin.Case):
         c.change()
         c.until(lambda: c.attempts[(2, 1)]["outputs"] == ["build/always", "build/late"], "a late output")
         self.assertIn("used since", c.until(lambda: c.attempts[(1, 1)]["not_kept"].get("build/late"), "a refusal"))
+        # the other machine has had these files: the next job there does not wait for the first machine again
+        m.kill()
+        c.grant(4, "echo more >> build/dir/deep/f; cat build/dir/deep/f", commit, incarnation=f"{machine.boot_id()}/{there}", inputs=ticket)
+        self.assertEqual((c.over(4)["end"]["exit"], c.log(4)), (0, "d\nmore\n"))
+        c.grant(5, "cat build/dir/deep/f", commit, incarnation=f"{machine.boot_id()}/{there}", inputs=ticket)
+        self.assertEqual((c.over(5)["end"]["exit"], c.log(5)), (0, "d\n"))
 
     def test_refused(self):
         c = self.c
