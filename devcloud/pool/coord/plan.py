@@ -493,13 +493,13 @@ def plan(now, jobs, machines, history):
 
     calendars = {m.name: _Calendar(m, now, active[m.name], reserved[m.name], forecast) for m in machines}
     queue, scarce = [], Counter()
-    emptied = max((q.job.began or now for some in active.values() for q in some if q.needs.get("alone")), default=0)
-    for q in sorted(waiting, key=lambda q: q.priority(emptied)):
+    for q in waiting:
         d = q.demand(now)
-        candidates, reason = _candidates(q, d, calendars, by_name, now)
+        queue.append((q, d, *_candidates(q, d, calendars, by_name, now)))
+    queue.sort(key=lambda e: e[0].priority(max((h.machine.emptied for h in e[2]), default=0)))
+    for _, _, candidates, _ in queue:
         if len(candidates) == 1:
             scarce[candidates[0].name] += 1
-        queue.append((q, d, candidates, reason))
 
     decisions = []
     wanted = {h.name for _, d, candidates, _ in queue if d.gpu for h in candidates

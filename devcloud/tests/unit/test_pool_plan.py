@@ -298,8 +298,13 @@ class Placement(unittest.TestCase):
 
     def test_exclusive_jobs_follow_each_other_once_the_machine_is_empty(self):
         jobs = [active(job(1, alone=True, seconds=60), elapsed=30), job(2, age=300, seconds=400), job(3, alone=True, age=100), job(4, alone=True, age=10)]
-        d = self.decide(jobs)
+        m = host()
+        m.emptied = NOW - 30
+        d = self.decide(jobs, [m])
         self.assertEqual([d[i].reason["holders"] for i in (3, 2, 4)], [[1], [3], [2]])
+        d = self.decide(jobs[1:], [m])      # and when the first has ended
+        self.assertEqual([d[i].machine for i in (3, 2, 4)], ["a", None, None])
+        self.assertEqual(self.decide(jobs[1:], [host()])[2].machine, "a")
 
     def test_background_work_holds_no_machine_that_could_go(self):
         m, fixed = host(), host("fixed")

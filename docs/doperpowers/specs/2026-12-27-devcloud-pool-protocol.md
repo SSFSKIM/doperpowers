@@ -71,7 +71,7 @@ Answers the client reads:
     Job      {"id", "state", "unknown": <bool>, "project", "worktree", "commit", "dirty", "name", "command", "by", "asked": <needs as submitted>,
               "needs": <needs as used>, "limit_s", "background", "once", "first": <bool>, "on", "after", "in", "out",
               "submitted", "attempt", "machine", "granted", "began", "ended", "doing", "use", "end": End or null, "why": <of cancelled and lost>,
-              "workspace": {"id", "fresh", "from"} or null, "outputs": [<path>…],
+              "workspace": {"id", "fresh", "from", "copied_gb"} or null, "outputs": [<path>…],
               "reason": Reason or null, "estimate": {"start", "end"} or null, "rerun_of_unknown_end": <bool>}
     Machine  {"name", "state", "heard": <unix>, "reachable": <bool>, "projects": [...] or "all" , "permissions": {"start", "stop", "delete"}, "ssh",
               "facts", "now", "running": [<job>…], "granted": [<job>…]}
@@ -89,7 +89,7 @@ the coordinator for an hour and for `<name>/<store id>` as principal, and where 
 runner reports no `login`.
 
 A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
-directory as a tar stream with names relative to it. For a
+directory as a tar stream with names relative to it; with `Accept-Encoding: zstd` both may come compressed (`Content-Encoding`). For a
 path that was not kept but may still be, `ticket` answers `202 {"code": "keeping"}` and asks the runner to keep it; ask again. For one that cannot be
 had, `410` with the reason.
 
@@ -120,7 +120,7 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
                    "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5, "kept_gpu_gb": 3.0}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
-                   "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
+                   "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398, "copied_gb": 1.2}, "grant": Grant (full reports only)}]}
 
 `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
 a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less, settled once, for a job that had

@@ -16,6 +16,9 @@ RUNNER, LOCK = "devcloud-pool-runner.service", hold.UNIT
 WHERE = pathlib.Path.home() / ".config/systemd/user"
 DELEGATION = ("/etc/systemd/system/user@.service.d/devcloud-pool.conf",
               "# lets a user's services share the processors by weight\n[Service]\nDelegate=cpu cpuset io memory pids\n")
+WINDOWS = ("/etc/sysctl.d/91-devcloud-pool-tcp.conf",
+           "# devcloud pool: machines of other continents are 140 ms and more away, where Linux's usual 6 MB are 20 MB/s\n"
+           "net.ipv4.tcp_rmem = 4096 131072 67108864\nnet.ipv4.tcp_wmem = 4096 65536 67108864\n")
 
 DELIVER_S = 60
 
@@ -80,6 +83,10 @@ def install(config_path):
         done = tell(["sudo", "-n", "sh", "-c", f"mkdir -p {os.path.dirname(path)} && cat > {path} && systemctl daemon-reload"], text)
         if done.returncode:
             notes.append(f"processors are not shared by weight here, which needs root to write {path}")
+    path, text = WINDOWS
+    if not (pathlib.Path(path).exists() and pathlib.Path(path).read_text() == text) and tell(
+            ["sudo", "-n", "sh", "-c", f"cat > {path} && sysctl -q -p {path}"], text).returncode:
+        notes.append(f"outputs from far machines come slowly, which needs root to write {path}")
     wanted = units(config_path)
     try:
         WHERE.mkdir(parents=True, exist_ok=True)
@@ -120,10 +127,10 @@ def uninstall(config_path):
                 tell(["systemctl", "--user", "disable", "--now", name])
                 (WHERE / name).unlink()
         tell(["systemctl", "--user", "daemon-reload"])
-        path, text = DELEGATION
-        if pathlib.Path(path).exists() and pathlib.Path(path).read_text() == text and tell(
-                ["sudo", "-n", "sh", "-c", f"rm {path} && systemctl daemon-reload"]).returncode:
-            notes.append(f"{path} is still there: it needs root")
+        for path, text in (DELEGATION, WINDOWS):
+            if pathlib.Path(path).exists() and pathlib.Path(path).read_text() == text and tell(
+                    ["sudo", "-n", "sh", "-c", f"rm {path} && systemctl daemon-reload"]).returncode:
+                notes.append(f"{path} is still there: it needs root")
     stop_plain(config_path)
     until = time.monotonic() + 20
     while record.locked(config_path.parent / "store/lock"):

@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS attempts(
  job INTEGER, attempt INTEGER, machine TEXT, incarnation TEXT, generation INTEGER, granted REAL,
  grant_body JSON, state TEXT, report JSON, use JSON, end JSON, PRIMARY KEY(job, attempt));
 CREATE INDEX IF NOT EXISTS owned ON attempts(machine, state);
+CREATE INDEX IF NOT EXISTS begun ON attempts(machine, granted);
 CREATE TABLE IF NOT EXISTS keeps(job INTEGER, path TEXT, until REAL, PRIMARY KEY(job, path));
 CREATE TABLE IF NOT EXISTS projects(project TEXT PRIMARY KEY, pool_toml TEXT);
 CREATE TABLE IF NOT EXISTS first_windows(project TEXT, until REAL, why TEXT, by TEXT);
@@ -365,9 +366,15 @@ class Store(fleet.Fleet):
         if unknown:
             job["state"] = "unknown"
         job.update(first=s["project"] in windows, began=r.get("began"), doing=r.get("doing", ""),
-                   use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []),
+                   use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []) + self._held_here(row, r, now),
                    rerun_of_unknown_end=bool(row["reruns"]), reruns=row["reruns"], unknown=unknown)
         return job
+
+    def _held_here(self, row, report, now):
+        """Its outputs that its machine has sent here to have room, and has no more."""
+        gone = report.get("not_kept") or {}
+        return [r[0] for r in self._run("SELECT path FROM kept WHERE job=? AND attempt=? AND until>? ORDER BY path", row["id"], row["attempt"], now)
+                if r[0] in gone] if gone else []
 
     def _job(self, job):
         now = self.clock()
@@ -830,7 +837,7 @@ class Store(fleet.Fleet):
 
     def _ticket(self, row, path):
         job, n, machine = row["id"], row["attempt"], row["machine"]
-        expires = int(self.clock()) + 600
+        expires = int(self.clock()) + wire.TICKET_S
         self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
         if row["state"] not in wire.FINAL:
             return None
@@ -1021,9 +1028,18 @@ class Store(fleet.Fleet):
             workspaces = [dict(w, busy=True) if held.get((m["name"], w["id"]), 0) is None else w
                           for w in m["workspaces"] or []]
             yield Machine(m["name"], facts, m["load"] or {}, projects, cfg["state"],
-                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]),
+                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]), emptied=self._emptied(m["name"]),
                           reserved={ws for host, ws in held if host == m["name"]}, ready=ready, away=away,
                           goes=bool(cfg.get("cloud") and (cfg["permissions"].get("stop") or cfg["permissions"].get("delete"))))
+
+    def _emptied(self, machine):
+        since = 0
+        for granted, alone in self._run("SELECT a.granted,json_extract(j.submission,'$.needs.alone') FROM attempts a JOIN jobs j ON j.id=a.job "
+                                        "WHERE a.machine=? ORDER BY a.granted DESC,a.rowid DESC", machine):
+            if not alone:
+                break
+            since = granted
+        return since
 
     def tick(self):
         with self._tx():

@@ -647,6 +647,14 @@ class Outputs(Fleet):
         later = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
 
+    def test_an_output_that_its_machine_sent_away_for_room_comes_from_the_coordinator(self):
+        name, g, token, end = self.sent()
+        end |= dict(outputs=["tree"], not_kept={"build/a b": "kept until then", "none": "there was no such path"})
+        self.go(10, end)
+        self.assertEqual(self.store.job(g["job"])["outputs"], ["tree", "build/a b"])
+        self.assertIn("/out/", self.store.ticket(g["job"], "build/a b")["url"])
+        self.assertFalse(self.store.ticket(g["job"], "build/a b")["url"].startswith("http://10.0.0.9"))
+
     def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):
         name, g, token, end = self.sent()
         self.store.machine(dict(state="draining"), name)

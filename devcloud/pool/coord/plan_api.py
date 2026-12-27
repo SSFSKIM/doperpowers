@@ -36,6 +36,7 @@ class Machine:
     reserved: set = field(default_factory=set)  # also continuations waiting for other jobs
     ready: float | None = None  # on its way up: until when, about; its facts are those of its kind
     goes: bool = False  # the pool switches it off when it is idle
+    emptied: float = 0  # since when nothing but exclusive jobs started there, one after the other; 0: something else did last
     away: tuple | None = None  # (what to say, whether it can come back by itself): off, or on its way there
 
 

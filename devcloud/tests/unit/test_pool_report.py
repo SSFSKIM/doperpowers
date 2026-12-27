@@ -425,6 +425,16 @@ class Told(Record):
         self.assertIn("graphics cards: 2 jobs had one for 2h in all and used 50% of its time; for 50m nothing of theirs was", text)
         self.assertIn("    1 films 0 (s1): 50m of 1h", text)
 
+    def test_what_was_copied_between_machines(self):
+        self.machine("one", on=[(0, 10 * H)])
+        for k, gb in enumerate((8, 4.5, .2)):
+            job = self.job("one", k * H, (k + 1) * H, name="films" if k < 2 else "small")
+            self.store.db.execute("UPDATE attempts SET report=json_object('workspace',json_object('copied_gb',?)) WHERE job=?", (gb, job))
+        self.assertEqual([(m["name"], m["gb"], m["runs"]) for m in self.report()["copied"]["most"]], [("films", 12.5, 2), ("small", .2, 1)])
+        text = self.text("--since", "1d")
+        self.assertIn("copied: 13 GB of outputs went from machine to machine", text)
+        self.assertIn("    films (s1): 12.5 GB in 2 runs", text)
+
     def test_starts_that_all_failed_are_told_without_any_machine(self):
         self.machine("big-1", kind="big", power="gone")
         self.put("changes", id=9, machine="big-1", what="create", made=T0, ended=T0 + M, state="failed", error="quota: none", step={}, why="")

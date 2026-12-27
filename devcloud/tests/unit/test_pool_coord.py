@@ -161,6 +161,16 @@ class TestRecord(Pool):
         self.report()
         self.assertEqual(self.states(g["job"]), ["granted"])
 
+    def test_since_when_a_machine_has_run_exclusive_jobs_only(self):
+        seen = []
+        self.store.planner = lambda now, jobs, machines, history: seen.append(machines[0].emptied) or choose(now, jobs, machines, history)
+        alone = dict(cores=1, gb=6, gpu=False, gpu_gb=None, alone=True, risky=False, os="linux")
+        first = self.now
+        for needs in ({}, dict(needs=alone), dict(needs=alone), {}, {}):
+            self.report(ended(self.grant(**needs)))
+            self.now += 10
+        self.assertEqual(seen, [0, 0, first + 10, first + 10, 0])
+
     def test_what_the_machine_says_it_keeps_for_a_job_is_kept(self):
         grant, second = self.grant(), self.submit()
         self.assertEqual(self.states(second), ["queued"])

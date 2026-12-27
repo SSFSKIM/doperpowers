@@ -17,6 +17,7 @@ REPORT_S = 5                # a runner reports at least this often
 WAIT_S = 25                 # how long a request is held open
 KEEP_ENDED_S = 7 * 86400    # a runner keeps an ended attempt's record this long after it was acknowledged
 KEEP_OUTPUT_S = 3 * 86400   # and its outputs this long
+TICKET_S = 600             # how long a leave to read an output holds
 FINAL = ("finished", "cancelled", "lost")
 STATES = ("queued", "granted", "running", *FINAL)
 ENDS = ("exit", "cancelled", "memory", "room", "machine-memory", "limit", "gpu-fault", "interrupted")

@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import socket
 import tarfile
@@ -202,7 +203,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """An output of a machine that is about to go, onto this disk."""
         store = self.server.store
         target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"])
-        aside = target.with_name(target.name + ".part")
+        aside = target.with_name(f"{target.name}.{secrets.token_hex(4)}.part")      # another request may bring the same
         until, tar, mode = float(query["until"]), int(query["tar"]), int(query["mode"], 8)
         server = self.server
         with server.room:
