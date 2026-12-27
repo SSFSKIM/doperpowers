@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
@@ -396,6 +397,35 @@ class Moves(unittest.TestCase):
         self.assertEqual(sorted(set(J.points()) - set(first)), [], "points no scenario passes")
         self.all([Case(n, *SCENARIOS[n], fault="%s:%s" % (p, how)) for p, n in sorted(first.items())
                   for how in ("kill", "raise", "pause=")])
+
+
+class SlowWord(unittest.TestCase):
+    """B's word, from a machine that takes long to answer."""
+
+    def proven(self, takes):
+        self.asked = 0
+
+        class A:
+            rec = {"peer": {"machine": "b"}}
+            cancelled = staticmethod(lambda: None)
+            judge = staticmethod(lambda proof: "")
+
+            @staticmethod
+            def far(verb, timeout):
+                time.sleep(takes(self.asked))
+                self.asked += 1
+                return {"state": "ready", "proof": {"session": S}, "age": 0.0}
+        with unittest.mock.patch.dict(W.TIMES, {"poll": 0.01, "proof_age": 0.15, "link_wait": 0.6}):
+            return W.Source.await_proof(A)
+
+    def test_an_old_word_is_asked_for_again(self):
+        got = self.proven(lambda n: 0.2 if n < 2 else 0)
+        self.assertEqual((got["proof"], self.asked), ({"session": S}, 3))
+
+    def test_and_not_for_ever(self):
+        with self.assertRaisesRegex(J.Refused, "was old each time it came"):
+            self.proven(lambda n: 0.2)
+        self.assertLess(self.asked, 9)
 
 
 if __name__ == "__main__":

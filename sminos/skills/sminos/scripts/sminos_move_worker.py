@@ -773,8 +773,10 @@ class Source(Worker):
                 "main": ["Why it was given up: %s." % undone.rstrip(".")] if undone else []}
 
     def await_proof(self):
-        """B's word that the session is up there and held, and that it is the one that stopped here."""
+        """B's word that the session is up there and held, and that it is the one that stopped here. One that was so long on
+        its way that the commit could not rest on it is asked for again, for as long as a lost link is waited for."""
         began = heard = time.monotonic()
+        slow = None
         while True:
             self.cancelled()
             asked = time.time(), time.monotonic()
@@ -791,7 +793,14 @@ class Source(Worker):
             if got.get("state") not in ("receiving", "ready"):
                 raise Refused("%s gave the move up (%s)" % (self.rec["peer"]["machine"], got.get("state")))
             proof = got.get("proof")
-            if got["state"] == "ready" and proof and not got.get("parked") and got["age"] < TIMES["proof_age"] / 2:
+            if got["state"] == "ready" and proof and not got.get("parked"):
+                slow = slow or heard
+                old = got["age"] + max(time.time() - asked[0], time.monotonic() - asked[1]) > TIMES["proof_age"] * 2 / 3
+                if old and time.monotonic() - slow > TIMES["link_wait"]:
+                    raise Refused("%s's word that it holds the session was old each time it came" % self.rec["peer"]["machine"])
+                if old:
+                    time.sleep(TIMES["poll"])
+                    continue
                 wrong = self.judge(proof)
                 if wrong:
                     raise Refused("what came up on %s is not the session as it stopped here: %s"
