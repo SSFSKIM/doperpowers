@@ -87,7 +87,8 @@ while the ledger cannot be read. An app told `not-received` tombstones the
 op (`tombstone`), so a late copy is refused; claiming and tombstoning are one
 transition, under one lock with `flight`, so an op held by a worker or
 claimed is never tombstoned and a tombstoned one never runs. `sminos
-rpc-query` prints the ledger file's view of an op, without `flight`.
+rpc-query` prints the ledger file's view of an op, without `flight` and
+without what a session said of a send since.
 
 What an outcome's code says of the act: `unconfirmed`, that it may have run
 and nobody here can say (a command or a decision its bridge took and did not
@@ -204,7 +205,12 @@ the bridge drops a key at or below its mark. It answers `{entered, uuid}`
 from the stream subscribed before the post, `refused-delivery` with the
 bridge's reason, or, after SEND_WAIT_S without either, `{submitted: true}`;
 a `duplicate` to its fresh key fails `duplicate`. A claim left by a stop is
-answered from the child's kept answer, as a steer's is.
+answered from the child's kept answer, as a steer's is. A send answered
+`{submitted: true}` is asked of again (`query`; `sends-entered` in the hello
+says so): the child keeps the bridge's later word on its key, so the query's
+outcome is `{entered, uuid}` or the refusal once there is one
+(delivery_fate). The ledger's own entry stays as it was answered, and no
+second `rpc-result` goes up.
 
 Checks 1-6 and the ledger's lookup run on the uplink's main thread, which
 alone may call sminos (its caches are module globals); the digest, the kind,
@@ -288,7 +294,7 @@ RL10_RPC_NAMES = ("steer", "interrupt", "answer", "decide", "model", "compact", 
                   "command", "btw", "stop-agent", "tell", "media", "send") + RECORD
 SEND_TEXT_MAX = 65536     # O9 §E `send`: a person's message, in characters (MAWS bounds a typed prompt at 65,536)
 SEND_WAIT_S = 10          # how long a send waits for its key's `delivered` outcome before it answers `submitted`
-SEND_WRITER = "rl10-send"  # a send's delivery key: no log writer (each is `<machine>/…`, `hub/…` or `legacy/…`)
+SEND_WRITER = bridge.SEND_WRITER   # a send's delivery key, whose fate the bridge's child keeps
 SENDS_FILE = "sends.json"  # daemon/: the last seq reserved per session under SEND_WRITER
 SENDS_PRUNE_S = 3600      # how often, at most, a reserve drops the sends.json entries of sessions gone
 SLASH_RE = re.compile(r"[\s\ufeff]*/")   # a slash command, read behind leading whitespace as the endpoint grades it
@@ -1105,13 +1111,15 @@ class Rpcs:
     # ---------------------------------------------------- RL4's query and tombstone
 
     def query(self, op, op_created=None, peer=None):
-        """What became of an op (RL4's `query`; `peer` scopes to `peer:<ref>:<opId>`)."""
+        """What became of an op (RL4's `query`; `peer` scopes to `peer:<ref>:<opId>`):
+        of a send answered `submitted`, what its session said since (send_since)."""
         key = scope_op(op, peer)
         with self.op_lock:
             if not self.ledger.readable():
                 return {"state": "unavailable"}
             e = self.ledger.get(key)
-            return {**ledger_view(e, key in self.flight, op_created, self.clock()), **self.bound(key, e)}
+            view = {**ledger_view(e, key in self.flight, op_created, self.clock()), **self.bound(key, e)}
+        return send_since(key, e, view)
 
     def bound(self, op, entry):
         """The op's binding (O12 M7), which `query` and `tombstone` answer so
@@ -2439,15 +2447,36 @@ def delivery_taken(out, seq):
 def delivery_answered(out, sid, seq):
     """A send's outcome without its stream (past SEND_WAIT_S, or read back
     after a stop from the answer the child kept): as the bridge answered
-    the `deliver`, a refusal the child kept for its key `refused-delivery`,
-    else `{submitted: true}`."""
+    the `deliver`, else the fate the child kept for its key, else
+    `{submitted: true}`."""
     taken = delivery_taken(out, seq)
     if taken is not None:
         return taken
-    for r in bridge.load_kept(sid).get("refused") or []:
-        if r["key"] == {"writer": SEND_WRITER, "seq": seq}:
+    return delivery_fate(out, bridge.load_kept(sid), seq) or done({"submitted": True})
+
+
+def delivery_fate(out, kept, seq):
+    """The bridge's last word on a send's key, as its child keeps it
+    (bridge.load_kept): refused, or entered; None where it kept none."""
+    key = {"writer": SEND_WRITER, "seq": seq}
+    for r in kept.get("refused") or []:
+        if r["key"] == key:
             return delivery_refused(r, out)
-    return done({"submitted": True})
+    for r in kept.get("entered") or []:
+        if r["key"] == key:
+            return done({"entered": True, "uuid": r["uuid"]})
+    return None
+
+
+def send_since(op, e, view):
+    """A query's answer (`view`) of the ledger's entry `e`, with a send left
+    `submitted` answered by what its session said since; as it was where the
+    child kept nothing of it, or is not one's that keeps it (an older one)."""
+    if view.get("outcome") != done({"submitted": True}) or e.get("rpc") != "send" or type(e.get("send_seq")) is not int:
+        return view
+    kept = bridge.load_kept(e["session"])
+    fate = delivery_fate((kept.get("rpcs") or {}).get(op) or {}, kept, e["send_seq"])
+    return view if fate is None else {**view, "outcome": fate}
 
 
 class DeliveryStream:
