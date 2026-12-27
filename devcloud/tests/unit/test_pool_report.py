@@ -66,7 +66,7 @@ class Record(unittest.TestCase):
                  grant_body=dict(gpu=0 if needs["gpu"] else None), **(dict(end=end) if ended and why else {}))
         if ended and why == "exit":
             self.put("use_history", job=job, project=project, name=name, seconds=ended - granted, machine=machine, cores=(peak or (cores, gb))[0],
-                     gb=(peak or (cores, gb))[1], gpu=0, gpu_gb=0)
+                     gb=(peak or (cores, gb))[1], gpu=0, gpu_gb=0, exit=0)
         for made, decision in waits:
             self.put("decisions", made=T0 + made, job=job, decision=dict(dict(job=job, machine=None, alternatives=[]), **decision))
         return job
