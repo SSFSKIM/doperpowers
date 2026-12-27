@@ -31,9 +31,12 @@ off.
 
 **The lease.** The session's hold is renewed by a thread (`Lease`). It is lost
 when a renewal began later than the hold's life after the last one, by either
-clock (a sleeping machine stops one of them), and a lost lease undoes: the
-loops may have gone on. The stop itself compares the last rows once more
-(rest.stop), so a worker paused between the two cannot stop a session at work.
+clock (a sleeping machine stops one of them): the loops may have gone on, so
+the session is held anew and brought to rest again (`Source.holds_on`), at
+most `HOLDS` times, then the move is undone. A machine short of memory stands
+still for longer than a hold lasts now and then. The stop itself compares the
+last rows once more (rest.stop), so a worker paused between the two cannot
+stop a session at work.
 A session that moved again before the stop, or that the stop let run on, is
 waited for again (`Source.stop`): that alone is no reason to undo.
 
@@ -123,7 +126,7 @@ TIMES = {
 TIMES.update(json.loads(os.environ.get("SMINOS_MOVE_TIMES") or "{}"))
 PASS_BYTES = 64 << 20
 PASSES = 6
-HOLDS = 3                    # times the session is brought to rest before its unwritten rows call the move off
+HOLDS = 3                    # times the session is brought to rest before its unwritten rows, or a hold not renewed, call the move off
 STOPS = 3                    # times the stop is begun before its refusal calls the move off
 STUCK_AT = 5                 # the failed rounds of a way back after which its asker is told
 LOCK_FD = 3                  # the journal's lock as `duty` hands it over
@@ -507,6 +510,7 @@ def other_options(proof, options):
 
 class Source(Worker):
     wake = lease = waits = None
+    lapses = 0
     carried_at, gone = 0.0, 0   # when the copy was last said to be how far, and what this try of it has sent
 
     def run(self):
@@ -689,6 +693,19 @@ class Source(Worker):
         self.lease, self.stall = lease, None
         lease.start()
 
+    def holds_on(self):
+        """Whether the session has been held all the while; held anew where that is not sure."""
+        try:
+            self.lease.check()
+            return True
+        except Refused as e:
+            self.lapses += 1
+            if self.lapses == HOLDS:
+                raise
+            print("%s it is held again: %s" % (time.strftime("%H:%M:%S"), words_of(e)), flush=True)
+        self.hold()
+        return False
+
     def come_to_rest(self):
         """Until every loop is at rest, and at most until the time is over that `rest` gave it."""
         tries, still = 1, None
@@ -715,7 +732,9 @@ class Source(Worker):
 
     def at_rest(self):
         """The session as it stands at rest, or None while it does not, or no longer may."""
-        self.lease.check()
+        if not self.holds_on():
+            self.unwritten = self.stalling = False
+            return None
         got = self.P.rest.state(self.s, self.op) or {}
         waits = got.get("waits_for") or ()
         self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
@@ -771,7 +790,9 @@ class Source(Worker):
                 j.to("stopping", **now)
             else:
                 j.save("stopping", at={**j.rec["at"], "stopping": time.time()}, **now)
-            self.lease.check()
+            if not self.holds_on():
+                self.come_to_rest()
+                continue
             tries += 1
             try:
                 self.call("rest.stop", s, op)

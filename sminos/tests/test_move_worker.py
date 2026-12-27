@@ -450,6 +450,27 @@ class SlowWord(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "gone"):
             self.carries(5, 0.06, 8)
 
+    def test_a_hold_not_renewed_in_time_is_taken_again(self):
+        """The machine stood still for longer than the hold lasts, while nothing was stopped yet."""
+        w, held = W.Source.__new__(W.Source), []
+        w.j = unittest.mock.Mock(op="0" * 16)
+
+        def hold():
+            held.append(1)
+            w.lease = W.Lease(lambda: None)
+        w.hold = hold
+        hold()
+        with unittest.mock.patch.dict(W.TIMES, {"ttl": 0.05}), unittest.mock.patch("builtins.print"):
+            self.assertTrue(w.holds_on())
+            for _ in range(W.HOLDS - 1):
+                time.sleep(0.08)
+                self.assertIsNone(w.at_rest())
+                self.assertTrue(w.holds_on())
+            time.sleep(0.08)
+            with self.assertRaisesRegex(J.Refused, "not renewed in time"):
+                w.at_rest()
+        self.assertEqual(len(held), W.HOLDS)
+
     def test_a_look_is_as_old_as_its_answer(self):
         ran = []
         aside = W.Aside(lambda: (time.sleep(0.2), ran.append(1)))
