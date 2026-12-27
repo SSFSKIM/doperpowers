@@ -212,6 +212,14 @@ class Placement(unittest.TestCase):
         self.assertEqual(until(800, [30, 60, 90], limit=900), 100)
         self.assertEqual(until(200, [30, 900, 1000, 1100], name="other"), 800)      # its own were none so long: the project's
 
+    def test_a_new_name_is_expected_to_take_what_the_project_s_jobs_take_and_not_its_limit(self):
+        a, b = host(), host("b")
+        a.now["load_cores"] = 4
+        jobs = [active(job(1, cores=8, seconds=50), machine="b"), job(2, cores=8, seconds=7200)]
+        self.assertEqual(self.decide(jobs, [a, b])[2].machine, None)            # half as long again of two hours is worse than 20 s
+        runs = [History("p", "x", s, "a", 1, 1) for s in (10, 20, 60)]
+        self.assertEqual(self.decide(jobs, [a, b], runs)[2].machine, "a")
+
     def test_the_own_checkout_else_the_one_left_alone_longest(self):
         a = host()
         a.workspaces = [workspace() | dict(id=f"w{n}", job=n, worktree=tree) for n, tree in ((5, "x"), (3, "y"), (9, "z"), (4, "tree"), (6, "tree"))]

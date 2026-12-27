@@ -6,7 +6,7 @@ The places in the future are also the explanation and ETA sent to the client.
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from statistics import median
+from statistics import mean, median
 
 from ..wire import UNHEARD_S
 from .plan_api import Decision, Job, Machine
@@ -35,7 +35,13 @@ class _Forecast:
     def estimate(self, job):
         s = job.submission
         key = (s["project"], s.get("name") or s["command"])
-        seconds = self.length.get(key) or s.get("limit_s") or self.length.get(key[0], 120)
+        seconds, limit = self.length.get(key), s.get("limit_s")
+        if not seconds:
+            # A limit is there for the worst case: Palladion's were some twenty times what the jobs took. And of what isn't known the
+            # mean, not the median: a few long ones are what a slow machine would cost.
+            runs = self.runs.get(key[0], ())
+            usual = mean(runs) if len(runs) >= 3 else None
+            seconds = min(usual, limit) if usual and limit else usual or limit or self.length.get(key[0], 120)
         # Limit only the forecast: even a finite time limit can round to an empty
         # span or overflow on a busy host when multiplied by the slowdown.
         seconds = min(2 ** 31, max(1, seconds))
