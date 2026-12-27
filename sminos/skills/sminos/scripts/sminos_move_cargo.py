@@ -884,7 +884,8 @@ def weigh(source, found, said, only=None):
         if only is not None and u["key"] not in only:
             continue
         there, shut = said["units"][u["key"]], unreadable(u, listed(found, u))
-        bad = [(p, "may not be read") for p in shut] + [(at(u["path"], rel), "cannot be looked at there") for rel in there["closed"]]
+        bad = [(p, "is a link here, and the copy would not follow it" if u["shape"] == "tree" and p == src_of(u) and os.path.islink(p)
+                else "may not be read") for p in shut] + [(at(u["path"], rel), "cannot be looked at there") for rel in there["closed"]]
         if there["odd"]:
             bad.append((u["path"], "is there, and is no folder of its own"))
         if not there["writable"] and not there["there"]:
@@ -922,7 +923,7 @@ def weigh(source, found, said, only=None):
             refuse(key, name, why)
         if there["registered"]:
             refuse(key, w["path"], "is registered in the clone there and its folder is gone", "git -C %s worktree prune" % top)
-        if there["tips"] and not gitside.existing(w["repo"], there["tips"]):
+        if there["tips"] and not gitside.related(w["repo"], there["tips"]):
             refuse(key, top, "is another repository there: the two have no commit in common")
     return refused, dropped
 

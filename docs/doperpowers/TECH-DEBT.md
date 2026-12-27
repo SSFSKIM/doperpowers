@@ -1192,3 +1192,14 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 ## A session at rest, its gate and its revival (`sminos_move_rest.py`, `sminos_move_gate.py`, `hooks/mods/move-gate.tsx`)
 
 - **T3** — a background command that ends in the moment between its process's exit and the engine's record of it, with the stop's look falling there, is named to nobody: no process, no notice, its ledger still "running". Left because the moment is milliseconds, and a rule that tells of every such entry would also speak of old ones the ledger never closed. **Trigger:** an agent found waiting after a move for a command that is over.
+
+## A moved session's cargo and worktrees (`sminos_move_{wire,find,git,landing,cargo}.py`)
+
+- **T3** — a crash between writing down that a git setting is about to be set and setting it, with the same value set by hand before the move is taken back: that value is unset. Left because it needs a crash and a coincidence in one step. **Trigger:** seen once.
+- **T3** — after a crash in the middle of the placing, a write of the same size and with its time put back, to a file moved aside before the crash, is not noticed: its mark after the rename was not written down yet. **Trigger:** seen once.
+- **T3** — a branch update is judged against all worktrees of the move, not only the one the branch belongs to: a second worktree of the same move, switched by hand to that very branch in the moments the session is put in place, would have its branch moved under it. **Trigger:** the next change to the ref steps.
+- **T3** — a shallow clone at the destination is not asked whether it is the same project, since it promises no history to compare: an unrelated shallow clone at the very same path would take the commits. **Trigger:** seen once.
+- **T3** — a session's own folder that is a link at the source refuses the move, instead of coming as a link and what it leads to. **Trigger:** somebody who keeps one so.
+- **T3** — a clone under a folder the far end may not read is said to be "not cloned there" (`os.path.isdir` does not tell the two apart). The move is refused either way. **Trigger:** the wording misleading somebody.
+- **T3** — one unreadable record in `$SMINOS_HOME/moves/known/` refuses every session's move from that machine, since it may be about any of them; the refusal names the file. **Trigger:** seen once.
+- **T3** — a `--plugin-dir` that is a checkout existing at the destination gets the files it lacks there, untracked; nothing of its own is changed. **Trigger:** such files taken for the checkout's own.

@@ -17,6 +17,7 @@ import subprocess
 from sminos_move_wire import ABSENT, Refused
 
 TIMEOUT = 600
+HISTORY = {"commit", "tag"}
 OID = re.compile(r"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
 ZERO = re.compile(r"0+")
 # What a git command that changes nothing rewrites in a worktree's own folder: no sign that somebody worked there.
@@ -179,6 +180,11 @@ def named_objects(gitdir):
     return {o for o in out if not ZERO.fullmatch(o)}
 
 
+def related(common, tips):
+    """Whether some of the other clone's tips are history of this one: an equal file may lie in any two."""
+    return bool(set(existing(common, tips).values()) & HISTORY)
+
+
 def existing(common, oids):
     """{oid: type} of those the clone has."""
     oids = sorted(oids)
@@ -282,11 +288,11 @@ def tips(common, theirs):
     if os.path.exists(os.path.join(common, "shallow")):
         return []
     ours = named(common)
-    has = set(existing(common, set(theirs) - ours))
+    has = {o for o, kind in existing(common, set(theirs) - ours).items() if kind in HISTORY}
     if has and not whole(common, has):
         has = set()
     if not has and not ours & set(theirs):
-        has = set(git(common, "rev-list", "--max-parents=0", "HEAD", ok=(0, 128)).decode().split())   # 128: no commit yet
+        has = set(git(common, "rev-list", "--max-parents=0", "--all").decode().split())
     return sorted(ours | has)
 
 

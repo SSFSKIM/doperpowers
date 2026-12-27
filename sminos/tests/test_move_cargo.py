@@ -1864,20 +1864,83 @@ class CannotTell(Case):
         mine = self.B.at("mine")
         write(os.path.join(mine, "deep", "work"), "somebody's\n")
         write(os.path.join(mine, "f"), "somebody's\n")
+        spots = [self.rig.there(p) for p in (self.path[:-len(".jsonl")], self.w, self.job)]
+        shutil.copytree(spots[2], os.path.join(mine, "job"))   # moved by hand, and a link left there
+        os.chmod(mine, 0o711)
         before = snapshot(mine)
-        spots = [self.rig.there(p) for p in (self.path[:-len(".jsonl")], self.w, os.path.join(self.job, "tmp"))]
         for spot in spots:
             shutil.rmtree(spot)
-            os.symlink(mine, spot)
+            os.symlink(mine + "/job" * (spot == spots[2]), spot)
         with self.B.here():
             said = dict(cargo.take_back(OP)["aside"])
-        self.assertEqual(before, snapshot(mine))
-        self.assertEqual([mine] * 3, [os.readlink(said[spot]) for spot in spots])
+        self.assertEqual((before, 0o711), (snapshot(mine), os.stat(mine).st_mode & 0o777))
+        self.assertEqual([mine, mine, mine + "/job"], [os.readlink(said[spot]) for spot in spots])
         os.makedirs(os.path.dirname(spots[0]), exist_ok=True)
         os.symlink(mine, spots[0])
         with self.A.here():
             cargo.unfence(SESSION, OP)
         self.assertIn("no folder of its own", " ".join(r["why"] for r in self.plan()["refused"]))
+
+    def test_a_link_in_a_folder_that_stood_there_and_again(self):
+        self.there()
+        self.settle()
+        write(os.path.join(self.rig.there(self.job), "tmp/deep/note"), "worked on at B\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        self.arrive(OP2, back=True)
+        deep, mine = os.path.join(self.job, "tmp/deep"), self.A.at("mine")
+        os.rename(deep, mine)
+        os.symlink(mine, deep)
+        save = landing.Landing.save
+        with self.A.here():
+            for cut in (True, False):
+                with mock.patch.object(landing.Landing, "save", lambda l, state=None: self.cut() if cut and state == "back" else save(l, state)):
+                    try:
+                        said = dict(cargo.take_back(OP2)["aside"])
+                    except KeyboardInterrupt:
+                        pass
+        self.assertEqual(mine, os.readlink(said[deep]))
+        self.assertEqual((b"work\n", b"worked on at B\n"), (read(os.path.join(deep, "note")), read(os.path.join(mine, "note"))))
+
+    def cut(self):
+        raise KeyboardInterrupt
+
+    def test_a_file_changed_at_both_ends_and_by_the_start_too(self):
+        self.there()
+        self.settle()
+        note = os.path.join(self.job, "tmp/deep/note")
+        write(self.rig.there(note), "B's\n")
+        write(note, "A's\n")
+        self.copy(OP2, back=True)
+        self.depart(OP2, back=True)
+        self.arrive(OP2, back=True)
+        write(note, "the start's\n")
+        save = landing.Landing.save
+        with self.A.here():
+            with mock.patch.object(landing.Landing, "save", lambda l, state=None: self.cut() if state == "back" else save(l, state)), \
+                    self.assertRaises(KeyboardInterrupt):
+                cargo.take_back(OP2)
+            said = dict(cargo.take_back(OP2)["aside"])
+        self.assertEqual((b"A's\n", b"the start's\n"), (read(note), read(said[note])))
+
+    def test_what_came_and_is_gone_or_a_folder_now(self):
+        self.there()
+        path = self.rig.there(self.path)
+        shutil.rmtree(self.rig.there(self.job))
+        os.unlink(path)
+        write(os.path.join(path, "inside"), "work\n")
+        with self.B.here():
+            said = dict(cargo.take_back(OP)["aside"])
+            self.assertEqual(b"work\n", read(os.path.join(said[path], "inside")))
+        with self.A.here():
+            cargo.final(SESSION, OP, Link(self.B))
+        self.arrive()
+
+    def test_a_link_for_a_folder_of_the_sessions_refuses(self):
+        write(self.A.at("elsewhere", "x"), "x")
+        os.makedirs(os.path.join(self.A.config, "file-history"), exist_ok=True)
+        os.symlink(self.A.at("elsewhere"), os.path.join(self.A.config, "file-history", SESSION))
+        self.assertIn("is a link here", " ".join(r["why"] for r in self.plan()["refused"]))
 
     def test_a_folder_nobody_can_look_through_is_kept_whole(self):
         self.there()
@@ -1920,6 +1983,8 @@ class CannotTell(Case):
             cargo.settle(OP)
             self.assertIsNone(landing.known_of(unit, SESSION))
             self.assertEqual(["", SESSION], landing.known_of(unit)["sessions"])
+            write(landing.known_file(unit) + ".1.tmp", "{")   # a write that was cut
+            self.assertEqual([self.rig.there(self.w)], list(cargo.finding.brought(SESSION)))
 
     def test_a_clone_that_is_newer_or_went_another_way_is_the_same_project(self):
         def on(m, name):
@@ -1940,6 +2005,10 @@ class CannotTell(Case):
         said = self.plan()
         self.assertEqual([], said["refused"])
         self.assertLess(said["worktrees"][0]["commits_bytes"], 3000)
+        with self.B.here():
+            git(self.B.repo, "checkout", "-q", "--orphan", "pages")
+            git(self.B.repo, "commit", "-qm", "pages")
+        self.assertEqual([], self.plan()["refused"])
         self.move()
         self.same_tree(self.w, but=[".git"])
 
@@ -1950,6 +2019,10 @@ class CannotTell(Case):
             write(os.path.join(self.B.repo, "x"), "another\n")
             git(self.B.repo, "add", "-A")
             git(self.B.repo, "commit", "-qm", "another")
+            write(os.path.join(self.B.repo, "README"), "hello\n")
+            git(self.B.repo, "add", "-A")
+        with self.A.here():
+            git(self.A.repo, "tag", "a-file", "HEAD:README")   # a file the two happen to have both
         self.assertIn("no commit in common", " ".join(r["why"] for r in self.plan()["refused"]))
 
     def test_launch_files_in_either_spelling(self):
@@ -1973,6 +2046,34 @@ class CannotTell(Case):
         self.arrive()
         self.same_tree(self.w, but=[".git"])
         self.same_tree(share)
+
+    def test_a_plugin_folder_and_what_is_named_in_it(self):
+        plug = self.A.at("plug")
+        settings = write(os.path.join(plug, "s.json"), "{}")
+        write(os.path.join(plug, "p.json"), "{}")
+        self.flags("--plugin-dir", plug, "--settings", settings)
+        write(self.rig.there(settings), "another")
+        self.assertEqual([settings], [r["path"] for r in self.plan()["refused"]])
+        shutil.rmtree(self.rig.there(plug))
+        self.there()
+        self.same_tree(plug)
+
+    def test_left_out_of_a_plugin_folder_in_a_worktree(self):
+        write(os.path.join(self.w, "plug/large"), "x")
+        write(os.path.join(self.w, "plug/p.json"), "{}")
+        self.flags("--plugin-dir", os.path.join(self.w, "plug"))
+        self.copy(options={"without": [os.path.join(self.w, "plug/large")]})
+        self.depart()
+        self.arrive()
+        self.assertEqual(["p.json"], os.listdir(self.rig.there(os.path.join(self.w, "plug"))))
+
+    def test_a_launch_file_named_by_a_link(self):
+        real, link = write(self.A.at("dotfiles/claude/s.json"), "{}"), self.A.at("conf")
+        os.symlink("dotfiles/claude", link)
+        self.flags("--settings", os.path.join(link, "s.json"))
+        self.there()
+        self.assertEqual("dotfiles/claude", os.readlink(self.rig.there(link)))
+        self.assertEqual(b"{}", read(self.rig.there(real)))
 
     def test_a_launch_file_does_not_stay_behind_with_its_folder(self):
         share = os.path.join(self.A.home, ".local/share/shared")

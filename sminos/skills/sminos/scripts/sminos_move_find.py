@@ -159,6 +159,8 @@ def brought(session):
     """{path: kind} of the worktrees and folders outside that a move of this session put down here."""
     out, root = {}, os.path.join(state_root(), "moves", "known")
     for name in os.listdir(root) if os.path.isdir(root) else []:
+        if not name.endswith(".json"):   # one that is just being written, or never was to its end
+            continue
         try:
             with open(os.path.join(root, name), encoding="utf-8") as f:   # what it is stands first, and its files after
                 rec = json.loads(f.read(1 << 14).partition(',"entries":')[0] + "}")
@@ -329,8 +331,11 @@ class Finder:
     def launch(self, add, flags, cwd):
         """The files the session's launch options name."""
         for flag, value in named_files(flags):
-            path = os.path.realpath(os.path.join(mapped(cwd), os.path.expanduser(value)))
+            named = os.path.join(mapped(cwd), os.path.expanduser(value))
+            path = os.path.realpath(named)
             there = look_at(path)
+            for link in links_on(named) if there else ():   # the option names them, not what they lead to
+                add("launch:" + link, "launch", "file", link)
             if flag == "--plugin-dir" and there and there[0] == "d":
                 add("launch:" + path, "launch", "tree", path, rule="theirs")
             elif flag != "--plugin-dir" and there and there[0] == "f":
@@ -487,15 +492,18 @@ class Finder:
             w["others"] = self.others(w["path"])
         units = list({u["key"]: u for u in units}.values())
         for path in sorted(set(map(os.path.realpath, self.options.get("without", ())))):
-            for u in units:
-                if u["shape"] == "tree" and u["kind"] != "gitdir" and path.startswith(u["path"] + "/") and lexists(path):
+            around = [u for u in units if u["shape"] == "tree" and u["kind"] != "gitdir" and path.startswith(u["path"] + "/")]
+            if around and lexists(path):
+                for u in around:
                     u["except"] = u.get("except", []) + [os.path.relpath(path, u["path"])]
-                    more.append({"path": path, "kind": "folder", "why": "left out as asked"})
-                    break
+                more.append({"path": path, "kind": "folder", "why": "left out as asked"})
         for u in [u for u in units if u["kind"] == "launch"]:   # one owner for each path: the folder it lies in
-            around = next((o for o in units if covers(o, u)), None)
-            if around:
-                around["starts"] = True   # the session does not start without it: not left behind for something in the way
+            around = sorted((o for o in units if covers(o, u)), key=lambda o: o["rule"] == "theirs")
+            if around and around[0]["rule"] == "theirs" != u["rule"]:   # a folder that yields to what is there: this does not
+                for o in around:
+                    o["except"] = o.get("except", []) + [os.path.relpath(u["path"], o["path"])]
+            elif around:
+                around[0]["starts"] = True   # the session does not start without it: not left behind for something in the way
                 units.remove(u)
         return {"units": units, "worktrees": chosen, "checkouts": checkouts,
                 "left": left + more, "notes": facts["notes"], "hosts": self.scan.names["hosts"]}
@@ -527,6 +535,22 @@ def named_files(flags):
             if name != "--mcp-config":
                 name = None
     return [(n, v) for n, v in out if n in NAMES_FILES and v and not v.lstrip().startswith("{")]
+
+
+def links_on(path):
+    """The links a path goes through, but for the system's own (/tmp)."""
+    out, here, rest = [], "/", [p for p in path.split("/") if p]
+    while rest and len(out) < 40:
+        part = rest.pop(0)
+        spot = os.path.normpath(os.path.join(here, part))
+        if os.path.islink(spot):
+            if os.lstat(spot).st_uid == os.getuid():
+                out.append(spot)
+            to = os.readlink(spot)
+            here, rest = "/" if to.startswith("/") else here, [p for p in to.split("/") if p] + rest
+        else:
+            here = spot
+    return out
 
 
 def covers(unit, launch):
