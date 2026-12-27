@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from . import hostfile
+from . import compare, hostfile
 from . import labels as label_rules
 from . import tailnet as tailnet_mod
 from . import profile as profile_mod
@@ -26,6 +26,15 @@ from .errors import FAILED, UNUSABLE, DriverError, NotOwned
 from .gsm import SecretManager
 from .hostctl import Host, alias
 from .ssh import Ssh
+
+
+def local_timezone(link="/etc/localtime"):
+    try:
+        _, found, zone = os.readlink(link).partition("/zoneinfo/")
+    except OSError:
+        return None
+    return zone if found else None
+
 
 PLUGIN_DIR = pathlib.Path(__file__).resolve().parents[1]
 sha256_file = provider.sha256_file
@@ -78,7 +87,7 @@ class Context:
     def __init__(self, paths, env=None, secrets=None, remote=None, clock=time.time, sleep=time.sleep,
                  out=sys.stdout, err=sys.stderr, machine=None, tailnet=None, sminos_machines=None, creator=None,
                  timeouts=None, plugin=PLUGIN_DIR, key_pushed=None, token_hex=None, monotonic=time.monotonic,
-                 host_file=None, tailnet_api=None, thread=None):
+                 host_file=None, tailnet_api=None, thread=None, timezone=None, setup_here=None):
         self.paths = paths
         self.env = dict(os.environ if env is None else env)
         self.clock = clock
@@ -108,6 +117,10 @@ class Context:
         self.monotonic = monotonic
         # A project's devenv/host.toml: (text or None, where it was read).
         self.host_file = host_file or (lambda project: hostfile.read(project, os.getcwd(), self.env))
+        # This Mac's time zone, which a host it makes takes; None where it cannot be read.
+        self.timezone = timezone or local_timezone
+        # What a new Claude Code session loads on this Mac (compare.py); DriverError without an answer.
+        self.setup_here = setup_here or (lambda: compare.here(self))
         self._deadline = None
 
     # --- lazily loaded --------------------------------------------------------------
@@ -131,7 +144,7 @@ class Context:
     @property
     def remote(self):
         if self._remote is None:
-            self._remote = Ssh(self.paths, self.machine)
+            self._remote = Ssh(self.paths, self.machine, via=self.profile.ssh_via)
         return self._remote
 
     @contextlib.contextmanager

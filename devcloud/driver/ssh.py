@@ -5,6 +5,7 @@ public half written to the profile's `driver-keys/<machine>.pub`, and a
 address to the next one within minutes."""
 
 import collections
+import ipaddress
 import os
 import pathlib
 import selectors
@@ -19,11 +20,14 @@ LOST = 255
 
 
 class Ssh:
-    def __init__(self, paths, machine, run=subprocess.run, popen=subprocess.Popen):
+    def __init__(self, paths, machine, run=subprocess.run, popen=subprocess.Popen, via=None):
+        """`via`: a machine to reach public addresses through (`[defaults].ssh_via`),
+        for a network that lets no SSH out."""
         self.paths = paths
         self.machine = machine
         self._run = run
         self._popen = popen
+        self.via = via
 
     # --- the key --------------------------------------------------------------
 
@@ -53,6 +57,8 @@ class Ssh:
                 "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={self.paths.known_hosts}",
                 "-o", f"HostKeyAlias={alias}", "-o", f"ConnectTimeout={connect_timeout}",
                 "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "LogLevel=ERROR"]
+        if self.via and _public(target):
+            argv += ["-J", self.via]
         argv += ["-t"] if tty else ["-T"]
         return argv + ["--", f"{user}@{target}"]
 
@@ -109,6 +115,13 @@ class Ssh:
             old = pathlib.Path(f"{self.paths.known_hosts}.old")
             if old.exists():
                 old.unlink()
+
+
+def _public(target):
+    try:
+        return ipaddress.ip_address(target).is_global
+    except ValueError:
+        return False
 
 
 def _text(data):

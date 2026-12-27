@@ -4,6 +4,7 @@ However it falls, a command starts at most once, its end arrives when it had one
 import concurrent.futures
 import glob
 import os
+import time
 import pathlib
 import unittest
 
@@ -47,6 +48,13 @@ class Killed(standin.Case):
         at = counts / f"{n}.left"
         return at.exists() and at.read_text() and self.alive(int(at.read_text()))
 
+    def gone(self, job):
+        """The end is reported before the job's own path in /tmp goes, on a busy machine a moment before."""
+        end = time.monotonic() + 10
+        while (there := glob.glob(f"/tmp/dcp-{job}-*")) and time.monotonic() < end:
+            time.sleep(.05)
+        self.assertEqual(there, [])
+
     def test_the_runner_dies(self):
         def trial(n):
             c, m, counts = self.place(n)
@@ -76,7 +84,7 @@ class Killed(standin.Case):
                 self.assertEqual(self.starts(counts, n), 1, n)
                 self.assertEqual(c.log(job), WHOLE, n)
                 self.assertFalse(self.left(counts, n), n)
-                self.assertEqual(glob.glob(f"/tmp/dcp-{job}-*"), [])
+                self.gone(job)
             except AssertionError as error:
                 raise AssertionError(f"killed at boundary {n}: {error}\n{m.said()}") from None
             m.kill()
@@ -102,7 +110,7 @@ class Killed(standin.Case):
                     self.assertEqual((a["state"], a["end"] and a["end"]["why"]) if starts else None, ("ended", "interrupted") if starts else None)
                     self.assertLessEqual(starts, 1, n)
                 self.assertFalse(self.left(counts, n), n)
-                self.assertEqual(glob.glob(f"/tmp/dcp-{job}-*"), [])
+                self.gone(job)
                 clean = (m.attempts / f"{job}-1/clean").exists()
             except AssertionError as error:
                 raise AssertionError(f"killed at boundary {n}: {error}\n{m.said()}") from None

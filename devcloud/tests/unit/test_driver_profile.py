@@ -2,10 +2,11 @@
 caps of §2."""
 import pathlib
 import tempfile
+import types
 import unittest
 
 import _path  # noqa: F401
-from driver import caps, labels, profile
+from driver import caps, labels, profile, ssh
 from driver.errors import DriverError
 
 from driver_fixtures import DRIVER_TOML
@@ -32,6 +33,17 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(account.env, {"FAKE_TOKEN": "fake-token-secret"})
         self.assertEqual(account.registered, "ab" * 32)
         self.assertEqual((p.maws_secret, p.delegation_id, p.name_prefix), (None, None, "dc-"))
+
+    def test_a_machine_to_go_through_is_used_for_public_addresses_alone(self):
+        named = GOOD.replace("[defaults]\n", '[defaults]\nssh_via = "pool@gateway"\n')
+        reach = ssh.Ssh(types.SimpleNamespace(key="key", known_hosts="known"), "mac", via=load(named).ssh_via)
+        for target, through in (("8.8.8.8", True), ("100.100.1.2", False), ("192.168.1.2", False), ("dc-host", False)):
+            with self.subTest(target=target):
+                argv = reach.argv(target, "alias")
+                self.assertEqual("-J" in argv and argv[argv.index("-J") + 1], through and "pool@gateway")
+        self.assertIsNone(load(GOOD).ssh_via)
+        with self.assertRaises(DriverError):
+            load(named.replace("pool@gateway", "-oProxyCommand=x"))
 
     def test_the_desk_names_the_v2_code_its_delegation_and_a_name_prefix(self):
         delegation = "0123456789abcdef" * 2

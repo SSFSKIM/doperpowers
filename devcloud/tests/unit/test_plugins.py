@@ -187,7 +187,7 @@ class SettingsStepTest(Base):
     def step(self, record):
         r = steps.Run("boot")
         r.user = self.user
-        r.desc = mock.Mock(role="persistent")
+        r.desc = mock.Mock(role="persistent", timezone=None)
         r.profile = profile.read(self.claude, {})
         with mock.patch.object(plugins, "record", record):
             return steps.settings_and_env(r)

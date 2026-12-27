@@ -19,6 +19,7 @@ whole JSON answer (megabytes for a list), and every `vm ssh` lists. A VM's id is
 id, an image's its name."""
 import datetime
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -235,9 +236,13 @@ def load_rates(gc, region):
         while True:
             url = (f"https://cloudbilling.googleapis.com/v1/services/{COMPUTE_SERVICE}/skus?pageSize=5000"
                    f"&currencyCode=USD" + (f"&pageToken={page}" if page else ""))
-            request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            # Compressed it is a twentieth of its 35 MB, which a slow line did not bring within the driver's
+            # time for `types`. Google compresses for a user agent that says gzip alone.
+            request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}",
+                                                           "Accept-Encoding": "gzip", "User-Agent": "devcloud (gzip)"})
             with urllib.request.urlopen(request, timeout=30) as response:
-                data = json.load(response)
+                body = response.read()
+                data = json.loads(gzip.decompress(body) if response.headers.get("Content-Encoding") == "gzip" else body)
             skus += data.get("skus", [])
             page = data.get("nextPageToken")
             if not page:
