@@ -112,7 +112,7 @@ class Fault:
             self.said["error"] = "%s: %s" % (type(e).__name__, str(e)[-300:])
 
     def _state(self):
-        out = self.src.sh("cat %s/s/moves/*.json 2>/dev/null; true" % shlex.quote(self.src.root))
+        out = self.src.sh("for f in %s/s/moves/*.json; do tr -d '\\n' < $f; echo; done 2>/dev/null; true" % shlex.quote(self.src.root))
         rows = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
         return any(r.get("session") == self.sid and r.get("side") == "source" and r["at"].get("checking", 0) >= self.at - 10
                    and self.rest.split(":")[0] in r["at"] for r in rows)
