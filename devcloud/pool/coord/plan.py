@@ -102,12 +102,15 @@ class _Span:
             free, gb, count = self.cards[card]
             self.cards[card] = (free - (1 if d.risky else d.gpu), gb - d.gpu_gb, count + 1)
 
+    def room(self, d):
+        return self.cores if d.aside else self.cores + self.aside
+
     def blocker(self, d, card):
         if self.alone or d.alone and self.occupants:
             return "alone"
         if d.gb > self.gb:
             return "memory"
-        if d.cores > self.cores + (0 if d.aside else self.aside) + 1e-8:
+        if d.cores > self.room(d) + 1e-8:
             return "cores"
         if card is not None:
             free, gb, count = self.cards[card]
@@ -328,7 +331,7 @@ class _Calendar:
         for i, span in enumerate(self.spans):
             if self.outside and span.start == start:
                 capacity = self.machine.facts["cores"]
-                stretch = max(1, (capacity - span.cores + self.outside + d.cores) / capacity)
+                stretch = max(1, (capacity - span.room(d) + self.outside + d.cores) / capacity)
             if span.start >= start + seconds * stretch and (self.guard is None or span.start > self.guard):
                 break
             if kind := span.blocker(d, card):

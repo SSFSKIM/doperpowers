@@ -228,7 +228,10 @@ class Fleet:
                 return
             seen, history = self.planned, self._history()
             options = self._options(self.clock()) if seen else []
-            aside = not self._one("SELECT 1 FROM machines WHERE json_extract(power,'$.is') IN ('on','starting') AND json_extract(power,'$.background')")
+            # One that stands without a job doesn't count: what waits needs another kind, and that one may be waiting to hand over its output.
+            aside = not any(self._is(m) == "starting" or self._is(m) == "on" and self._one(
+                self.CURRENT + "WHERE " + self.ACTIVE + " AND a.machine=?", m["name"])
+                for m in self._run("SELECT * FROM machines WHERE json_extract(power,'$.background')"))
         found = grow(*seen, history, options, self.planner) if options else []
         background = not found and aside and bool(options)
         for option, jobs in found or (grow(*seen, history, options, self.planner, True) if background else ()):

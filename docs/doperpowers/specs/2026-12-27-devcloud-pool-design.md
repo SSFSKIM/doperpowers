@@ -199,7 +199,8 @@ never with a guess.
 No money limit and no approval. In their place, rules that stop runaway, each binding:
 
 - A new machine must answer waiting work that neither the running nor the starting machines can take in time. For background
-  work there is one at a time, and only while no foreground work asks for one. (Until 27 December it started none; hundreds of
+  work there is one at work at a time, and only while no foreground work asks for one; a stopped machine that has a waiting job's
+  input is started whoever asks. (Until 27 December it started none; hundreds of
   core-hours of renders that nobody waits for by the minute showed that they would then never run.) A continuation and a request
   no machine kind could satisfy never start one; the latter is refused at submission.
 - The intent to create is committed before the request is sent, and the machine's name and label carry the intent's id. An

@@ -650,6 +650,18 @@ class Outputs(Fleet):
         self.assertNotIn(("delete", name), self.cloud.asked)
         self.assertEqual(self.states(job), ["granted"])
 
+    def test_background_work_goes_on_from_one_kind_to_another(self):
+        self.clouds.set(dict(ssh_keys=[], tailnet="s", accounts=[dict(name="a", provider="p", secret="hidden")],
+                             kinds=[KIND, KIND | dict(name="card", gpus=[dict(name="L4", gb=24)])]))
+        job = self.submit(needs=dict(cores=8, gb=8), on=None, background=True)
+        self.go(80)
+        [g] = self.wait(self.machine()["name"])["grants"]
+        self.submit(after=[dict(job=job, path="tree")], needs=dict(cores=1, gb=1, gpu=True, gpu_gb=8), on=None, background=True)
+        self.go(20)
+        self.assertEqual(len(self.cloud.machines), 1)
+        self.go(20, ended(g, outputs=["tree"]))
+        self.assertEqual(sorted(m["name"].split("-")[1] for m in self.store.machines() if m["state"] != "gone"), ["big", "card"])
+
     def test_machines_left_by_a_profile_without_kinds_still_join(self):
         self.clouds.set(dict(ssh_keys=[], tailnet="", accounts=[dict(name="a", provider="p", secret="hidden")], kinds=[]))
         self.assertEqual(self.clouds.profile["tailnet"], "s")

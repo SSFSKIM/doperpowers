@@ -190,6 +190,9 @@ class Placement(unittest.TestCase):
         self.assertEqual((d[2].machine, d[3].machine, d[4].machine), ("a", None, None))
         self.assertEqual((d[3].reason["kind"], d[3].reason["holders"]), ("cores", [2]))
         self.assertEqual(self.decide([run, job(2, gb=9)])[2].reason["kind"], "memory")
+        m = host()
+        m.now["load_cores"] = .4
+        self.assertAlmostEqual(self.decide([run, job(2, cores=8, gb=4)], [m])[2].stretch, 1.05)
         self.assertEqual(self.decide([run, job(2, alone=True)])[2].reason["kind"], "alone")
 
     def test_do_not_spend_the_only_place_for_another_job(self):
