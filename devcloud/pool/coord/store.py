@@ -21,6 +21,7 @@ from functools import partial
 
 from .. import wire
 from . import fleet
+from .cache import leave
 from .fleet import encode, fail
 from .plan import eligible, plan
 from .plan_api import Decision, History, Job, Machine
@@ -169,6 +170,7 @@ def check_report(body):
 
 
 LOG_PIECE = 1 << 20
+CACHE_S = 14 * 86400         # how long a job may read and write what jobs compiled: longer than one runs
 AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
 
 
@@ -199,6 +201,7 @@ class Store(fleet.Fleet):
         self.kept = self.path / "kept"
         self.kept.mkdir(exist_ok=True)
         self.url = None         # where the outputs kept here are served
+        self.cache = None       # and what jobs compiled, by cache.py
         self.login_ca = None    # whose logins the machines let in (login.py)
         with self._tx():
             disk = self.path / "disk_id"
@@ -616,6 +619,13 @@ class Store(fleet.Fleet):
         self._run("DELETE FROM before_recovery")
         for job, in list(self._run("SELECT id FROM jobs WHERE state='queued' AND cancelled")):
             self._finish(job, "cancelled", "Cancelled before launch.")
+
+    def cache_key(self):
+        with self._tx(False):
+            return self._cache_key()
+
+    def _cache_key(self):
+        return hmac.digest(self._meta()["signing_key"].encode(), b"cache", "sha256").hex()
 
     def _signature(self, machine, grant):
         data = encode([machine, grant]).encode()
@@ -1108,6 +1118,9 @@ class Store(fleet.Fleet):
                              workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, reserve_gpu_gb=d.reserve_gpu_gb, submitted=row["submitted"], granted=now)
                 if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
                     grant["pool_toml"] = known["pool_toml"]
+                if self.cache:
+                    project = row["submission"]["project"]
+                    grant["cache"] = dict(url=f"{self.cache}/{project}", token=leave(self._cache_key(), project, int(now) + CACHE_S))
                 if s_in := row["submission"].get("in"):
                     canonical = self._row(s_in)["id"]
                     if canonical != s_in:

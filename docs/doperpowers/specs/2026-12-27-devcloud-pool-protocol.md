@@ -108,7 +108,8 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
+"cache": {"url", "token"} where there is a store of compiled files}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
@@ -401,6 +402,15 @@ A unit at every boot joins the tailnet again when the node is forgotten, with th
 | `GET /v1/report?from=<unix>&to=<unix>` | below |
 
 `Machine` gains `cloud`, `power` and `price`; `top` gains `kinds`: `[{"name", "projects", "paused_until", "error"}]` and `changes`: the open ones and the last ten.
+
+## What jobs compiled
+
+`devcloud pool coordinator <target> --cache GB` runs `pool.coord.cache` beside the coordinator on the next port: bytes by key at
+`<url>/<owner>/<repository>/<key>` for `GET`, `HEAD` and `PUT` (`Content-Length`, at most 256 MB) with `Authorization: Bearer <token>`. A job
+has the address up to its project as `DEVCLOUD_CACHE` and the token as `DEVCLOUD_CACHE_TOKEN`; a token opens its own project's entries only and holds
+for 14 days. A key is 8 to 300 of `A-Za-z0-9_.-/`. An entry goes when the store is over its bound or the disk short, the least recently used
+first. It isn't synced, so a reader checks what it gets. A build that gets no answer goes on without. `state/cache-use.json` counts by the
+hour what was asked for (`asked`), was there (`had`) and came (`came`), and the bytes `out` and `into`; `report` has their sums as `compiled`.
 
 ## The report
 

@@ -192,7 +192,7 @@ def coordinator(args):
     url = f"http://{listen}"
     held = _works(url)
     say("installing its service")
-    answer = order(args.target, {"do": "coord", "dir": COORD_DIR, "listen": listen,
+    answer = order(args.target, {"do": "coord", "dir": COORD_DIR, "listen": listen, "cache": args.cache,
                                  "client": None if held else platform.node().split(".")[0] or "client"})
     if not held:
         _write_settings({"url": url, "token": answer["token"]})

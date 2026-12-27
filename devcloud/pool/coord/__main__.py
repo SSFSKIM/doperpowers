@@ -43,7 +43,11 @@ def serve(path, address):
         for left in path.glob("tmp*"):       # copies that an earlier life was making
             shutil.rmtree(left, ignore_errors=True)
         with closing(Store(path)) as store:
-            store.url = f"http://{f'[{address[0]}]' if ':' in address[0] else address[0]}:{address[1]}"
+            host = f"[{address[0]}]" if ":" in address[0] else address[0]
+            store.url = f"http://{host}:{address[1]}"
+            if (path / "cache.json").exists():      # its program was installed beside this one
+                wire.write_durably(path / "cache.key", store.cache_key())
+                store.cache = f"http://{host}:{address[1] + 1}"
             clouds = Clouds(store)
             with Server(address, store, clouds) as server:
                 threading.Thread(target=clouds.run, daemon=True).start()
@@ -66,23 +70,38 @@ def unit_word(value):
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
 
 
-def install(path, listen):
+def install(path, listen, cache=None):
     app = pathlib.Path.cwd()
     args = [sys.executable, "-m", "pool.coord", "--dir", str(path), "--listen", listen]
     if any("\n" in word or "\r" in word for word in [*args, str(app)]):
         raise ValueError("invalid service path or address")
+    host, _, port = listen.rpartition(":")
+    config = path / "cache.json"
+    if cache:
+        wire.write_durably(config, dict(gb=cache, listen=f"{host}:{int(port) + 1}"))
+    elif cache == 0:
+        config.unlink(missing_ok=True)
     if shutil.which("systemctl") and subprocess.run(
             ["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0:
-        unit = pathlib.Path.home() / ".config/systemd/user/devcloud-coord.service"
-        unit.parent.mkdir(parents=True, exist_ok=True)
-        wire.write_durably(unit, "[Unit]\nDescription=devcloud pool coordinator\n"
-                          f"[Service]\nWorkingDirectory={str(app).replace('%', '%%')}\n"
-                          f"ExecStart={' '.join(map(unit_word, args))}\nRestart=always\nRestartSec=3\n"
-                          "[Install]\nWantedBy=default.target\n")
+        units = {"devcloud-coord.service": ("devcloud pool coordinator", args, "")}
+        if config.exists():
+            units["devcloud-cache.service"] = ("devcloud pool: what its machines compiled", [sys.executable, "-m", "pool.coord.cache", "--dir", str(path)],
+                                               "Nice=5\nMemoryMax=700M\n")
         subprocess.run(["loginctl", "enable-linger"], check=True)
-        for command in (["daemon-reload"], ["enable", unit.name], ["restart", unit.name]):
+        for name, (what, argv, more) in units.items():
+            unit = pathlib.Path.home() / ".config/systemd/user" / name
+            unit.parent.mkdir(parents=True, exist_ok=True)
+            wire.write_durably(unit, f"[Unit]\nDescription={what}\n"
+                               f"[Service]\nWorkingDirectory={str(app).replace('%', '%%')}\n"
+                               f"ExecStart={' '.join(map(unit_word, argv))}\nRestart=always\nRestartSec=3\n{more}"
+                               "[Install]\nWantedBy=default.target\n")
+        for command in (["daemon-reload"], ["enable", *units], ["restart", *units]):
             subprocess.run(["systemctl", "--user", *command], check=True)
+        if cache == 0:
+            subprocess.run(["systemctl", "--user", "disable", "--now", "devcloud-cache.service"], capture_output=True)
         return
+    if config.exists():
+        raise ValueError("the store of compiled files needs systemd: install without --cache, or with --cache 0")
     mark = wire.token()
     wire.write_durably(path / "instance", mark)
     deadline = time.monotonic() + 10
@@ -113,13 +132,14 @@ def main(argv):
     parser.add_argument("install", nargs="?", choices=["install"])
     parser.add_argument("--dir", type=pathlib.Path, required=True)
     parser.add_argument("--listen", required=True)
+    parser.add_argument("--cache", type=float)
     a = parser.parse_args(argv)
     host, port = a.listen.rsplit(":", 1)
     address = host.strip("[]"), int(port)
     path = a.dir.resolve()
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if a.install:
-        install(path, a.listen)
+        install(path, a.listen, a.cache)
     else:
         serve(path, address)
 
