@@ -171,8 +171,13 @@ def move(a):
         raise Refused("%s does not reach this machine as %r" % (to, a.ssh_back))
     parts = W.load_parts()
     folders = {"with": [os.path.abspath(p) for p in a.include], "without": [os.path.abspath(p) for p in a.exclude]}
-    with patience(a.json, "both machines are looked at"):
-        report = parts.check.run(who["session"], to, link, parts, say, folders=folders, back=back)
+    looks = []
+
+    def looked_at():
+        left = looks[0].under_way() if looks else []
+        return "both machines are looked at" + (", still %s" % ", ".join(left) if 0 < len(left) < 4 else "")
+    with patience(a.json, looked_at):
+        report = parts.check.run(who["session"], to, link, parts, say, folders=folders, back=back, began=looks.append)
     if a.check or report["refusals"]:
         print(json.dumps({**report, "back": back}) if a.json else parts.check.words(report))
         return 1 if report["refusals"] else 0
@@ -194,13 +199,13 @@ def move(a):
 @contextlib.contextmanager
 def patience(quiet, what):
     """Said while something before the move takes long, by a machine short of memory: it may take minutes, and who waits
-    must not take it for a move that hangs."""
+    must not take it for a move that hangs. `what`: a text, or what gives it as it is by then."""
     over, began = threading.Event(), time.monotonic()
 
     def say():
         while not over.wait(SILENCE):
             print("  %s: %s so far. A busy machine can take minutes; nothing has been moved yet." % (
-                what, span(time.monotonic() - began)), file=sys.stderr, flush=True)
+                what() if callable(what) else what, span(time.monotonic() - began)), file=sys.stderr, flush=True)
     if not quiet:
         threading.Thread(target=say, daemon=True).start()
     try:

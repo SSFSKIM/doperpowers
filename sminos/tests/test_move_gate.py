@@ -328,6 +328,30 @@ class Prove(Home):
         self.assertEqual(self.gates(), [])
 
 
+    def comes_up(self, *rows):
+        """prove()'s answer where the engine starts it, and the session's transcript then goes on with `rows`."""
+        def launch():
+            session = next(n for n in self.gates())
+            path = G._path(session, self.dir, self.dir)
+            with open(path, "a") as f:
+                f.write("".join(json.dumps({"uuid": "r%d" % i, **r}) + "\n" for i, r in enumerate(rows)))
+            return subprocess.CompletedProcess([], 0, "backgrounded · %s" % session[:8], "")
+        self.launch, began = launch, time.monotonic()
+        got = G.prove(self.dir)
+        return got, time.monotonic() - began
+
+    def test_what_cannot_hold_is_not_waited_for(self):
+        prompt = {"type": "user", "message": {"role": "user", "content": G.PROMPT}}
+        got, took = self.comes_up({"type": "user", "message": {"role": "user", "content": "of another plugin"}}, prompt)
+        self.assertIn("plugin or its function hooks are not loaded", got["why"])
+        self.assertLess(took, 5)
+        with mock.patch.object(G, "TOLD_S", 1):
+            got, took = self.comes_up({"type": "system", "promptSubmitEnding": {"ending": {}}})
+        self.assertIn("has no bridge", got["why"])
+        self.assertLess(took, 6)
+        with mock.patch.object(G, "PROVE_S", 1):
+            self.assertIn("not come up within", self.comes_up()[0]["why"])
+
     def test_a_job_that_names_another_session_is_left_alone(self):
         self.names = "another"
         self.is_up = False

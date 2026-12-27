@@ -466,11 +466,24 @@ class Check(Stands):
             policy = {"read_only": False, "ceiling": "default"}
             got = check.there({"only": [], "prove": {"cwds": ["/not/there", self.root], "options": {"permission_mode": "plan"}}})
             self.assertEqual((got["prove"], seen), ({"holds": True}, [(self.root, {"permission_mode": "plan"})]))
+            again = {"only": [], "prove": {"cwds": [self.root], "options": {"permission_mode": "plan"}}}
+            got = check.there(again)["prove"]   # one like it held a moment ago: a check, and then the move
+            self.assertEqual((got["holds"], got["since"] < 60, len(started)), (True, True, 1))
+            policy = {"read_only": True}
+            self.assertIsNone(check.there(again)["prove"]["holds"], "the machine's policy is asked each time")
+            policy = {"read_only": False, "ceiling": "default"}
+            del started[1:], seen[1:]
+            with mock.patch.object(check, "sminos_version", lambda: "another"):
+                check.there(again)
+            journal.put(os.path.join(check.trials(), "held"), {k: at - check.HELD_S for k, at in check.held_trials().items()})
+            check.there(again)
+            self.assertEqual((len(started), len(seen)), (3, 3), "another sminos, or a while ago")
+            del started[1:]
             self.assertIsNone(check.there({"only": [], "prove": {"cwds": []}})["prove"]["holds"])
             self.assertEqual(check.there({"only": [], "takes": {"a": 1}})["takes"], {"missing": "home.check_there"})
             del parts.gate.prove
             self.assertEqual(check.there({"only": [], "prove": {"cwds": []}})["prove"], {"missing": "gate.prove"})
-        self.assertEqual((started, os.listdir(check.trials())), (["trial"] * 2, []))
+        self.assertEqual((started, os.listdir(check.trials())), (["trial"] * 2, ["held"]))
         parts.gate.prove = None
         with mock.patch.object(check, "part_of", lambda *a: None), mock.patch.object(check, "TRIAL_TAKEN", 0.2):
             self.assertFalse(check.there({"only": [], "prove": {"cwds": [self.root]}})["prove"]["holds"])   # no daemon there

@@ -103,7 +103,7 @@ TIMES = {
     "ahead_wait": 3600.0,    # and while the session is copied and works on: a machine short of memory was seen to be gone for minutes
     "proof_age": 30.0,       # the oldest proof a commit rests on
     "proof_every": 5.0,      # B's proof looked at again while it waits
-    "start_wait": 180.0,     # from the engine's start to the gate's word
+    "start_wait": 300.0,     # from the engine's start to the gate's word: a busy machine loads a person's plugins for over a minute
     "torn_wait": 10.0,       # how long a record of the engine's that does not read is looked at again
     "stall_left": 90.0,      # before the engine ends a held agent for standing still, what the last questions and the stop take
     "launch_wait": 30.0,     # a start cut short with its worker: its process may come up this long after it began at least

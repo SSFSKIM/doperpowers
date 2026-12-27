@@ -52,8 +52,10 @@ if SCRIPT_DIR not in sys.path:
 
 import sminos  # noqa: E402
 
-LIMIT = 120.0            # the whole check, a trial start at a busy machine included
-TRIAL_TAKEN = 20.0       # for that machine's daemon to take the trial up
+LIMIT = 400.0            # the whole check, a trial start at a busy machine and its end included (sminos_move_gate.PROVE_S)
+TRIAL_TAKEN = 30.0       # for that machine's daemon to take the trial up
+HELD_S = 900.0           # how long a trial that held says so of the next session like it: who looks first and then moves
+                         # does not wait for a second one
 SCAN_S = 15.0            # reading the session's own calls
 SCAN_BYTES = 4 << 30     # and at most this much of them
 AGAIN_S = 90.0           # at the cut, beside the coming to rest: no answer calls the move off, and a machine short of
@@ -115,6 +117,10 @@ class Looks:
 
     def left(self):
         return max(0.0, self.deadline - time.monotonic())
+
+    def under_way(self):
+        """What is still looked at, by the names a person would call them."""
+        return [what for name, what in {**NEEDED, **OPTIONAL}.items() if name in self.held and not self.held[name][0].done()]
 
     def value(self, name):
         try:
@@ -868,15 +874,19 @@ def takes(facts):
 def trial(req):
     """A throwaway session started and held here (`gate.prove`), for a caller at the other end of ssh: asked of this
     machine's `daemon run` and waited for, since a Claude daemon first started from ssh's shell would run without the
-    login keychain (D2). It takes itself away whether or not somebody still waits."""
+    login keychain (D2). It takes itself away whether or not somebody still waits. One of the same kind that held within
+    HELD_S answers for it."""
     try:
         part_of(parts_here(), "gate", "prove")
     except Missing as e:
         return {"missing": str(e)}
     J = sminos.sibling_module("sminos_move_journal")
-    folder, name = trials(), os.urandom(8).hex()
+    folder, name, kind = trials(), os.urandom(8).hex(), trial_kind(req)
+    since = time.time() - held_trials().get(kind, 0)
+    if 0 <= since < HELD_S and not may_run(req.get("options")):
+        return {"holds": True, "since": since}
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    J.put(os.path.join(folder, name + ".json"), {"req": req, "at": time.time()}, durable=False)
+    J.put(os.path.join(folder, name + ".json"), {"req": req, "kind": kind, "at": time.time()}, durable=False)
     J.nudge()
     ends = time.monotonic() + LIMIT
     taken = time.monotonic() + TRIAL_TAKEN
@@ -895,6 +905,34 @@ def trial(req):
                 os.unlink(os.path.join(folder, name + end))
 
 
+def trial_folder(req):
+    return next((d for d in req.get("cwds") or () if isinstance(d, str) and os.path.isdir(d)), None)
+
+
+def trial_kind(req):
+    """What a trial's outcome rests on, as one word: the engine, sminos, the settings and plugins, the folder, the options."""
+    claude = os.path.realpath(shutil.which("claude", path=shell_path()) or "")
+    cwd, home = trial_folder(req) or "", sminos.config_dir({})
+    said = [claude, sminos_version(), os.path.realpath(SCRIPT_DIR), cwd, req.get("options") or {}]
+    for path in (claude, *(os.path.join(home, *p) for p in (("settings.json",), ("settings.local.json",), ("plugins", "installed_plugins.json"))),
+                 *(os.path.join(cwd, ".claude", n) for n in ("settings.json", "settings.local.json"))):
+        try:
+            st = os.stat(path)
+            said.append([st.st_ino, st.st_size, st.st_mtime_ns])
+        except OSError:
+            said.append(None)
+    return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
+def held_trials():
+    """moves/trials/held: {kind: when one of it held}."""
+    J = sminos.sibling_module("sminos_move_journal")
+    with contextlib.suppress(J.Refused):
+        got = J.get(os.path.join(trials(), "held"))
+        return {k: at for k, at in got.items() if isinstance(at, (int, float))} if isinstance(got, dict) else {}
+    return {}
+
+
 def trials():
     return os.path.join(sminos.root(), "moves", "trials")
 
@@ -904,7 +942,7 @@ def trials_due(say=None):
     for name in sorted(os.listdir(trials())) if os.path.isdir(trials()) else ():
         path = os.path.join(trials(), name)
         with contextlib.suppress(OSError):
-            if time.time() - os.stat(path).st_mtime > 600:
+            if name != "held" and time.time() - os.stat(path).st_mtime > 600:
                 os.unlink(path)
             elif name.endswith(".json"):
                 os.rename(path, path[:-5] + ".taken")
@@ -919,7 +957,7 @@ def trials_due(say=None):
 def tried(req):
     """The trial itself, in the first of `cwds` that is a folder here: the session's own comes with the move, so before
     it, its repository's main checkout."""
-    cwd = next((d for d in req.get("cwds") or () if isinstance(d, str) and os.path.isdir(d)), None)
+    cwd = trial_folder(req)
     if cwd is None:
         return {"holds": None, "why": "none of the session's folders is there yet"}
     barred = may_run(req.get("options"))   # nothing starts on a machine whose own policy does not let it
@@ -935,7 +973,12 @@ def main(argv):
     """`trial <request>`: as trials_due starts it."""
     J = sminos.sibling_module("sminos_move_journal")
     asked = argv[1] + ".taken"
-    said = tried((J.get(asked) or {}).get("req") or {})
+    got = J.get(asked) or {}
+    said = tried(got.get("req") or {})
+    if said.get("holds") is True and got.get("kind"):
+        now = time.time()
+        J.put(os.path.join(trials(), "held"), {**{k: at for k, at in held_trials().items() if 0 <= now - at < HELD_S}, got["kind"]: now},
+              durable=False)
     os.unlink(asked)
     J.put(argv[1] + ".said", said, durable=False)
 
@@ -1267,9 +1310,12 @@ def judge_back(f, to, rest, looked, back):
                "only move while no background command of its own runs. `--ssh-back <host>` names a way." % to)
 
 
-def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back=""):
-    """`back`: the ssh name by which the other machine reaches this one, "" where none does."""
+def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", began=None):
+    """`back`: the ssh name by which the other machine reaches this one, "" where none does. `began` is given the looks, for
+    who says meanwhile what is still looked at."""
     looks = Looks(limit, say)
+    if began:
+        began(looks)
     f = Findings()
     mine = here(session)
     settings = settings_here()
@@ -1354,7 +1400,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back=""):
     options = options_of(value.get("rest"))
     cargo = cargo_of(value.get("cargo"))
     facts = {"session": session, "name": mine["name"], "from": mine["machine"], "to": to, "here": mine,
-             "seconds": round(limit - looks.left(), 1), "rest": value.get("rest"), "running": value.get("running")}
+             "seconds": round(limit - looks.left(), 1), "ssh": {"there": getattr(link, "host", ""), "back": back}, "rest": value.get("rest"), "running": value.get("running")}
     judge_back(f, to, value.get("rest") or {}, got["running"], back)
     if "there" in value:
         began, ended, far = value["there"]
@@ -1483,6 +1529,10 @@ def words(report):
         out += ["  - " + r["text"] for r in report["refusals"]]
     else:
         out.append("%s can move to %s." % (name, to))
+    ssh = facts.get("ssh") or {}
+    if ssh.get("there"):
+        out.append("By ssh %s is reached as `%s`%s." % (to, ssh["there"], ", and reaches %s as `%s`" % (
+            facts["from"], ssh["back"]) if ssh.get("back") else ""))
     if cargo["items"] or cargo["bytes"]:
         disk = next(iter((facts.get("there") or {}).get("disk", {}).values()), None)
         room = " (%s is free there)" % size(disk["free"]) if disk else ""

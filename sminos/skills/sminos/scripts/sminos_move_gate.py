@@ -38,7 +38,9 @@ from sminos_move_rest import MAIN, Refused
 
 OLD = 60 * 3600          # how old a transcript is made: the engine starts again no agent untouched for 48 hours (2.1.358)
 YOUNG = 48 * 3600
-PROVE_S = 60
+PROVE_S = 300            # a trial's coming up: with all of a person's plugins over 49 s were measured at a machine at load 250
+TOLD_S = 60              # and once the engine has put its prompt in, which it does after it loaded the plugins, for the bridge
+PROMPT = "Reply with the one word: unheld"
 OVER_S = 60              # how long a trial session gets to be gone
 LATE_S = 15              # how long one whose launcher gave no word may still come up
 
@@ -240,6 +242,25 @@ def _response(row):
     return row.get("type") == "assistant" and (A._message(row) or {}).get("model") != "<synthetic>"
 
 
+def _heard(path, row):
+    """What became of a trial's prompt, by the rows after `row`: "taken" (it stands in the conversation: a gate lets none in, so
+    no sminos hook runs there), "dropped" (by a hook of the session), "" while neither is to be seen."""
+    mm = A._open_map(path)
+    if mm is None:
+        return ""
+    try:
+        for r, _ in A._rows_back(mm):
+            if r.get("uuid") == row:
+                return ""
+            if r.get("type") == "user" and PROMPT in json.dumps(r.get("message")):
+                return "taken"
+            if r.get("type") == "system" and r.get("promptSubmitEnding"):
+                return "dropped"
+        return ""
+    finally:
+        mm.close()
+
+
 def _wrote(path, row):
     """Whether a transcript holds a model's response after the row, or not the row at all."""
     mm = A._open_map(path)
@@ -371,9 +392,10 @@ def prove(cwd, flags=(), config=None):
 def _tried(trial, flags):
     """prove()'s answer; what it started is its caller's to end."""
     session, cwd, config, path, why, who = trial["session"], trial["cwd"], trial["config"], trial["path"], "", None
+    end, seen, told = time.monotonic() + PROVE_S, False, None
     try:
         _conversation(session, cwd, path)
-        r = _claude(["--bg", "--resume", session, *flags, "Reply with the one word: unheld"], cwd, config)
+        r = _claude(["--bg", "--resume", session, *flags, PROMPT], cwd, config, PROVE_S)
         started = re.search(r"backgrounded \S+ ([0-9a-f]{8})\b", r.stdout)
         short = started.group(1) if started else ""
         trial["heard"] = True
@@ -384,13 +406,27 @@ def _tried(trial, flags):
             for verb in ("stop", "rm"):   # started by this call all the same
                 _claude([verb, short], cwd, config)
             return {"holds": False, "why": "the engine gave the resumed session another id"}
-        end = time.monotonic() + PROVE_S
-        while who is None and time.monotonic() < end:
+        while time.monotonic() < end:
             time.sleep(0.5)
             try:
                 who = R.ask(session, "move-who", {})
+                break
             except Refused as e:
                 why = str(e)
+            # It comes up still, for minutes at a machine short of memory, or it has come up without what it is asked for.
+            heard = _heard(path, _row(session, 2))
+            if heard == "taken":
+                return {"holds": False, "why": "it took its first prompt, which the gate lets nobody in with: the sminos plugin "
+                                               "or its function hooks are not loaded in a session there"}
+            if heard and told is None:
+                told = time.monotonic()
+                end = min(end, told + TOLD_S)
+            seen = seen or S.running_now(session) is not None
+            if seen and S.absent_now(session):
+                return {"holds": False, "why": "its process ended before it had come up"}
+        else:
+            if told is None:
+                why = "it had not come up within %d min" % (PROVE_S // 60)
         gate = (who or {}).get("gate") or {}
         if who is None:
             return {"holds": False, "why": why}

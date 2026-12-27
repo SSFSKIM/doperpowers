@@ -150,6 +150,10 @@ def move(d, to, limit, fault, say, expect="done"):
     ms = C.machines()
     frm = d.get("home") or d["on"]
     src, dst = ms[frm], ms[to]
+    if d.get("look"):   # a person looks first, and then moves
+        began = time.time()
+        code, out = src.run(["sminos", "move", d["session"], "--to", dst.name, "--check", "--json"], timeout=900)
+        say("looked at first: exit %d after %.0f s" % (code, time.time() - began))
     leg = {"from": frm, "to": to, "expect": expect, "at": time.time()}
     d.setdefault("legs", []).append(leg)
     subject.save(d)
@@ -161,6 +165,8 @@ def move(d, to, limit, fault, say, expect="done"):
         leg["until"] = time.time()
     said = next((json.loads(ln) for ln in reversed(out.splitlines()) if ln.startswith("{")), {})
     leg.update(code=code, op=said.get("op"), fault=fault.said)
+    if (said.get("at") or {}).get("checking"):
+        say("its journal was written %.0f s after it was asked for" % (said["at"]["checking"] - leg["at"]))
     leg["load"] = {m.name: m.sh("/usr/sbin/sysctl -n vm.loadavg").strip("{} \n") for m in (src, dst)}
     say("the load, 1, 5 and 15 minutes: %s" % json.dumps(leg["load"]))
     say("move: exit %d after %.0f s: %s" % (code, leg["until"] - leg["at"], out.strip()[-600:]))
@@ -198,6 +204,7 @@ def main():
     p.add_argument("--fault", help="broken during the first move")
     p.add_argument("--expect", default="done", choices=("done", "undone"), help="what should come of the first move")
     p.add_argument("--model", default="haiku")
+    p.add_argument("--look", action="store_true", help="`sminos move --check` first")
     p.add_argument("--cut", default="")
     p.add_argument("--wait", type=float, default=900)
     p.add_argument("--keep", action="store_true", help="leave the session running")
@@ -217,6 +224,7 @@ def main():
 def whole(a, ms, say):
     rig.relay_start()       # its tunnel ends where the other machine does not answer for a while
     d = subject.start(a.scenario, a.on, a.scale, a.model, say=say, spawned=a.spawned)
+    d["look"] = a.look
     at = None
     try:
         if a.writers:
