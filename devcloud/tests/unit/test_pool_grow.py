@@ -55,10 +55,11 @@ class Growth(unittest.TestCase):
         self.assertEqual(self.names([*self.full(seconds=200), job(2, cores=8, gb=8, seconds=600)], [host()], [kind()]), [])
 
     def test_background_work_asks_by_itself_and_for_one(self):
-        jobs = [*self.full(), *(job(n, cores=8, gb=8, seconds=600, background=True) for n in (2, 3))]
+        jobs = [*self.full(), *(job(n, cores=8, gb=8, seconds=600, background=True, age=7200) for n in (2, 3))]
         self.assertEqual(self.names(jobs, [host()], [kind()]), [])
         self.assertEqual(self.names(jobs, [host()], [kind()], background=True), ["big"])
         self.assertEqual(self.names([*self.full(), job(2, cores=8, gb=8, seconds=600)], [host()], [kind()], background=True), [])
+        self.assertEqual(self.names([*self.full(), job(2, cores=8, gb=8, seconds=600, background=True, age=7000)], [host()], [kind()], background=True), [])
 
     def test_nobody_asks_for_a_machine_because_background_work_has_the_processors(self):
         jobs = [active(job(1, cores=8, gb=8, seconds=3600, background=True), cores=8, gb=8), job(2, cores=8, gb=8, seconds=600)]

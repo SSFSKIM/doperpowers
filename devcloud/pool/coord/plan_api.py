@@ -16,6 +16,7 @@ class Job:
     began: float | None = None
     use: dict = field(default_factory=dict)
     reserve_gb: float | None = None  # what was kept for it at its grant; none: its limit
+    reserve_gpu_gb: float | None = None  # of a card's memory, likewise
     full: bool = False  # its whole limit is to be kept for it, whatever runs of its name used
     inputs: list[dict] = field(default_factory=list)  # {machine, path, job}
     refusals: dict = field(default_factory=dict)  # machine -> reason until its next try
@@ -50,6 +51,7 @@ class History:
     gpu_gb: float = 0
     asked_cores: float | None = None
     asked_gb: float | None = None
+    asked_gpu_gb: float | None = None
     exit: int | None = None
 
 
@@ -63,4 +65,5 @@ class Decision:
     finish: float | None = None
     alternatives: list[dict] = field(default_factory=list)
     reserve_gb: float | None = None
+    reserve_gpu_gb: float | None = None
     stretch: float = 1.0  # estimated slowdown from work outside the pool

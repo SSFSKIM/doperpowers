@@ -197,7 +197,7 @@ never with a guess.
 - On Linux a job runs inside its own limits, so an overrun of memory ends that job alone, and the record says that this is
   what happened. macOS has no such enforcement: there the runner measures, and ends a job that exceeds its figure.
 - A GPU fault ends everybody's work on that card and cannot be contained. So a program not yet seen to run clean on a card is
-  the case to be careful with, not a list of names: a job may say it is `--risky` and then runs alone on its GPU; a job whose own process a
+  the case to be careful with, not a list of names: a job may say it is `--risky` and then shares its GPU only with jobs that say so too; a job whose own process a
   fault names is ended, and that program runs alone until it has run clean.
 - **A machine has one queue.** While it belongs to the pool, the runner holds the predecessor's whole-machine lock there, so an
   older checkout waits instead of running beside it. The machine changes hands in either direction only when nothing of the
@@ -212,7 +212,7 @@ never with a guess.
 No money limit and no approval. In their place, rules that stop runaway, each binding:
 
 - A new machine must answer waiting work that neither the running nor the starting machines can take in time. For background
-  work there is one at work at a time, and only while no foreground work asks for one; a stopped machine that has a waiting job's
+  work there is one at work at a time, only while no foreground work asks for one, and only for a job that has waited two hours; a stopped machine that has a waiting job's
   input is started whoever asks. (Until 27 December it started none; hundreds of
   core-hours of renders that nobody waits for by the minute showed that they would then never run.) A continuation and a request
   no machine kind could satisfy never start one; the latter is refused at submission.

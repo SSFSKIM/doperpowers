@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS kept(job INTEGER, attempt INTEGER, path TEXT, until R
  PRIMARY KEY(job, attempt, path));
 """
 COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"), ("jobs", "before", "JSON"),
-           ("use_history", "asked_cores", "REAL"), ("use_history", "asked_gb", "REAL"), ("use_history", "exit", "INTEGER"))
+           ("use_history", "asked_cores", "REAL"), ("use_history", "asked_gb", "REAL"), ("use_history", "exit", "INTEGER"),
+           ("use_history", "asked_gpu_gb", "REAL"))
 
 POOL, KIND, CHANGE = "devcloud-pool", "devcloud-kind", "devcloud-change"
 UP_S = {"create": 240, "start": 90}     # until a kind or a machine has shown its own
@@ -157,7 +158,7 @@ class Fleet:
         if row and row["facts"]:        # a card that one machine failed to find is no lack of the kind
             return dict(row["facts"], gpus=row["facts"]["gpus"] or cards)
         return dict(os="linux", arch=spec.get("arch", "x86_64"), cores=spec["cores"], gb=spec["gb"], disk_gb=spec.get("disk_gb") or 100,
-                    reserve_gb=max(2, spec["gb"] / 16), reserves=True,
+                    reserve_gb=max(2, spec["gb"] / 16), reserves=True, gpu_reserves=True,
                     gpus=cards)
 
     # --- as the planner sees them -----------------------------------------------
