@@ -537,6 +537,8 @@ def advice(job, end, ran):
     if asked.get("cores") and end.get("cpu_s") is not None and ran and ran > 20 and \
             (enough := int(end["cpu_s"] / ran * 1.25) + 1) * 2 <= asked["cores"]:
         better.append(f"--cores {enough}")
+    if asked.get("gb") and (end.get("peak_gb") or 0) > asked["gb"]:
+        return f" (more than its claim, which ends a job where the machine has none to spare: --gb {round(end['peak_gb'] * 1.25)} next time)"
     if asked.get("gb") and end.get("peak_gb") and (enough := int(end["peak_gb"] * 1.25) + 1) * 2 <= asked["gb"]:
         better.append(f"--gb {enough}")
     return f" ({' '.join(better)} would do)" if better else ""

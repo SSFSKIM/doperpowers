@@ -1063,30 +1063,35 @@ class Runner:
     def share_memory(self, new=None):
         """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. One may grow beyond that by
         its part of what is free now, also where that is kept for another of this sort who doesn't use it yet: most never do. What
-        a job has not used yet that keeps its whole limit is not lent. When the machine gets short of memory, one that costs little
-        ends (`squeeze`). Answers with the bound `new` starts under."""
+        a job has not used yet that keeps its whole limit is not lent. What is then left lets a job go beyond its own claim. When the
+        machine gets short of memory, one of them ends (`squeeze`). Answers with the bound `new` starts under."""
         with self.memory_lock:
             jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new and not a.end] + ([new] if new else [])
             uses = {a: a.use["gb"] for a in jobs}
             beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < a.asked["needs"]["gb"]]
             free, left = machine.free_gb(), self.part_left(uses)
-            if not new and (free < self.facts["reserve_gb"] or left < 0) and self.squeeze(beyond):
+            if not new and (free < self.facts["reserve_gb"] or left < 0) and self.squeeze(jobs, beyond):
                 return None         # its memory comes back in a moment; until then the others keep their bounds, which one of them may be close to
             lent = min(free - self.facts["reserve_gb"] / 2, left) - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs if a is new or a not in beyond)
             more = max(0.0, lent) / max(1, len(beyond))
-            moves, bound = [], None
-            for a in beyond:
-                limit = int(a.asked["needs"]["gb"] * procs.GB)
-                cap = min(limit, int(max(a.reserve_gb, (a.reserve_gb if a is new else uses[a] * 1.05) + more) * procs.GB))
-                if a is new:
-                    bound = cap / procs.GB
-                    continue
+            claims = {a: a.asked["needs"]["gb"] for a in jobs}
+            caps = {a: min(claims[a], max(a.reserve_gb, (a.reserve_gb if a is new else uses[a] * 1.05) + more)) for a in beyond}
+            bound = caps.pop(new, None) if new else None
+            lent = max(0.0, lent) - sum(max(0.0, cap - max(a.reserve_gb, uses[a])) for a, cap in caps.items())
+            near = [a for a in jobs if a.state == "running" and caps.get(a, claims[a]) >= claims[a] and uses[a] > claims[a] / 2]
+            for a in jobs:
+                if a is not new and a.state == "running" and caps.get(a, claims[a]) >= claims[a]:
+                    over = uses[a] * 1.05 + max(0.0, lent) / len(near) if a in near else 0
+                    caps[a] = max(claims[a], min(launch.OVER * claims[a], over))
+            moves = []
+            for a, cap in caps.items():
+                cap = int(cap * procs.GB)
                 group = (record.read(a.at / "box.json") or {}).get("group")
                 try:
                     at = pathlib.Path(group or "/nowhere") / "memory.max"
                     old = int(at.read_text())
                     killed = re.search(r"^oom_kill [1-9]", at.with_name("memory.events").read_text(), re.M)     # its end says under which bound
-                    if not killed and (abs(cap - old) > .01 * old or cap == limit != old):
+                    if not killed and (abs(cap - old) > .01 * old or cap == int(claims[a] * procs.GB) != old):
                         moves.append((cap - old, at, cap))
                 except (OSError, ValueError):
                     pass            # it has just ended, or not begun
@@ -1101,19 +1106,21 @@ class Runner:
         """What the jobs may still take where the pool has only a part of the machine."""
         return self.facts["gb"] - self.facts["reserve_gb"] - sum(uses.values()) if self.part else math.inf
 
-    def squeeze(self, jobs):
-        """One of `jobs`, for which less than its limit is kept, ends to run again with all of it, as `room`. A background job goes first, else
-        one that is beyond what was kept for it, and of these the latest to begin, which loses least. One at a time. Whether one is ending."""
-        jobs = [a for a in jobs if a.state == "running"]
+    def squeeze(self, jobs, beyond):
+        """One job ends: one that has gone beyond its claim, for good. Else one of `beyond`, for which less than its claim is kept, to run again
+        with all of it, as `room`: a background job, else one that is beyond what was kept for it. Of several the latest to begin,
+        which loses least. One at a time. Whether one is ending."""
+        jobs, beyond = ([a for a in some if a.state == "running"] for some in (jobs, beyond))
         if any((a.at / "stop").exists() for a in jobs):
             return True
         uses = {a: a.use["gb"] for a in jobs}
-        able = [a for a in jobs if a.asked.get("background")] or [a for a in jobs if uses[a] > a.reserve_gb]
+        over = [a for a in jobs if uses[a] > a.asked["needs"]["gb"]]
+        able = over or [a for a in beyond if a.asked.get("background")] or [a for a in beyond if uses[a] > a.reserve_gb]
         if not able:
             return False
         last = max(able, key=lambda a: (record.read(a.at / "began") or {}).get("at") or 0)
         say(f"{last.key} makes room: the machine is short of memory")
-        record.stop(last.at, "room")
+        record.stop(last.at, "memory" if over else "room")
         return True
 
     def ballast(self):

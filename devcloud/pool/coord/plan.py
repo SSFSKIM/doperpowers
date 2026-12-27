@@ -111,7 +111,7 @@ class _Request:
         if aside:       # it is to have idle processors, not to share them with others that wait for them too: that is slower for all
             cores = n["cores"]
         if j.state == "running" and j.use.get("gb"):
-            gb = max(gb, min(n["gb"], j.use["gb"] * 1.1))
+            gb = max(gb, j.use["gb"] * 1.1)       # also beyond its claim, which it may be while there is room
         if j.state == "running" and j.began is not None and now - j.began >= 20:
             if j.use.get("cores") is not None:
                 # It needs no more than it uses, unless it stands in line for processors: many at once would each seem to need little.
@@ -285,7 +285,7 @@ class _Calendar:
         # slows a job down, but can't keep a whole machine off the market.
         self.outside = max(0, live.get("load_cores", live["busy_cores"] - live["pool_cores"]))
         cores = f["cores"]
-        used = sum(min(q.needs["gb"], q.job.use.get("gb") or 0) for q in active)
+        used = sum(q.job.use.get("gb") or 0 for q in active)
         gb = min(f["gb"] - f["reserve_gb"], live["free_gb"] + used)
         card_load = {g["index"]: g for g in live["gpus"]}
         cards = {}

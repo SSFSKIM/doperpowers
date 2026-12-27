@@ -220,6 +220,7 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   in four, of processors), once there are twenty that went well and took five seconds. All it asks for: with `once`, `in` and `alone`, on its second run, and on other machines. The
   runner lets such a job grow by its part of the memory that is free, less what jobs that keep their whole limit have not used yet. When less than the machine's reserve is, one of these jobs ends as `room` and is queued
   again, with all it asks for kept: a background job, else one beyond what is kept for it, the latest begun; so does one that grows faster than that.
+  From what is left then a job may take up to three times what it asked for; such a one is the first to end, as `memory`.
 - Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
   had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".

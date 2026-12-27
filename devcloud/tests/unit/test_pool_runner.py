@@ -247,6 +247,14 @@ class Jobs(standin.Case):
         over = c.over(1)["end"]
         self.assertEqual((over["why"], over["peak_gb"] < 1), ("machine-memory", True), over)
 
+    def test_beyond_its_claim_while_there_is_memory(self):
+        if not self.systemd:
+            self.skipTest("only a control group's bound can be moved")
+        self.machine()
+        grows = "python3 -c 'import time; held = []\nfor _ in range(40): held.append(bytearray(10 << 20)); time.sleep(.2)'"
+        end = self.run_job(1, grows, self.c.state({"a": "1"}), needs={"gb": 0.25})["end"]
+        self.assertEqual((end["exit"], end["peak_gb"] > 0.35), (0, True), end)
+
     def test_a_bound_the_runner_drew_below_the_jobs_limit(self):
         if not self.systemd:
             self.skipTest("only a control group's bound can be moved")

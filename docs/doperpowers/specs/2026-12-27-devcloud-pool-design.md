@@ -176,7 +176,9 @@ never with a guess.
   that is kept for others, since most never use it. Where a machine then runs short, one job ends and runs again with its whole claim kept, once at
   most: a background job first, else one that has outgrown its share, the latest begun. (Until the same day the one that
   outgrew its share always paid, at once: twelve did in an hour, one after 36 minutes and one with 150 GB free on its
-  machine.) A foreground job within its share is never touched. A job that may not be started twice has its whole claim kept from the start.
+  machine.) What is left even then lets a job go beyond its claim, up to three times: ending it helps nobody while
+  memory is free (eight ended so in two hours, each to be found and sent again by its session). Such a job is the first to end when the
+  machine runs short, and for good. A foreground job within its share is never touched. A job that may not be started twice has its whole claim kept from the start.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty
@@ -413,7 +415,7 @@ The first release:
     points (start recorded but nothing launched; command ended but its end not yet reported); a late grant after a refusal; the
     coordinator restored from an older copy. The exit status and the whole log arrive in every case. A fault test drives these
     at random points too.
-11. A job that takes more memory than it asked for ends alone, says so, and its neighbours finish. Jobs that all peak at their
+11. A job that takes more memory than it asked for, and than its machine can spare, ends alone, says so, and its neighbours finish. Jobs that all peak at their
     limits together all finish.
 12. The current driver's `ls`, reaper and `down`, run against the account, neither list nor touch a worker.
 13. Two days of Palladion's untimed GPU work and builds go through it by the sessions' own choice; what they still do by hand,
