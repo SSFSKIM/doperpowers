@@ -805,6 +805,9 @@ class Store(unittest.TestCase):
             with mock.patch.object(machine, "free_gb", lambda: 60.0), mock.patch.object(machine, "disk_free", lambda _: 99.0):
                 return (r.no_room(a) or workspace.Refused("")).why
         self.assertEqual((r.facts["cores"], r.facts["gb"], seen()), (1, 3, (8, 0, 0)))
+        r.part["limit_s"] = 600
+        self.assertIn("--limit of 10m or less", why(attempt(8, placed=False)))
+        del r.part["limit_s"]
         self.assertLessEqual(r.report(True)[0]["now"]["free_gb"], 3)
         hog = attempt(9)
         hog.state = "running"
