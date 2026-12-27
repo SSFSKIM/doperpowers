@@ -225,6 +225,7 @@ def whole(a, ms, say):
     rig.relay_start()       # its tunnel ends where the other machine does not answer for a while
     d = subject.start(a.scenario, a.on, a.scale, a.model, say=say, spawned=a.spawned)
     d["look"] = a.look
+    subject.save(d)
     at = None
     try:
         if a.writers:
