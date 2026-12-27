@@ -29,7 +29,10 @@ from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_
 
 COME_UP_S = 10         # how long a supervisor may take to begin before another is started
 FORGOTTEN = f"what is left of a job is kept for {wire.KEEP_ENDED_S // 86400} days after its end"
-SETTLED_S = 180        # after which a background job's peak so far tells what it needs
+# After so many seconds a job's peak so far tells what it needs: by background or not, the time, how many times the peak is then kept for
+# it, and what is added. On 27 December jobs used 15 % of the memory, all of it was kept for them, and others waited with a third of the
+# processors idle.
+SETTLED = {True: (180, 1.5, .5), False: (480, 2, 2)}
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
@@ -81,19 +84,21 @@ class Attempt:
 
     @property
     def reserve_gb(self):
-        """The memory kept for it, which its limit may be above. A background job that has run for a while keeps from others half as much
-        again as it took until then: nobody waits for it, and what it may still outgrow is a second run. That is settled once, since
-        the rest is promised to others from then on. A job whose whole limit is kept (it may not run twice, or its limit cannot be
+        """The memory kept for it, which its limit may be above. A job that has run for a while keeps from others only what it took
+        until then and a part more (SETTLED). It may still outgrow that while the machine has memory free; where it has none, that is a
+        second run, so a job somebody waits for gets more time and more room. That is settled once, since the rest is promised to
+        others from then on. A job whose whole limit is kept (it may not run twice, or its limit cannot be
         moved here) keeps it."""
         kept, limit = self.grant.get("reserve_gb"), self.asked["needs"]["gb"]
         if kept is None or kept >= limit:
             return limit
-        if self.settled is None and self.asked.get("background") and self.state == "running":
+        after, times, more = SETTLED[bool(self.asked.get("background"))]
+        if self.settled is None and self.state == "running":
             began, peak = (record.read(self.at / "began") or {}).get("at"), self.use.get("peak_gb")
-            if began and peak is not None and time.time() - began > SETTLED_S:
+            if began and peak is not None and time.time() - began > after:
                 with self.settling:
                     if self.settled is None:
-                        settled = math.ceil(min(kept, 1.5 * peak + .5) * 100) / 100
+                        settled = math.ceil(min(kept, times * peak + more) * 100) / 100
                         wire.write_durably(self.at / "settled.json", {"kept_gb": settled})
                         self.settled = settled
         return kept if self.settled is None else min(kept, self.settled)
