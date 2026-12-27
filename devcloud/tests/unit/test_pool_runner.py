@@ -621,7 +621,7 @@ class JobsInUnits(Jobs):
         c, at = self.c, self.base / "closed"
         self.machine(rule=f"test ! -e {at} || {{ echo a landing runs; exit 75; }}")
         ticks = self.base / "ticks"
-        c.grant(1, f"for i in $(seq 40); do echo >>{ticks}; sleep .1; done", c.state({"a": "1"}), limit_s=9)
+        c.grant(1, f"for i in $(seq 100); do echo >>{ticks}; sleep .1; done", c.state({"a": "1"}), limit_s=16)
         c.until(ticks.exists, "the job")
         at.touch()
         c.until(lambda: c.now["why"] == "a landing runs", "the rule in a report")
@@ -629,10 +629,10 @@ class JobsInUnits(Jobs):
         there = ticks.stat().st_size
         time.sleep(8)
         self.assertEqual((ticks.stat().st_size, c.now["open"]), (there, False))
-        self.assertLess(there, 40)
+        self.assertLess(there, 100)
         at.unlink()
         end = c.over(1)["end"]
-        self.assertEqual((end["why"], ticks.stat().st_size), ("exit", 40))
+        self.assertEqual((end["why"], ticks.stat().st_size), ("exit", 100))
 
 
 def begin(at, now):
