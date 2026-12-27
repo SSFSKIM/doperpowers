@@ -6,7 +6,7 @@ import sys
 from .common import LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, project_of
 
 HOST_MARKER = "/etc/devcloud/boot.env"
-VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "first", "add", "remove", "up", "down", "report", "pool")
+VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "hold", "first", "add", "remove", "up", "down", "report", "pool")
 EXITS = f"""Exit: the job's own status, and of the tool's own
   {REFUSED}  refused: nothing was submitted or changed
   {UNREACHABLE}  the coordinator did not answer

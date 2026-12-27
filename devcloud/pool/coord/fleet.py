@@ -194,7 +194,7 @@ class Fleet:
         if kinds[0]["paused"] > now:
             return dict(kind="starting", machine=None, holders=[], until=kinds[0]["paused"],
                         text=f"no machine can take it, and no {kinds[0]['name']} was to be had: {kinds[0]['error'][:200]}. Tried again")
-        return dict(kind="starting", machine=None, holders=[], until=None, text=f"no machine is there that can take it; a {kinds[0]['name']} is about to be made")
+        return dict(kind="starting", machine=None, holders=[], until=None, text=f"no machine is there that can take it; one of kind {kinds[0]['name']} is about to be made")
 
     def _options(self, now):
         found = []

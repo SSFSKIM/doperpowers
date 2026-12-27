@@ -17,7 +17,7 @@ import tarfile
 import time
 
 from .. import wire
-from .common import REFUSED, UNREACHABLE, ClientError, seconds, settings, settings_path
+from .common import REFUSED, UNREACHABLE, ClientError, cache, seconds, settings, settings_path
 from .link import Link
 from .run import say, shell_line
 from .show import listed, one, permissions, projects
@@ -244,4 +244,10 @@ def shell(link, name, command):
     if not machine.get("ssh"):
         raise ClientError(REFUSED, f"the pool has no ssh address for {name}. Give it one: devcloud add <ssh target> --name {name}")
     sys.stdout.flush()
-    os.execvp("ssh", ["ssh", "--", machine["ssh"], *([shell_line(command)] if command else [])])
+    options = []
+    if machine.get("cloud") and machine["cloud"].get("name") == name:       # one the pool made: nobody has met it before, and its address comes round again
+        known = cache() / "known_hosts"
+        known.parent.mkdir(parents=True, exist_ok=True)
+        options = [word for option in ("StrictHostKeyChecking=accept-new", f"HostKeyAlias={name}", f"UserKnownHostsFile={known}", "LogLevel=ERROR")
+                   for word in ("-o", option)]
+    os.execvp("ssh", ["ssh", *options, "--", machine["ssh"], *([shell_line(command)] if command else [])])
