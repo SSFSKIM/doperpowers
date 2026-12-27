@@ -42,6 +42,8 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) The pool takes jobs of two projects and makes machines for them (devcloud 0.23).
 - [x] (2026-12-27) GPU jobs of two projects ran through the pool: suites side by side on one card with binaries built elsewhere, a fault
       made on purpose seen and blamed rightly (acceptance 8; 9 with one card so far).
+- [x] (2026-12-27) `devcloud ssh` from every host by the coordinator's signature; a machine that keeps its owner's work takes jobs that
+      stand still while that work needs it (devcloud 0.25.0).
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
@@ -170,9 +172,11 @@ never with a guess.
 - **A claim is a limit, not a purchase.** What is kept for a job is what the record says of jobs like it: the sum of these stays below a
   machine's memory less a reserve for the system. Until 27 December the limits themselves had to fit, since two jobs within
   their limits can peak together; the record then showed Palladion's jobs at a tenth of their claims at the median and two
-  thirds at the 95th percentile, and machines were made for claims. What keeps the old promise is that the one that outgrows
-  what was kept for it pays: it ends, alone, and runs again with its whole claim kept. A neighbour within its own is never
-  touched. A job that may not be started twice has its whole claim kept from the start.
+  thirds at the 95th percentile, and machines were made for claims. A job may take what is free beyond its share, also where
+  that is kept for others, since most never use it. Where a machine then runs short, one job ends and runs again with its whole claim kept, once at
+  most: a background job first, else one that has outgrown its share, the latest begun. (Until the same day the one that
+  outgrew its share always paid, at once: twelve did in an hour, one after 36 minutes and one with 150 GB free on its
+  machine.) A foreground job within its share is never touched. A job that may not be started twice has its whole claim kept from the start.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty

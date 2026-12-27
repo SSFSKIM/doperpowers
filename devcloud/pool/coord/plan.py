@@ -3,6 +3,7 @@ the grants. Each waiter takes its earliest useful finish on *one* calendar.
 The places in the future are also the explanation and ETA sent to the client.
 """
 
+import math
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
@@ -145,6 +146,7 @@ class _Span:
     cards: dict
     occupants: tuple = ()
     alone: bool = False
+    most: float = math.inf  # jobs at a time, where the pool has only a part of the machine
     aside: float = 0        # processors of background work, which its runner gives next to none when others want them
 
     def take(self, d, card):
@@ -162,7 +164,7 @@ class _Span:
         return self.cores if d.aside else self.cores + self.aside
 
     def blocker(self, d, card):
-        if self.alone or d.alone and self.occupants:
+        if self.alone or d.alone and self.occupants or len(self.occupants) >= self.most:
             return "alone"
         if d.gb > self.gb:
             return "memory"
@@ -180,7 +182,7 @@ class _Span:
         if kind in ("gpu-memory", "gpu"):
             return [u.job for u, c in self.occupants if c == card]
         if kind == "alone" and not d.alone:
-            return [u.job for u, _ in self.occupants if u.alone]
+            return [u.job for u, _ in self.occupants if u.alone or len(self.occupants) >= self.most]
         if kind == "cores" and not d.aside:
             return [u.job for u, _ in self.occupants if not u.aside]
         return [u.job for u, _ in self.occupants]
@@ -236,11 +238,15 @@ def eligible(s, required, machines):
             denied = _reason(m.name, "project", f"it takes no jobs of {s['project']}")
             continue
         f = m.facts
+        if f and too_small and needs.get("gpu") and not f["gpus"]:
+            continue        # what keeps it from a machine with a card says more
         if f and needs.get("os") and needs["os"] != f["os"]:
             too_small = _reason(m.name, "none-fits", "wrong operating system")
         elif f and (needs["gb"] > f["gb"] - f["reserve_gb"] or needs["cores"] > f["cores"]
                     or needs.get("gpu") and not any(g["gb"] >= (needs.get("gpu_gb") or 4) for g in f["gpus"])):
             too_small = _reason(m.name, "none-fits", "machine too small")
+        elif f and f.get("share") and (needs.get("alone") or needs.get("risky")):
+            too_small = _reason(m.name, "none-fits", "the pool has only a part of it, where nothing runs --alone or --risky")
         else:
             matches.append(m)
     return matches, None if matches else too_small or denied or _reason(required or on, "none-fits", "no eligible machine")
@@ -291,7 +297,7 @@ class _Calendar:
             promised = sum(q.needs.get("gpu_gb") or 4 for q in active if q.job.gpu == i)
             other = max(0, report["used_gb"] - min(promised, report["pool_gb"]))
             cards[i] = (free, g["gb"] - other, 0)
-        self.spans = [_Span(now, cores, gb, cards)]
+        self.spans = [_Span(now, cores, gb, cards, most=(f.get("share") or {}).get("jobs") or math.inf)]
         self.projects = {w["project"] for w in m.workspaces}
         reserved = reserved | m.reserved
         self.idle = {w["id"]: w for w in m.workspaces if not w["busy"] and w["id"] not in reserved}
@@ -312,7 +318,7 @@ class _Calendar:
         i = bisect_left(spans, when, key=lambda s: s.start)
         if i == len(spans) or spans[i].start != when:
             s = spans[i - 1]
-            spans.insert(i, _Span(when, s.cores, s.gb, s.cards.copy(), s.occupants, s.alone, s.aside))
+            spans.insert(i, _Span(when, s.cores, s.gb, s.cards.copy(), s.occupants, s.alone, s.most, s.aside))
         return i
 
     def book(self, start, end, d, card):
