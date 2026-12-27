@@ -3454,12 +3454,12 @@ class ChecksOnRl10(unittest.TestCase):
 
     def test_s_a_query_of_a_submitted_send_answers_the_sessions_last_word(self):
         """A row an Esc rewound past is given again: its new uuid is the
-        answer, and a refusal then, that the words are not in
-        (`refused-delivery`, or `unconfirmed` from a mod that cannot vouch)."""
+        answer. One that could not be given again is `unconfirmed`, whatever
+        the mod says of it: the session may have read it before the Esc."""
         self.remote_mode()
         sid = self.bridged.sid
         why = "the prompt queue was cleared"
-        for controls, code in (({"interrupt.turn": True}, "refused-delivery"), (None, "unconfirmed")):
+        for controls in ({"interrupt.turn": True}, None):
             self.mod.can(controls)
             rpc, seq = self.left_submitted(sid, "dropped later")
             self.says(seq, "entered", uuid="row-1")
@@ -3470,11 +3470,12 @@ class ChecksOnRl10(unittest.TestCase):
             self.assertTrue(wait_for(lambda: self.fate_kept(sid, "refused", seq), 10))
             self.assertIsNone(self.fate_kept(sid, "entered", seq), "no longer in")
             self.assertEqual(self.r.query(rpc["opId"]),
-                             {"state": "done", "outcome": rpcs.failed(code, why), **self.binding(sid)})
+                             {"state": "done", "outcome": rpcs.failed("unconfirmed", why), **self.binding(sid)})
 
     def test_s_a_send_that_entered_and_was_then_refused_is_no_longer_answered_entered(self):
         """The same of one answered `entered` at once: the ledger's answer is
-        not repeated once the session said its words are not in."""
+        not repeated once the session said its words are not in, nor are they
+        said never to have entered."""
         self.remote_mode()
         sid = self.bridged.sid
         self.mod.can({"interrupt.turn": True})
@@ -3486,7 +3487,7 @@ class ChecksOnRl10(unittest.TestCase):
         self.assertEqual(self.r.query(op)["outcome"], entered)
         self.says(seq, "refused", reason="no longer in")
         self.assertTrue(wait_for(lambda: self.fate_kept(sid, "refused", seq), 10))
-        self.assertEqual(self.r.query(op)["outcome"], rpcs.failed("refused-delivery", "no longer in"))
+        self.assertEqual(self.r.query(op)["outcome"], rpcs.failed("unconfirmed", "no longer in"))
 
     def test_s_only_the_sends_own_event_says_it_entered(self):
         """Another seq, a log's delivery, a project's key or a row with no

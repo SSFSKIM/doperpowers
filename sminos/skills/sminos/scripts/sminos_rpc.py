@@ -209,8 +209,9 @@ answered from the child's kept answer, as a steer's is. A send answered
 `{submitted: true}` is asked of again (`query`; `sends-entered` in the hello
 says so): the child keeps the bridge's later word on its key, so the query's
 outcome is `{entered, uuid}` or the refusal once there is one, and one that
-had entered is answered refused if it no longer is in (send_since). The ledger's own entry stays as it was answered, and no
-second `rpc-result` goes up.
+had entered and no longer is in answers `unconfirmed` (send_since): it may
+have been read and acted on. The ledger's own entry stays as it was
+answered, and no second `rpc-result` goes up.
 
 Checks 1-6 and the ledger's lookup run on the uplink's main thread, which
 alone may call sminos (its caches are module globals); the digest, the kind,

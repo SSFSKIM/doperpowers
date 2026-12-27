@@ -531,16 +531,18 @@ def _refused(kept, key, reason, code=None):
     last REFUSED_KEPT, its reason cut to REASON_MAX, with `code` when it may
     have entered (UNCONFIRMED); as it was for a key that is not one. One that
     had entered is refused when the conversation lost its row and it could not
-    be given again (bridge.tsx, recheckDeliveries): it is no longer in."""
+    be given again (bridge.tsx, recheckDeliveries): the session may have read
+    it and acted on it before, so it is one that may have entered."""
     key = key if isinstance(key, dict) else {}
     key = {k: key[k] for k in ("project", "writer", "seq") if k in key}
     refused = kept.get("refused") or []
     if not _refusal({"key": key, "reason": ""}) or any(r["key"] == key for r in refused):
         return kept
+    had_entered = any(r["key"] == key for r in kept.get("entered") or [])
     entry = {"key": key, "reason": str(reason or "")[:REASON_MAX],
-             **({"code": code} if code == UNCONFIRMED else {})}
+             **({"code": UNCONFIRMED} if had_entered or code == UNCONFIRMED else {})}
     out = {**kept, "refused": (refused + [entry])[-REFUSED_KEPT:]}
-    if any(r["key"] == key for r in kept.get("entered") or []):
+    if had_entered:
         out["entered"] = [r for r in kept["entered"] if r["key"] != key]
     return out
 
