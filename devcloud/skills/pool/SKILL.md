@@ -1,6 +1,6 @@
 ---
 name: pool
-description: "Running a build, test suite, render, benchmark or GPU program on another machine with `devcloud run`: one queue in front of a pool of build and GPU machines. Use for any command that would load this Mac for more than a few seconds or needs Linux or an NVIDIA card, to see why a job waits, and to work on a pool machine by hand. Not for hosting a Claude Code thread on a cloud VM."
+description: "Running a build, test suite, render, benchmark or GPU program on another machine with `devcloud run`: one queue in front of a pool of build and GPU machines. Use for any command that would load the machine this session runs on for more than a few seconds or needs Linux or an NVIDIA card, to see why a job waits, and to work on a pool machine by hand. Not for hosting a Claude Code thread on a cloud VM."
 ---
 
 # The pool
@@ -16,7 +16,7 @@ output and exits with its status. You say what the job needs, never where.
 `devcloud run --help` has every flag. If it says no pool is set up on this
 machine, there is none for you to use; run the work as you did before.
 
-- **From the id on, the job doesn't need this Mac or your session.** A dropped
+- **From the id on, the job doesn't need your machine or your session.** A dropped
   connection or a stopped command leaves it running; `devcloud logs -f <id>`
   comes back to it with its exit status. For a long job use `--detach`, then
   wait on `logs -f` in the background. Don't poll: one held connection does it.
