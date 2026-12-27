@@ -238,6 +238,8 @@ def eligible(s, required, machines):
             denied = _reason(m.name, "project", f"it takes no jobs of {s['project']}")
             continue
         f = m.facts
+        if f and too_small and needs.get("gpu") and not f["gpus"]:
+            continue        # what keeps it from a machine with a card says more
         if f and needs.get("os") and needs["os"] != f["os"]:
             too_small = _reason(m.name, "none-fits", "wrong operating system")
         elif f and (needs["gb"] > f["gb"] - f["reserve_gb"] or needs["cores"] > f["cores"]
