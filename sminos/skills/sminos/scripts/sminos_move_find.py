@@ -25,7 +25,7 @@ import stat
 import time
 
 import sminos_move_git as gitside
-from sminos_move_wire import at, lexists, mapped, read_json, state_root
+from sminos_move_wire import ABSENT, Refused, at, left_out, lexists, look_at, mapped, read_json, state_root, told
 
 RECENT = 4 * 86400        # agents whose calls still say what the session works with
 NAMED_WORKTREE = 20       # so many mentions make a worktree the session's, short of better evidence
@@ -46,7 +46,8 @@ CALL = re.compile(rb"\.claude/worktrees/(" + NAME + rb")|\.local/share/([\w.-]+)
                   rb"|\bssh ((?:-\S+ (?:\w+=\S+ )?)*)([a-z][\w.@-]+)")
 MADE = re.compile(rb'worktree add[^;&|"]{0,240}|"name":"EnterWorktree","input":\{[^}]*\}')
 PASTE = re.compile(rb"/paste-cache/([0-9a-f]{16}\.txt)")
-RESULT = re.compile(rb"/projects/[\w.-]+/([0-9a-f-]{36})/(tool-results/[\w.-]+)")
+RESULT = re.compile(rb"/projects/([\w.-]+/[0-9a-f-]{36})/(tool-results/[\w.-]+)")
+NAMES_FILES = ("--settings", "--mcp-config", "--append-system-prompt-file", "--system-prompt-file", "--plugin-dir")
 WORDS = ("worktrees", "share", "tmp", None, "hosts")
 
 
@@ -158,11 +159,15 @@ def brought(session):
     """{path: kind} of the worktrees and folders outside that a move of this session put down here."""
     out, root = {}, os.path.join(state_root(), "moves", "known")
     for name in os.listdir(root) if os.path.isdir(root) else []:
+        if not name.endswith(".json"):   # one that is just being written, or never was to its end
+            continue
         try:
             with open(os.path.join(root, name), encoding="utf-8") as f:   # what it is stands first, and its files after
                 rec = json.loads(f.read(1 << 14).partition(',"entries":')[0] + "}")
-        except (OSError, ValueError):
+        except ABSENT:
             continue
+        except (OSError, ValueError) as e:
+            raise Refused("%s, which says what earlier moves brought, cannot be read: %s" % (os.path.join(root, name), e))
         if session in (rec.get("sessions") or [rec.get("session")]) and rec.get("side") == "put" and rec.get("kind") in ("worktree", "outside"):
             out[rec["path"]] = rec["kind"]
     return out
@@ -277,7 +282,7 @@ class Finder:
         pastes = [n for n in sorted(self.scan.pastes) if os.path.isfile(os.path.join(d, n))]
         if pastes:
             add("pastes", "pastes", "files", d, only=pastes)
-        self.launch(add, record.get("respawnFlags") or [])
+        self.launch(add, record.get("respawnFlags") or [], record.get("cwd") or "/")
         return units, {"notes": notes, "job": record, "folders": folders}
 
     def fenced(self, job):
@@ -287,7 +292,7 @@ class Finder:
     def starting(self, name):
         try:
             return sorted(n for n in os.listdir(os.path.join(self.config, name)) if n.startswith(self.session))
-        except OSError:
+        except ABSENT:
             return []
 
     def linked(self, add, folders):
@@ -303,10 +308,14 @@ class Finder:
                         rel = os.path.relpath(real, projects).split("/", 2)
                         if len(rel) == 3 and rel[0] != ".." and is_file(real) and rel[1] != self.session:
                             roots.setdefault(os.path.join(projects, rel[0], rel[1]), set()).add(rel[2])
+        for name, rels in self.scan.results.items():
+            slug, _, old = name.partition("/")
+            root = os.path.join(os.path.realpath(os.path.join(projects, slug)), old)
+            rels = {r for r in rels if old and old != self.session and is_file(os.path.join(root, r))}
+            if rels and inside(root, projects):
+                roots.setdefault(root, set()).update(rels)
         for root, rels in sorted(roots.items()):
-            old = os.path.basename(root)
-            rels |= {r for r in self.scan.results.get(old, ()) if is_file(os.path.join(root, r))}
-            add("linked:" + old, "linked", "files", root, only=sorted(rels), clamp=True)
+            add("linked:" + os.path.relpath(root, projects), "linked", "files", root, only=sorted(rels), clamp=True)
 
     def aliases(self, add, paths):
         """Links in `projects/` to the folders used here: a directory reached by two names has a folder under each."""
@@ -319,17 +328,18 @@ class Finder:
         if names:
             add("aliases", "alias", "files", root, rule="theirs", only=sorted(names))
 
-    def launch(self, add, flags):
+    def launch(self, add, flags, cwd):
         """The files the session's launch options name."""
-        n = 0
-        for flag, value in zip(flags, flags[1:]):
-            if not isinstance(value, str) or not value.startswith("/") or not lexists(value):
-                continue
-            if flag in ("--settings", "--mcp-config", "--append-system-prompt-file", "--system-prompt-file"):
-                add("launch:%d" % n, "launch", "file", os.path.realpath(value))
-            elif flag == "--plugin-dir" and os.path.isdir(value):
-                add("launch:%d" % n, "launch", "tree", os.path.realpath(value), rule="theirs")
-            n += 1
+        for flag, value in named_files(flags):
+            named = os.path.join(mapped(cwd), os.path.expanduser(value))
+            path = os.path.realpath(named)
+            there = look_at(path)
+            for link in links_on(named) if there else ():   # the option names them, not what they lead to
+                add("launch:" + link, "launch", "file", link)
+            if flag == "--plugin-dir" and there and there[0] == "d":
+                add("launch:" + path, "launch", "tree", path, rule="theirs")
+            elif flag != "--plugin-dir" and there and there[0] == "f":
+                add("launch:" + path, "launch", "file", path)
 
     # what it worked with
 
@@ -353,7 +363,7 @@ class Finder:
             for base, _, files in os.walk(os.path.join(folder, "subagents")):
                 for name in files:
                     if name.endswith(".meta.json"):
-                        said = read_json(os.path.join(base, name)) or {}
+                        said = told(os.path.join(base, name))
                         if said.get("worktreePath"):
                             out[os.path.realpath(mapped(said["worktreePath"]))] = name[6:-10]
         return out
@@ -424,8 +434,10 @@ class Finder:
         names += [(n, os.path.join(tmp, name)) for name, n in self.scan.names["tmp"].items()]
         out, left, total = [], [], 0
         busy = [u["path"] for u in units] + [w["path"] for w in chosen] + [w["repo"] for w in chosen] + [tmp_root(), state_root()]
+        starts = {u["path"] for u in units if u["kind"] == "launch"}   # these go with a folder they lie in
         for n, path in sorted(names, key=lambda x: (-x[0], x[1])) + [(0, p) for p in sorted(whole)]:
-            if path in {u["path"] for u in out + left} or os.path.basename(path).startswith(("claude-", "cc-daemon-")) or any(inside(path, b) or inside(b, path) for b in busy):
+            if path in {u["path"] for u in out + left} or os.path.basename(path).startswith(("claude-", "cc-daemon-")) or any(
+                    inside(path, b) or inside(b, path) and b not in starts for b in busy):
                 continue
             try:
                 st = os.lstat(path)
@@ -480,11 +492,19 @@ class Finder:
             w["others"] = self.others(w["path"])
         units = list({u["key"]: u for u in units}.values())
         for path in sorted(set(map(os.path.realpath, self.options.get("without", ())))):
-            for u in units:
-                if u["shape"] == "tree" and u["kind"] != "gitdir" and path.startswith(u["path"] + "/") and lexists(path):
+            around = [u for u in units if u["shape"] == "tree" and u["kind"] != "gitdir" and path.startswith(u["path"] + "/")]
+            if around and lexists(path):
+                for u in around:
                     u["except"] = u.get("except", []) + [os.path.relpath(path, u["path"])]
-                    more.append({"path": path, "kind": "folder", "why": "left out as asked"})
-                    break
+                more.append({"path": path, "kind": "folder", "why": "left out as asked"})
+        for u in [u for u in units if u["kind"] == "launch"]:   # one owner for each path: the folder it lies in
+            around = sorted((o for o in units if covers(o, u)), key=lambda o: o["rule"] == "theirs")
+            if around and around[0]["rule"] == "theirs" != u["rule"]:   # a folder that yields to what is there: this does not
+                for o in around:
+                    o["except"] = o.get("except", []) + [os.path.relpath(u["path"], o["path"])]
+            elif around:
+                around[0]["starts"] = True   # the session does not start without it: not left behind for something in the way
+                units.remove(u)
         return {"units": units, "worktrees": chosen, "checkouts": checkouts,
                 "left": left + more, "notes": facts["notes"], "hosts": self.scan.names["hosts"]}
 
@@ -492,10 +512,60 @@ class Finder:
         """Other live sessions whose directory is in this worktree."""
         out, d = [], os.path.join(self.config, "sessions")
         for name in os.listdir(d) if os.path.isdir(d) else []:
-            said = read_json(os.path.join(d, name)) or {}
-            if isinstance(said, dict) and said.get("cwd") and said.get("sessionId") != self.session and inside(os.path.realpath(said["cwd"]), path):
+            said = told(os.path.join(d, name))
+            if said.get("cwd") and said.get("sessionId") != self.session and inside(os.path.realpath(said["cwd"]), path):
                 out.append(said.get("name") or said.get("sessionId"))
         return out
+
+
+def named_files(flags):
+    """[(option, value)] of the launch options that name a file or folder, in either of an option's two spellings, and
+    with each of the values one may have. A value may also be the content itself."""
+    out, name = [], None
+    for tok in flags:
+        if not isinstance(tok, str):
+            name = None
+        elif tok.startswith("-"):
+            name, eq, value = tok.partition("=")
+            if eq:
+                out.append((name, value))
+                name = None
+        elif name:
+            out.append((name, tok))
+            if name != "--mcp-config":
+                name = None
+    return [(n, v) for n, v in out if n in NAMES_FILES and v and not v.lstrip().startswith("{")]
+
+
+def links_on(path):
+    """The links a path goes through, but for the system's own (/tmp)."""
+    out, here, rest = [], "/", [p for p in path.split("/") if p]
+    while rest and len(out) < 40:
+        part = rest.pop(0)
+        spot = os.path.normpath(os.path.join(here, part))
+        if os.path.islink(spot):
+            if os.lstat(spot).st_uid == os.getuid():
+                out.append(spot)
+            to = os.readlink(spot)
+            here, rest = "/" if to.startswith("/") else here, [p for p in to.split("/") if p] + rest
+        else:
+            here = spot
+    return out
+
+
+def covers(unit, launch):
+    """Whether the copy of a tree brings a launch file or folder already."""
+    path = launch["path"]
+    if unit is launch or unit["shape"] != "tree" or not inside(path, unit["path"]):
+        return False
+    if path == unit["path"]:
+        return unit["kind"] != "launch" or unit["key"] < launch["key"]
+    rel = ""
+    for part in os.path.relpath(path, unit["path"]).split("/"):
+        rel = rel + "/" + part if rel else part
+        if left_out(unit, rel, at(unit["path"], rel), os.lstat(at(unit["path"], rel))):
+            return False
+    return True
 
 
 def measure(path, limit=1 << 62, files=1 << 40):

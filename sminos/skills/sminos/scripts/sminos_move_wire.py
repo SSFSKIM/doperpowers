@@ -39,6 +39,7 @@ V = 1
 BLOCK = 1 << 20
 ANCHOR = 32
 HEAD_Z = 1 << 31
+ABSENT = (FileNotFoundError, NotADirectoryError)   # the two errors that say a thing is not there; any other says nothing
 
 
 class Refused(Exception):
@@ -260,9 +261,15 @@ def pid_lock(path):
 
 def walk(unit, root, unread=None):
     """{rel: (kind letter, stat or link target)} of what a unit holds under `root` now. A path that goes away while it
-    is read is not there; a folder that may not be read is named in `unread`. The root itself is not an entry; for a
-    `file` unit it is the entry ""."""
+    is read is not there; what cannot be looked at is named in `unread`, and refuses for a caller that gives no such list:
+    it is not nothing. The root itself is not an entry; for a `file` unit it is the entry "". A tree's root that is a link
+    or a file cannot be looked at as one: it is not followed."""
     out = {}
+
+    def closed(rel, e):
+        if unread is None:
+            raise Refused("%s cannot be looked at: %s" % (at(root, rel), e.strerror or e))
+        unread.append(rel)
     if unit["shape"] == "file":
         rels = [""]
     elif unit["shape"] == "files":
@@ -280,22 +287,23 @@ def walk(unit, root, unread=None):
                     out[rel] = ("f", st)
                 elif stat.S_ISDIR(st.st_mode):
                     out[rel] = ("d", stat.S_IMODE(st.st_mode))
-            except PermissionError:
-                if unread is not None:
-                    unread.append(rel)
-            except OSError:
+            except ABSENT:
                 pass
+            except OSError as e:
+                closed(rel, e)
         return out
-    todo = [""]
+    top = look_at(root)
+    todo = [""] if top and top[0] == "d" else []
+    if top and not todo:
+        closed("", NotADirectoryError(errno.ENOTDIR, "is a link or a file, and no folder"))
     while todo:
         base = todo.pop()
         try:
             listing = os.scandir(at(root, base))
-        except (NotADirectoryError, FileNotFoundError):
+        except ABSENT:
             continue
-        except PermissionError:
-            if unread is not None:
-                unread.append(base)
+        except OSError as e:
+            closed(base, e)
             continue
         with listing:
             for e in listing:
@@ -313,6 +321,8 @@ def walk(unit, root, unread=None):
                         out[rel] = ("f", st)
                 except FileNotFoundError:
                     continue
+                except OSError as e:
+                    closed(rel, e)
     return out
 
 
@@ -353,19 +363,34 @@ def look_at(path):
         st = os.lstat(path)
         if stat.S_ISLNK(st.st_mode):
             return ("l", os.readlink(path))
-    except OSError:
+    except ABSENT:
         return None
+    except OSError as e:
+        raise Refused("%s cannot be looked at: %s" % (path, e.strerror or e))
     return ("d", stat.S_IMODE(st.st_mode)) if stat.S_ISDIR(st.st_mode) else ("f", st)
 
 
 # -------------------------------------------------------------------- files
 
 def read_json(path, default=None):
+    """What the file says; `default` where there is none. One that is there and tells nothing refuses: what a move knows,
+    and what it is to give back, hangs on these."""
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
-    except (OSError, ValueError):
+    except ABSENT:
         return default
+    except (OSError, ValueError) as e:
+        raise Refused("%s cannot be read: %s" % (path, e))
+
+
+def told(path):
+    """A record of somebody else's that says a little more: {} where it does not, for whatever reason."""
+    try:
+        said = read_json(path)
+    except Refused:
+        said = None
+    return said if isinstance(said, dict) else {}
 
 
 def write_json(path, value):
@@ -460,7 +485,7 @@ def rename_new(src, dst):
 
 
 def lexists(path):
-    return os.path.lexists(path)
+    return look_at(path) is not None
 
 
 def nearest(path):
