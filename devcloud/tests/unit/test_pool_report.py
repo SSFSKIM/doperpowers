@@ -412,6 +412,19 @@ class Told(Record):
         self.assertEqual(set(json.loads(self.text("--json", "--project", "example/p"))),
                          {"from", "to", "projects", "sessions", "waste", "asked", "cut_short", "first"})
 
+    def test_cards_that_jobs_kept_idle(self):
+        self.machine("one", on=[(0, 10 * H)], gpus=(24,))
+        for k, (off, used) in enumerate(((3000, 60), (0, 3540))):
+            job = self.job("one", k * H, (k + 1) * H, name=f"films {k}", gpu_gb=4)
+            self.store.db.execute("UPDATE attempts SET end=json_set(end,'$.gpu_off_s',?,'$.gpu_s',?) WHERE job=?", (off, used, job))
+        self.job("one", 3 * H, 4 * H, gpu_gb=4)         # of a runner that doesn't tell
+        cards = self.report()["cards"]
+        self.assertEqual((cards["jobs"], cards["h"], cards["off_h"], cards["used_h"]), (2, 2, .8333, 1))
+        self.assertEqual([(m["job"], m["off_h"]) for m in cards["most"]], [(1, .8333)])
+        text = self.text("--since", "1d")
+        self.assertIn("graphics cards: 2 jobs had one for 2h in all and used 50% of its time; for 50m nothing of theirs was", text)
+        self.assertIn("    1 films 0 (s1): 50m of 1h", text)
+
     def test_starts_that_all_failed_are_told_without_any_machine(self):
         self.machine("big-1", kind="big", power="gone")
         self.put("changes", id=9, machine="big-1", what="create", made=T0, ended=T0 + M, state="failed", error="quota: none", step={}, why="")

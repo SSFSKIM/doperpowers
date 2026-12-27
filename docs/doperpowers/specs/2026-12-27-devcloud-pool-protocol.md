@@ -128,7 +128,8 @@ run for a while: a background one for three minutes, then half as much again as 
 its peak and 2 GB. A grant that keeps the whole limit is never lessened.
 
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
-"gpu_gb", "log_bytes"}`. `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),
+"gpu_gb", "gpu_s", "gpu_off_s", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
+on the card (both null without a card, absent from an older runner). `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),
 `machine-memory` that the machine had none left while
 the job kept to it. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
@@ -251,6 +252,7 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them.
 - `share`: `{"cores", "gb", "gpu_gb", "jobs", "limit_s"}`, each optional: the part of the machine that is the pool's. It is all that the reports tell of it (`facts.share`: `{"jobs", "limit_s"}`), and
   nothing runs `--alone` or `--risky` there. With `limit_s` only jobs whose `--limit` is no longer go there, so that the machine's owner never waits longer than that for it.
+  All the pool's jobs together get `cores` processors at most: the runner says so to their slice when it starts.
 - `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
 - `claim`: `{"take", "every_s", "release"}`, two commands: the first is run when the runner starts and then every so often (an hour unless said), the

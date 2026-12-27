@@ -50,6 +50,11 @@ class RunTest(ClientBase):
             "env": {"A": "b c"}})
         self.assertEqual(self.pool.connections, 1)
 
+    def test_a_job_that_kept_a_card_idle_is_told(self):
+        for off, told in ((600, True), (200, False), (100, False)):
+            job = {"id": 5, "state": "finished", "needs": {"gpu": True, "gpu_gb": 4}, "end": {"exit": 0, "why": "exit", "began": 1000, "ended": 2000, "gpu_off_s": off}}
+            self.assertEqual("nothing of it was on the card for 10m" in run.account(job), told, off)
+
     def test_words_are_quoted_and_the_session_is_named(self):
         (self.tmp / "sminos").mkdir()
         (self.tmp / "sminos/0123abcd-0000-4000-8000-000000000000.json").write_text('{"alias": "builder"}')
