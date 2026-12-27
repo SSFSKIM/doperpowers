@@ -44,7 +44,11 @@ until when" is one command. The primitive built is general: any repository's job
       made on purpose seen and blamed rightly (acceptance 8; 9 with one card so far).
 - [x] (2026-12-27) `devcloud ssh` from every host by the coordinator's signature; a machine that keeps its owner's work takes jobs that
       stand still while that work needs it (devcloud 0.25.0).
-- [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
+- [x] (2026-12-28) Copies between machines no longer hold the GPU line: compressed, over larger windows, and kept on the coordinator's disk
+      when a machine is short of room (devcloud 0.26.11). Exclusive jobs follow each other instead of emptying a machine for each.
+- [x] (2026-12-28) One store of compiled files for the pool's machines (devcloud 0.26.12): 59% of the objects compiled in six hours had been
+      compiled on another machine. It serves once the access rules let workers reach its port.
+- [ ] Phase 3: all of Palladion's machines, exclusive and timed runs. One GPU machine is still shared with its owner's older line.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
 
