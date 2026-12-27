@@ -62,6 +62,8 @@ const THREAD_WITHIN_S = 5
 const THREAD_TIMEOUT_MS = 120_000
 const ACK_TIMEOUT_MS = 10_000
 const SAY_TIMEOUT_MS = 120_000
+/** When a `say --to --json` answers by, itself, with what was recorded and what never will be (sminos.py's SAY_BY). */
+const SAY_BY_MS = 100_000
 const REGISTRY_TIMEOUT_MS = 120_000
 const ENV_TIMEOUT_MS = 90_000
 const SEARCH_TIMEOUT_MS = 150_000
@@ -728,7 +730,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     try {
       const r = await runCli($, argv, {
         stdin: body,
-        env: { CLAUDE_CODE_SESSION_ID: session },
+        env: { CLAUDE_CODE_SESSION_ID: session, SMINOS_SAY_BY: String((Date.now() + SAY_BY_MS) / 1000) },
         timeoutMs: SAY_TIMEOUT_MS,
       })
       const report = sayReport(r.stdout)

@@ -821,7 +821,6 @@ class ModCliDoorsTest(unittest.TestCase):
             {"scope": "subagents", "host": "local"},
             {"scope": "subagents", "include": "stopped"},
             {"scope": "@a", "host": "local"},
-            {"scope": "@a", "filter": "x"},
             {"scope": "@a", "include": "stopped"},
         ):
             with self.subTest(conflict=conflict), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -921,7 +920,7 @@ class ModCliDoorsTest(unittest.TestCase):
         with mock.patch.object(sreg, "run") as run, contextlib.redirect_stdout(io.StringIO()) as out:
             sreg.answer("thread", sreg.read_input(json.dumps(
                 {"scope": sminos.agent_address(self.proj.id, self.caller_sid, agent)})), self.caller_sid)
-            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--all"], words=[agent])
+            run.assert_called_once_with(["list", "--subagents", self.caller_sid, "--all"], words=(agent,))
         self.assertIn(self.caller_alias, out.getvalue())
         gone = sminos.agent_address(self.proj.id, str(uuid.uuid4()), agent)
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
@@ -974,6 +973,55 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertEqual(rc, sminos.EXIT_UNKNOWN)
         self.assertIn("ambiguous", err)
         self.assertIn(clash_id[:8], err)
+
+    def test_registry_reads_what_a_model_writes_for_a_channel_a_project_or_several_threads(self):
+        ch_id = "5c2a9e10-7b3d-8f41-9a6c-2d4e6f8a0b1d"
+        os.makedirs(os.path.join(sminos.projects_root(), ch_id, "log"), exist_ok=True)
+        sminos.write_json(os.path.join(sminos.projects_root(), ch_id, "project.json"),
+                          {"project": ch_id, "name": "ops", "remote": "", "root": "", "kind": "channel"})
+
+        def ask(**request):
+            return self.run_cli("registry", "-", stdin_text=json.dumps(request))
+        # `@<channel>` is how ListEnv prints a channel; a project's id and a name in another letter case are read too.
+        rc, out, err = ask(scope="@ops")
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn("# ops", out)
+        for scope in ("@" + self.proj.id, "@Alpha", "ALPHA"):
+            rc, out, err = ask(scope=scope)
+            self.assertEqual((rc, err), (0, ""), (scope, out))
+            self.assertIn(self.caller_alias, out)
+        rc, out, err = ask(scope="@nobody-here")
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN)
+        self.assertIn("no member @nobody-here", err)
+        self.assertNotIn("subagent", err)
+        # A thread's subagents narrowed by words: the thread is shown still.
+        rc, out, err = ask(scope="@" + self.caller_alias, filter="no such work")
+        self.assertEqual((rc, err), (0, ""), out)
+        # Several names in one filter: the rows any of them matches, said so; none matching is said as before.
+        rc, out, err = ask(filter=self.caller_alias + " some-other-thread")
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn("(no member matches every word of ", out)
+        self.assertIn("@" + self.caller_alias, out)
+        rc, out, err = ask(scope="alpha", filter=self.caller_alias + " some-other-thread")
+        self.assertEqual((rc, err), (0, ""), out)
+        self.assertIn("(no member matches every word of ", out)
+        self.assertIn("@" + self.caller_alias, out)
+        # A thread's name several answer to is refused with their addresses, whatever else has that name.
+        for sid in ("beef0001-0000-4000-8000-00000000000%d" % i for i in (1, 2)):
+            sminos.lifecycle(self.proj, sid, "joined",
+                             **sminos.joined_fields("ops", "session", self.proj_dir, "", "", "", "", "human", session=sid))
+        rc, out, err = ask(scope="@ops")
+        self.assertEqual(rc, sminos.EXIT_UNKNOWN, out)
+        self.assertIn("ambiguous @ops", err)
+        rc, out, _ = ask(filter="zzq-one zzq-two")
+        self.assertIn('(no member matches "zzq-one zzq-two")', out)
+
+    def test_a_subagents_id_where_a_threads_name_goes_is_told_its_address(self):
+        agent = "a1859426deb14d4cd"
+        for tag in ("@alpha/" + agent, "@%s/%s" % (uuid.uuid4(), agent)):
+            rc, out, err = self.run_cli("say", "--require-session", "--json", "--to", tag, "--", "-", stdin_text="x")
+            self.assertEqual(rc, sminos.EXIT_UNKNOWN, (out, err))
+            self.assertIn("@<project>/<", json.loads(out)["recipients"][0]["reason"])
 
     def test_registry_thread_lookup_does_not_reconcile_an_empty_log(self):
         shutil.rmtree(os.path.join(self.proj.home, "log"), ignore_errors=True)

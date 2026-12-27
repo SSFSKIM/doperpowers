@@ -225,6 +225,7 @@ import http.client
 import importlib
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -3019,7 +3020,8 @@ def _name_tiers(q, known=None):
     """(tiers, clash): project_tiers' lookup over every log known here
     (known_logs), and the logs of the first tier it consults that holds
     several (the tiers before it in `tiers`), rather than an exit. An id
-    names its log, then a name exactly as it is (`#` is a name's character:
+    names its log, then a name exactly as it is, then (below) in any letter
+    case (`#` is a name's character:
     `project init` takes it); only a `q` no log is named reads as
     `<name>#<short>`, split at its last `#`: the logs of that name whose id
     is `short` or begins with it, `short` eight hex digits or more. A channel is
@@ -3037,7 +3039,10 @@ def _name_tiers(q, known=None):
     if sep and not named:
         prefix = len(short) >= 8 and all(c in "0123456789abcdef" for c in short)
         hits = [p for p in known if p.name == name and (p.id == short or prefix and p.id.startswith(short))]
-        return (hits, []) if len(hits) < 2 else ([], hits)
+        if hits:
+            return (hits, []) if len(hits) < 2 else ([], hits)
+    if not named:
+        named = [p for p in known if p.name.casefold() == q.casefold()]   # `@palladion/x` for Palladion
     if any(is_channel_id(p.id) for p in named):
         return (named, []) if len(named) == 1 else ([], named)
     out = []
@@ -11301,6 +11306,7 @@ SPACE_RE = re.compile(r"\s*")
 
 # Subagent addressing (@<log>/<session-uuid>.<agentId>, Phase 2 C3) and reserved aliases.
 AGENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+ENGINE_AGENT_RE = re.compile(r"a[0-9a-f]{16}")   # as the engine makes one: told from a thread's name, for a refusal's hint
 SUBAGENT_ADDR_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{1,64})")
 RESERVED_ALIASES = ("human", "all")
 RESERVED_MOD_ALIASES = frozenset({"org", "here", "all", "log", "self", "parent", "main"})
@@ -11377,8 +11383,9 @@ def agent_line(e, session, agent, outcome, said, paths=None):
     """Format a recipient line for a subagent-addressed delivery."""
     woken = " (its session woken)" if outcome.startswith("woken") else ""
     if outcome.endswith("?"):
-        return ("not known%s: handed to its session's bridge, and no answer says whether it reached subagent %s; "
-                "nothing was sent again" % (woken, agent))
+        return ("not known%s: handed to its session's bridge, which has not said whether subagent %s took it; "
+                "it is most often read some minutes later, so sent again it would most likely arrive twice"
+                % (woken, agent))
     if outcome not in PUSHED:
         return said
     key_str = "%s\t%s\t%s" % (e["writer"], e["seq"], session)
@@ -11702,7 +11709,14 @@ def no_member(raw, name, short, scope, elsewhere=(), at="@", ids=(), shared=Fals
                                                         (BARE_NAME_SHARED if shared else BARE_NAME)
                                                         % ("@short" if at else "a session's short")),
             EXIT_UNKNOWN)
+    if ENGINE_AGENT_RE.fullmatch(name):
+        die("no member %s in %s: %s is a subagent's id, and a subagent's address names its session too: "
+            "@<project>/<session's whole id>.%s, as AgentRegistry prints it" % (raw, where, name, name), EXIT_UNKNOWN)
     die("no member %s in %s" % (raw, where), EXIT_UNKNOWN)
+
+
+class Ambiguous(SystemExit):
+    """A tag that several members answer to, its refusal said: no miss, so nothing else is looked up by the name."""
 
 
 def one_member(raw, found, qualify):
@@ -11710,7 +11724,8 @@ def one_member(raw, found, qualify):
     if len(found) > 1 and _UNWORDED:
         sys.exit(EXIT_UNKNOWN)
     if len(found) > 1:
-        die("ambiguous %s matches: %s" % (raw, candidate_labels(found, qualify, "@")), EXIT_UNKNOWN)
+        sys.stderr.write("sminos: ambiguous %s matches: %s\n" % (raw, candidate_labels(found, qualify, "@")))
+        raise Ambiguous(EXIT_UNKNOWN)
     return found[0]
 
 
@@ -11755,6 +11770,10 @@ def _resolve_tag(project, t):
     if t["project"]:
         tiers = project_tiers(t["project"])
         if not tiers:
+            if UUID_RE.fullmatch(t["project"]) and ENGINE_AGENT_RE.fullmatch(name):
+                die("no project '%s' is known on this machine: a subagent's address is "
+                    "@<project>/<its session's whole id>.%s, as AgentRegistry prints it" % (t["project"], name),
+                    EXIT_UNKNOWN)
             die("no project '%s' is known on this machine" % t["project"], EXIT_UNKNOWN)
         # A project the org's directory retires is closed, as for @short: a
         # message written into it would never leave this machine.
@@ -12637,7 +12656,119 @@ def record_copy(home, delivered):
 # `say --to`'s recipients while one call runs (cmd_say_to; empty outside it), each by its delivery (say_key): the
 # input tags that name a recipient otherwise than its alias, put before its line ({key: [tag]}), and under `--json`
 # each delivery's words kept for the call's report instead of printed ({key: [(status, failed, held)]}).
-SAY_TO = {"tags": {}, "report": None}
+SAY_TO = {"tags": {}, "report": None, "bound": None}
+
+# When a `say --to --json` answers by, whatever it is still doing (SayBound): seconds since the epoch, from
+# MessageAgent, which stops the call some seconds later. In the environment because a session and the copy that serves
+# its say differ in version: a copy that knows no such bound ignores it, where an unknown flag would end the call.
+SAY_BY = "SMINOS_SAY_BY"
+LEAVE = [os._exit]   # how a thread beside the verb's ends its process with a code (an executor's child answers first)
+
+
+class SayBound:
+    """A `say --to --json` that runs out of time says so itself: what was recorded, whose delivery `daemon run` goes
+    on with, and what was not, which no longer will be. Stopped from outside it could say neither, and a sender told
+    \"uncertain\" of a message never recorded lost it.
+
+    Its thread waits for the moment, shuts the door to appends (`append`, held around each one, so an event is
+    recorded and counted, or never written), prints the report and ends the process."""
+
+    IN_FLIGHT_S = 5.0   # an append under way is given this long to end
+
+    def __init__(self, tags, track, by):
+        self.tags, self.track, self.by = tags, track, by
+        self.gate, self.closed = threading.Lock(), False
+        self.appending, self.recorded, self.refs, self.fenced = [], set(), [], set()
+        threading.Thread(target=self._wait, name="say-bound", daemon=True).start()
+
+    @contextlib.contextmanager
+    def append(self, dest, recipients):
+        self.gate.acquire()
+        if self.closed or time.time() >= self.by:
+            self.gate.release()
+            threading.Event().wait()   # the bound's thread ends the process
+        try:
+            self.appending = [say_key(dest, r) for r in recipients]
+            yield
+            self.recorded.update(self.appending)
+        finally:
+            self.appending = []
+            self.gate.release()
+
+    @contextlib.contextmanager
+    def handing(self, project, session, agent):
+        """Around a subagent's delivery from its fence to its bridge's answer (sminos_control.deliver_agent): cut off
+        there, no later pass sends it again, so its report cannot promise that."""
+        key = say_key(project, {"session": session, "agent": agent})
+        self.gate.acquire()
+        if self.closed:
+            self.gate.release()
+            threading.Event().wait()
+        self.fenced.add(key)
+        self.gate.release()
+        yield
+        self.fenced.discard(key)
+
+    def end(self):
+        """The verb is done: its own report is the one printed. Does not return where the bound's has begun."""
+        self.gate.acquire()
+        if self.closed:
+            self.gate.release()
+            threading.Event().wait()
+        self.closed = True
+        self.gate.release()
+
+    def _wait(self):
+        while (left := self.by - time.time()) > 0:
+            time.sleep(min(left, 1))
+        got = self.gate.acquire(timeout=self.IN_FLIGHT_S)
+        if self.closed:
+            if got:
+                self.gate.release()
+            return
+        self.closed = True
+        if got:
+            self.gate.release()
+        report, code = self.report(set() if got else set(self.appending))
+        out = sys.__stdout__
+        try:
+            out.write(json.dumps(report, ensure_ascii=False) + "\n")
+            out.flush()
+        except (OSError, ValueError):
+            pass
+        LEAVE[0](code)
+
+    def report(self, in_flight):
+        """(cmd_say_to's report as things stand, the exit code). A tag the verb had not come to is as one refused."""
+        said = {k: list(v) for k, v in list((SAY_TO["report"] or {}).items())}
+        done = list(self.track.tags)
+        why = ("sminos did not get to it in the time a send has, so nothing was recorded for it and nothing will be: "
+               "send it again")
+        for key in set(self.fenced) - set(said):
+            said[key] = [("not known: recorded and handed to its session's bridge, which has not said whether the "
+                          "subagent took it; ask it, or send it again knowing it may arrive twice", True, False)]
+        for key in self.recorded - set(said):
+            said[key] = [("pending: recorded, and its delivery goes on without this call; do not send it again",
+                          False, False)]
+        for key in in_flight - set(said):
+            said[key] = [("not known: time ran out while it was being recorded, so sent again it may arrive twice",
+                          True, False)]
+        track = _SayTrack()
+        track.tags = done + [(t, None, why) for t in self.tags[len(done):]]
+        track.why = {got["key"]: self.track.why.get(got["key"]) or why for _t, got, _why in done if got is not None}
+        nothing = not self.recorded and not in_flight
+        report = say_report(track, said, "\n".join(self.refs), nothing)
+        failed = any(r["failed"] for r in report["recipients"])
+        return report, EXIT_UNKNOWN if nothing else EXIT_PARTIAL if failed else 0
+
+
+def say_bound(tags, track):
+    """The bound MessageAgent set on this call (SAY_BY), or None."""
+    try:
+        by = float(os.environ.get(SAY_BY) or "")
+    except ValueError:
+        return None
+    return SayBound(tags, track, by) if math.isfinite(by) else None
 
 
 def say_key(dest, r):
@@ -13332,11 +13463,14 @@ def cmd_say_to(a, sid):
     SAY_TO["tags"], SAY_TO["report"] = {}, ({} if as_json else None)
     printed = io.StringIO()
     try:
+        SAY_TO["bound"] = say_bound(parse_to_tags(a.to), track) if as_json else None
         with contextlib.redirect_stdout(printed) if as_json else contextlib.nullcontext():
             code, nothing, held = _say_to(a, sid, track)
         said = SAY_TO["report"]
+        if SAY_TO["bound"] is not None:
+            SAY_TO["bound"].end()
     finally:
-        SAY_TO["tags"], SAY_TO["report"] = {}, None
+        SAY_TO["tags"], SAY_TO["report"], SAY_TO["bound"] = {}, None, None
     if as_json:
         print(json.dumps(say_report(track, said, printed.getvalue(), nothing), ensure_ascii=False), flush=True)
     elif nothing:
@@ -13656,9 +13790,13 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
             if wake:
                 fields["wake"] = True
             fields.update(extra or {})
+            bound = SAY_TO["bound"]
             try:
-                keep_stream(dest, split_writer, aud)
-                e = log_append(dest, split_writer, kind, **fields)
+                with bound.append(dest, rs) if bound is not None else contextlib.nullcontext():
+                    keep_stream(dest, split_writer, aud)
+                    e = log_append(dest, split_writer, kind, **fields)
+                    if bound is not None and e["seq"] is not None:
+                        bound.refs.append("recorded %s in %s" % (event_ref(e), dest.name))
             except OSError as err:
                 warn("say could not be recorded in %s: %s" % (dest.name, err))
                 for r in rs:
@@ -23791,7 +23929,8 @@ def row_matches(m, project, a, words):
     title = (transcript_title(m.session) if m.session else "") if m.local else m.title
     hay = " ".join((m.alias, m.short, project.name if project else "", m.repo, m.branch, m.charge, m.status,
                     title)).lower()
-    return all(w.lower() in hay for w in words)
+    # `any_word`: AgentRegistry's second look, where no row held every word (sminos_registry.run_listing).
+    return (any if getattr(a, "any_word", False) else all)(w.lower() in hay for w in words)
 
 
 def unprojected_rows(members_known):
@@ -24228,6 +24367,7 @@ def cmd_list(a):
     # The rows the rosters of the channels named hold (one a session, none ended): a row filter like the others.
     in_chosen = {(p.id, m.session) for c in chosen for p, m in channels_module().roster(c)}
     sections, out, hidden, members_known = [], [], 0, set()
+    a.matched = 0   # rows the filters kept, folded ones too: sminos_registry.run_listing's
     folded = [word for word in HIDDEN if not (a.stopped and word == "stopped")]
     ended = a.all or "retired" in a.state
     for p in projects:
@@ -24236,6 +24376,7 @@ def cmd_list(a):
         rows = [m for m in every if row_matches(m, p, a, words)]
         if chosen:
             rows = [m for m in rows if (p.id, m.session) in in_chosen]
+        a.matched += len(rows)
         if a.json:
             out += [member_json(m, p, private=not a.org) for m in rows]
             continue
@@ -24252,6 +24393,7 @@ def cmd_list(a):
             if p.id not in {q.id for q in projects}:
                 members_known |= {m.session for m in project_rows(p) if m.session}
         loose = [m for m in unprojected_rows(members_known) if row_matches(m, None, a, words)]
+        a.matched += len(loose)
     others = []
     if a.here and not picked and not words and not a.state and not a.machine and not chosen:
         others = other_live_sessions(members_known | {m.session for m in loose})
@@ -24298,6 +24440,7 @@ def cmd_list(a):
     me = self_identity()
     for c, rows in ([] if chosen else channel_sections(a, projects, words, me)):
         print("# %s" % c.name)
+        a.matched += len(rows)
         channels_module().section(rows)
     for n in notes:
         print("note: " + n)

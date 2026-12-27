@@ -395,15 +395,40 @@ class FallbackTest(Thin):
                 today = self.run_cli("registry", "-", sid=a, stdin=text, thin=False,
                                      argv0=os.path.join(copy, "sminos_cli.py"))
                 self.assertEqual((got[0], norm(got[1]), norm(got[2])), (today[0], norm(today[1]), norm(today[2])))
+        # MessageAgent's send too, in the one shape whose arguments and report are a contract; a copy's own listings
+        # stay its own code's.
+        code, out, err = self.run_cli("say", "--require-session", "--json", "--to", "@beta", "--", "-", sid=a,
+                                      stdin="across versions", argv0=os.path.join(copy, "sminos_cli.py"))
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        self.assertEqual((code, json.loads(out)["recipients"][0]["failed"]), (0, False), (out, err))
+        self.assertEqual(len([e for e in self.events() if e.get("text") == "across versions"]), 1)
+        self.assertEqual(self.run_cli("list", sid=a, argv0=os.path.join(copy, "sminos_cli.py"))[0], 0)
+        self.assertEqual(self.last_trace().get("served"), False, self.traced())
         # But for a copy whose registry takes another form: its own code answers it.
         client = os.path.join(copy, "sminos_thin.py")
         with open(client) as f:
             code = f.read()
-        self.assertIn('"registry": 1}', code)
+        self.assertIn('"registry": 1,', code)
         with open(client, "w") as f:
-            f.write(code.replace('"registry": 1}', '"registry": 2}'))
+            f.write(code.replace('"registry": 1,', '"registry": 2,'))
         self.assertEqual(self.run_cli("registry", "-", sid=a, stdin="{}", argv0=os.path.join(copy, "sminos_cli.py"))[0], 0)
         self.assertEqual(self.last_trace().get("served"), False, self.traced())
+
+
+    def test_a_send_out_of_time_says_what_it_did_and_exits_through_the_executor(self):
+        """SAY_BY already past: nothing is recorded, the report says so of every tag, and the served call's code is
+        the report's, not an unknown outcome's words."""
+        a, _ = self.opened("alpha", inbox=True)
+        self.opened("beta", inbox=True)
+        self.start_daemon()
+        code, out, err = self.run_cli("say", "--require-session", "--json", "--to", "@beta", "--to", "@nobody", "--",
+                                      "-", sid=a, stdin="too late", env={"SMINOS_SAY_BY": "1"})
+        self.assertTrue(self.last_trace().get("served"), self.traced())
+        report = json.loads(out)
+        self.assertEqual((code, report["nothing_sent"], [r["to"] for r in report["recipients"]]),
+                         (4, True, ["@beta", "@nobody"]), (out, err))
+        self.assertIn("send it again", report["recipients"][0]["reason"])
+        self.assertEqual([e for e in self.events() if e.get("text") == "too late"], [])
 
 
 class FreshnessTest(Thin):
@@ -972,6 +997,7 @@ class SeatNames(test_threads.Machine):
         sminos.seat_project(seat)   # the loop's kept resolution, made before the edit
         loop, q = self.queries([seat])
         self.assertIn("design", [p.name for p in q._names()])
+        self.assertEqual([p.name for p in q._names("DESIGN")], ["design"], "a name in any letter case")
         smns = os.path.join(root, ".smns")
         with open(smns) as f:
             d = json.load(f)

@@ -19,9 +19,9 @@ from a client, so no client can hold it up. It exits when `daemon run` goes
   and every `PYTHON*` that shapes an interpreter equal; the caller's
   scripts the same code as these (a digest of their `*.py`, kept by their
   stat keys in daemon/executor-digests.json), but for what has a form of its
-  own, the same at both (thin.ANY_VERSION: a bridge child's work,
-  sminos_bridge.work_done, and `registry -`), since a session keeps its
-  version across the daemon's updates; its directory one this process can
+  own, the same at both (thin.any_version: a bridge child's work,
+  sminos_bridge.work_done, `registry -` and MessageAgent's `say --to
+  --json`), since a session keeps its version across the daemon's updates; its directory one this process can
   enter;
 - then `ready`, and nothing is done without the caller's `go`;
 - then the caller's descriptors 0-2 (its streams rebuilt with its
@@ -651,7 +651,7 @@ def refusal(req, home, peer_uid, peer_pid, scripts_ok):
     for key in SAME_PYTHON:
         if env.get(key) != os.environ.get(key):
             return "%s differs from the executor's" % key
-    if not scripts_ok and req.get("form", 1) != thin.ANY_VERSION.get(argv[0]):
+    if not scripts_ok and req.get("form", 1) != thin.any_version(argv):
         return "the caller's scripts are not the executor's code"
     return ""
 
@@ -690,7 +690,19 @@ def _child(sminos, conn, home, own, layer):
     threading.Thread(target=_watch, args=(conn, os.getpid()), name="caller", daemon=True).start()
     _context(sminos, req, fds, ppid_)
     layer.enter()
+    answering = threading.Lock()
+
+    def leave(code):
+        """The call's exit code answered once, by whichever thread ends it: `_run`'s, or a say's whose time is up."""
+        answering.acquire()   # never released: the process ends with it
+        try:
+            _send(conn, {"t": "exit", "code": code})
+        except OSError:
+            pass
+        os._exit(0)
+    sminos.LEAVE[:] = [leave]
     code = _run(sminos, req["argv"])
+    answering.acquire()
     try:
         _send(conn, {"t": "exit", "code": code})
     except OSError:
@@ -774,7 +786,7 @@ def _context(sminos, req, fds, peer_pid):
         os.getppid = lambda: ppid   # the client's own word, of its own parent: nothing served reads it today
     here = os.path.dirname(os.path.realpath(sminos.__file__))
     # What is served whatever version asks is this copy's work, so its paths stay this copy's.
-    _SCRIPTS[:] = [here if req["argv"][0] in thin.ANY_VERSION else os.path.realpath(req["scripts"])]
+    _SCRIPTS[:] = [here if thin.any_version(req["argv"]) is not None else os.path.realpath(req["scripts"])]
     _reroot(here, _SCRIPTS[0])
     sminos.forget_caches()
     sminos.SERVED[:] = [Served(os.path.abspath(sminos.root()))]
@@ -1206,7 +1218,7 @@ class Queries:
         the loop's (drop_resolutions: its seats' and sessions' evidence
         owed again at its next batch), never a resolution of this side's
         that the loop would not know of. `q`: only the logs whose id or name
-        is `q`, or the name of a `<name>#<short>` it spells, in the same
+        is `q` in any letter case, or the name of a `<name>#<short>` it spells, in the same
         order — all sminos._name_tiers reads of them for `q` — taken from
         an index of the registrations, so an ask costs the seats' check and
         nothing a project (M7 of the events spec). `link`: the asking call's
@@ -1219,7 +1231,7 @@ class Queries:
             index = ({}, {})
             for half, logs in zip(index, (projects.values(), channels.values())):
                 for i, p in enumerate(logs):
-                    for k in {p.id, p.name}:
+                    for k in {p.id.casefold(), p.name.casefold()}:
                         half.setdefault(k, []).append(i)
             self.names = (projects, list(projects.values()), list(channels.values()), index)
         projects, plist, clist, index = self.names
@@ -1270,11 +1282,11 @@ class Queries:
             link.seats_checked = (gen, time.monotonic())   # whole: every seat checked and its project drawn
         if q is None:
             return plist + list(extra.values()) + clist
-        keys = {q, q.rpartition("#")[0]} if "#" in q else {q}
+        keys = {k.casefold() for k in ((q, q.rpartition("#")[0]) if "#" in q else (q,))}
 
         def named(half, logs):
             return [logs[i] for i in sorted({i for k in keys for i in index[half].get(k, ())})]
-        return named(0, plist) + [p for p in extra.values() if p.id in keys or p.name in keys] + named(1, clist)
+        return named(0, plist) + [p for p in extra.values() if p.id.casefold() in keys or p.name.casefold() in keys] + named(1, clist)
 
     def channel(self, ask, link=None):
         import sminos
