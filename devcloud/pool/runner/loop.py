@@ -98,7 +98,8 @@ class Attempt:
                 pass
         if self.state == "running":
             use = self.use
-            said["use"] = {"cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2)}
+            said["use"] = {"cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
+                           **({"short": use["short"]} if use.get("short") is not None else {})}
         if full:
             said["grant"] = self.grant
         return said
@@ -794,10 +795,11 @@ class Runner:
                     entries.append({"job": job, "attempt": attempt, "not_kept": dict.fromkeys(paths, FORGOTTEN)})
             pool_cores = sum(a.use["cores"] for a in self.attempts.values()
                              if a.state == "running" and not a.asked.get("background"))
+            aside_cores = sum(a.use["cores"] for a in self.attempts.values() if a.state == "running" and a.asked.get("background"))
             cards = [self.card(c) for c in self.cards]
             facts = {**self.facts, "gpus": [{k: c[k] for k in ("index", "name", "gb")} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
-                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "free_gb": round(machine.free_gb(), 1),
+                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(machine.free_gb(), 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
                             "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told

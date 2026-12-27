@@ -136,7 +136,7 @@ def check_report(body):
     if not facts["cores"] or not facts.get("os") or not isinstance(live.get("open"), bool):
         raise ValueError("missing machine capabilities")
     figures(live, "busy_cores", "pool_cores", "free_gb", "disk_free_gb")
-    for key in ("load_cores", "disk_wanted_gb"):
+    for key in ("load_cores", "aside_cores", "disk_wanted_gb"):
         if key in live:
             figures(live, key)
     if {g["index"] for g in facts["gpus"]} != {g["index"] for g in live["gpus"]}:

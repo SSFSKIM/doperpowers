@@ -482,6 +482,8 @@ def outcome(job):
     if kind == "room":
         return "ended because its machine had no more memory to give"
     if kind == "gpu-fault":
+        if needs.get("risky"):
+            return "ended by a fault on its GPU, which it had alone: the fault is its own"
         return "ended by a fault on its GPU; run it again with --risky, which gives it the card alone"
     if job["state"] == "lost" and not job.get("began"):
         # Not "did not run": a machine can start a command and be lost before it says so.

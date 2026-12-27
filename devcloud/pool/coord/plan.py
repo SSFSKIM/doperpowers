@@ -15,6 +15,7 @@ GPU_PRIOR = .22  # median shared card use; see tests/pool_sim.py
 SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
+IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
 LAST = 10       # and of how many
 COMMON = 20     # runs of a project, for what is usual there
@@ -105,17 +106,22 @@ class _Request:
     def demand(self, now):
         j, n = self.job, self.needs
         cores, gb, gpu = self.cores, self.gb, self.share
+        aside = j.submission.get("background", False)
+        if aside:       # it is to have idle processors, not to share them with others that wait for them too: that is slower for all
+            cores = n["cores"]
         if j.state == "running" and j.use.get("gb"):
             gb = max(gb, min(n["gb"], j.use["gb"] * 1.1))
         if j.state == "running" and j.began is not None and now - j.began >= 20:
             if j.use.get("cores") is not None:
-                cores = min(n["cores"], max(.25, j.use["cores"] * 1.2))
+                # It needs no more than it uses, unless it stands in line for processors: many at once would each seem to need little.
+                in_line = j.use.get("short", 1 if aside else 0) > IN_LINE
+                cores = min(n["cores"], max(.25, j.use["cores"] * 1.2, cores if in_line else 0))
             if j.use.get("gpu") is not None:
                 gpu = j.use["gpu"]
         # Neither kind of memory gets this discount. A job can still peak.
         share = GPU_PRIOR if gpu is None else min(1, max(.1, gpu * 1.15))
         return _Demand(j.id, cores, gb, share if n.get("gpu") else 0,
-                       n.get("gpu_gb") or 4, n.get("risky", False), n.get("alone", False), j.submission.get("background", False))
+                       n.get("gpu_gb") or 4, n.get("risky", False), n.get("alone", False), aside)
 
 
 @dataclass(slots=True)

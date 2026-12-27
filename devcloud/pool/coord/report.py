@@ -268,7 +268,7 @@ def _used(past, machines):
         seen = [s for minute, s in m.samples.items() if past.since <= minute * 60 < past.until and s.get("state") not in ("off", "gone")]
         if not seen or not m.facts.get("cores"):
             continue
-        for key, use in (("cores", lambda s: (s.get("pool_cores") or 0) + _others(s)),
+        for key, use in (("cores", lambda s: (s.get("pool_cores") or 0) + (s.get("aside_cores") or 0) + _others(s)),
                          ("gb", lambda s: m.facts["gb"] - s["free_gb"])):
             found[key][0] += row["on_h"] * sum(min(max(use(s), 0), m.facts[key]) for s in seen) / len(seen)
             found[key][1] += row["on_h"] * m.facts[key]

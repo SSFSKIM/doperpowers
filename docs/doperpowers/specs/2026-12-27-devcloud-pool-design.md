@@ -183,7 +183,9 @@ never with a guess.
   compare. `hold <machine>` is for measuring by hand and ends by itself when unused: it is a job that runs alone there and does
   nothing but look whether the machine is used.
 - Background work takes what is left and stands aside for foreground: its processors count as free for foreground, its memory
-  does not.
+  does not. Among each other background jobs do not share processors: one starts where as many as it asks for are idle, and
+  one that stands in line for them counts in full. (By what they used under each other's pressure each seemed to need next to nothing, so
+  that nine ran at a tenth of their speed and held the memory that foreground jobs waited for.)
 - On Linux a job runs inside its own limits, so an overrun of memory ends that job alone, and the record says that this is
   what happened. macOS has no such enforcement: there the runner measures, and ends a job that exceeds its figure.
 - A GPU fault ends everybody's work on that card and cannot be contained. So a program not yet seen to run clean on a card is
