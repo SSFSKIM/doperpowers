@@ -109,8 +109,12 @@ def _machine(machine, now):
     gpus = [f"GPU {gpu.get('use') or 0:.0%} {number(gpu.get('used_gb'))}/{number(held.get('gb'))} GB"
             for gpu, held in zip(at.get("gpus") or [], facts.get("gpus") or [])]
     free, load = at.get("free_gb"), at.get("busy_cores")
-    if load is not None and at.get("load_cores") is not None:       # with background jobs, and what somebody started niced
-        load = max(load, min((at.get("pool_cores") or 0) + (at.get("aside_cores") or 0) + at["load_cores"], facts.get("cores") or 0))
+    if load is not None:       # with background jobs, and on Linux what somebody started niced
+        others = at.get("load_cores")
+        load += at.get("aside_cores") or 0
+        if others is not None:
+            load = max(load, (at.get("pool_cores") or 0) + (at.get("aside_cores") or 0) + others)
+        load = min(load, facts.get("cores") or load)
     return (machine["name"], state, f"{number(load)}/{number(facts.get('cores'))} cores",
             f"{number(None if free is None or facts.get('gb') is None else round(facts['gb'] - free))}/"
             f"{number(round(facts.get('gb') or 0))} GB", " ".join(gpus) or "-", f"{number(at.get('disk_free_gb'))} GB free")

@@ -283,9 +283,10 @@ class Supervisor:
         self.recent = [s for s in self.recent if s[0] > now - 5][-10:] + [(now, self.cpu)]
         (t0, c0), (t1, c1) = self.recent[0], self.recent[-1]
         cores = (c1 - c0) / (t1 - t0) if t1 > t0 else self.cpu / max(time.time() - self.start, 0.2)
+        short = self.box.short() if isinstance(self.box, Group) else None
         record.replace(self.at / "use.json", {"cores": round(cores, 2), "gb": round(gb, 3), "peak_gb": round(self.peak, 3),
                                               "cpu_s": round(self.cpu, 2),
-                                              **({"short": short} if (short := isinstance(self.box, Group) and self.box.short()) not in (None, False) else {})})
+                                              **({} if short is None else {"short": short})})
         if self.plan["gpu"]:           # a fault of the card names a process that may be gone by then
             births = procs.each(lambda pid: procs.look(pid).birth, self.box.pids())
             at = time.time()

@@ -7,6 +7,7 @@ import errno
 import fcntl
 import http.client
 import json
+import math
 import os
 import pathlib
 import queue
@@ -59,6 +60,7 @@ class Attempt:
         self.sent = record.read(at / "sent.json")    # {"generation", "paths"}: outputs that this coordinator has a copy of
         self.version, self.told = 1, 0
         self.shipper = None
+        self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
         refused = record.read(at / "refused.json")
         if refused:
             self.state, self.why, self.job_fault = "refused", refused["why"], refused["job_fault"]
@@ -78,16 +80,22 @@ class Attempt:
 
     @property
     def reserve_gb(self):
-        """The memory kept for it, which its limit may be above. A background job that has run for a while keeps from others only half as
-        much again as it ever took: nobody waits for it, and what it may still outgrow is a second run."""
-        kept = self.grant.get("reserve_gb")
-        if kept is None:
-            return self.asked["needs"]["gb"]
-        if self.asked.get("background") and self.state == "running":
+        """The memory kept for it, which its limit may be above. A background job that has run for a while keeps from others half as much
+        again as it took until then: nobody waits for it, and what it may still outgrow is a second run. That is settled once, since
+        the rest is promised to others from then on. A job whose whole limit is kept (it may not run twice, or its limit cannot be
+        moved here) keeps it."""
+        kept, limit = self.grant.get("reserve_gb"), self.asked["needs"]["gb"]
+        if kept is None or kept >= limit:
+            return limit
+        if self.settled is None and self.asked.get("background") and self.state == "running":
             began, peak = (record.read(self.at / "began") or {}).get("at"), self.use.get("peak_gb")
             if began and peak is not None and time.time() - began > SETTLED_S:
-                kept = min(kept, 1.5 * peak + .5)
-        return kept
+                with self.settling:
+                    if self.settled is None:
+                        settled = math.ceil(min(kept, 1.5 * peak + .5) * 100) / 100
+                        wire.write_durably(self.at / "settled.json", {"kept_gb": settled})
+                        self.settled = settled
+        return kept if self.settled is None else min(kept, self.settled)
 
     @property
     def use(self):
@@ -106,7 +114,7 @@ class Attempt:
                 pass
         if self.state == "running":
             use = self.use
-            said["use"] = {"kept_gb": round(self.reserve_gb, 2), "cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
+            said["use"] = {"kept_gb": self.reserve_gb, "cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
                            **({"short": use["short"]} if use.get("short") is not None else {})}
         if full:
             said["grant"] = self.grant

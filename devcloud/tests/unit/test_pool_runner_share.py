@@ -55,13 +55,18 @@ class Share(unittest.TestCase):
             a = loop.Attempt(at)
             a.state = "running"
             (at / "use.json").write_text(json.dumps({"cores": 1, "gb": .2, "peak_gb": 1}))
-            for ago, background, peak, kept in ((60, True, 1, 8), (600, True, 1, 2), (600, False, 1, 8), (600, True, 20, 8)):
+            for ago, background, peak, kept in ((600, False, 1, 8), (60, True, 1, 8), (600, True, 1.001, 2.01), (600, True, 20, 2.01)):     # settled once
                 (at / "began").write_text(json.dumps({"at": time.time() - ago}))
                 (at / "use.json").write_text(json.dumps({"cores": 1, "gb": .2, "peak_gb": peak}))
                 sub["background"] = a.grant["submission"]["background"] = background
                 self.assertEqual((a.reserve_gb, a.entry(False)["use"]["kept_gb"]), (kept, kept))
-            a.grant["reserve_gb"], a.grant["submission"]["background"] = None, True       # not to be started twice
-            self.assertEqual(a.reserve_gb, 30)
+            self.assertEqual(loop.Attempt(at).settled, 2.01)
+            for whole in (None, 30):            # not to be started twice, or on a machine that cannot move limits
+                (at / "grant.json").write_text(json.dumps({"submission": sub, "reserve_gb": whole}))
+                (at / "settled.json").unlink(missing_ok=True)
+                a = loop.Attempt(at)
+                a.state = "running"
+                self.assertEqual(a.reserve_gb, 30)
 
     def test_a_new_job_starts_under_what_is_kept_for_it_and_the_others_give_back_first(self):
         # 20 free, less 4, less the 16 kept for the new one: nothing is left to lend
