@@ -234,6 +234,26 @@ export async function waitForWord($: EngineInterface, loop: Loop, signal: AbortS
 /** How often words that were not taken in are given again, two seconds after the first time, then each time twice as long after, 30 at most. */
 export const GIVE_TRIES = 8
 
+/** The origin of a prompt the engine's scheduler runs. */
+export const SCHEDULED = 'scheduled-trigger'
+
+/** What was kept for the session while it could not take it in. */
+export type Kept = { text: string; origin: string }
+
+/**
+ * What was kept, as it is given: the engine shows it as the plugin's words, so whose they are is said before them. An auto-mode
+ * session was denied the command of its own schedule where that was not. Others' messages say themselves who sent them.
+ */
+export function wordsOf({ text, origin }: Kept): string {
+  const from =
+    origin === SCHEDULED
+      ? "a prompt this session had scheduled, whose time came while the session was being moved. It runs now"
+      : origin === 'composer' || origin === 'bridge'
+        ? 'your human partner sent this to the session while it was being moved'
+        : undefined
+  return from === undefined ? text : `sminos: ${from}:\n\n${text}`
+}
+
 /** Words given to a loop as a prompt, or a message, until it takes them in, while `isStill` holds: whether it did. */
 export async function given($: EngineInterface, to: string, text: string, isStill: () => boolean): Promise<boolean> {
   for (let tries = 0; ; tries++) {

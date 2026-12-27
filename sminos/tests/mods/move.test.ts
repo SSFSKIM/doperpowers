@@ -4,7 +4,7 @@ import { movingRefusal, requestOver } from '../../hooks/mods/move'
 import { PARKED } from '../../hooks/mods/move-gate'
 import type { Plan, Revival } from '../../hooks/mods/move-gate'
 import { NOT_REPORTED, ended, notRun } from '../../hooks/mods/move-rest'
-import { loopOf, moving, writeList } from '../../hooks/mods/move-state'
+import { loopOf, moving, wordsOf, writeList } from '../../hooks/mods/move-state'
 import { HOME, OP, SID, gateFile, markerFile, moveHarness } from './move-harness'
 
 tier('user')
@@ -748,12 +748,12 @@ describe('behind the gate', () => {
   })
 
   test('what came meanwhile, at the old place or behind the gate, is given after main goes on; the start hooks speak then', async () => {
-    const h = moveHarness({ files: gated(plan({ agents: [], commands: [], caught: [{ text: 'from the phone', origin: 'remote' }] }), { [gateFile('start.json')]: '{"session_id":"x"}' }) })
+    const h = moveHarness({ files: gated(plan({ agents: [], commands: [], caught: [{ text: 'from the phone', origin: 'bridge' }] }), { [gateFile('start.json')]: '{"session_id":"x"}' }) })
     await h.start()
     await h.submit('behind the gate', 'remote')
     await open(h)
     const texts = h.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)
-    expect(texts).toEqual(['main: moved\n\nthe guide', 'from the phone', 'behind the gate'])
+    expect(texts).toEqual(['main: moved\n\nthe guide', 'sminos: your human partner sent this to the session while it was being moved:\n\nfrom the phone', 'behind the gate'])
     expect(h.calls.filter((c) => c.op === 'run').map((c) => (c.args as { argv: string[] }).argv[0])).toEqual(['/plug/hooks/smns-record.sh', '/plug/hooks/smns-guide.sh', '/plug/hooks/smns-tasks.sh'])
     expect(h.files.has(gateFile('start.json'))).toBe(false)
   })
@@ -767,7 +767,9 @@ describe('behind the gate', () => {
     await h.submit('do ran', 'scheduled-trigger')
     await open(h)
     const texts = (x: typeof h) => x.calls.filter((c) => c.op === 'submit').map((c) => (c.args as { text: string }).text)
-    expect(texts(h)).toEqual(['main: moved', 'do ranThere', 'do ran', 'do once', 'do daily'])
+    const due = (...prompts: string[]) => prompts.map((text) => wordsOf({ text, origin: 'scheduled-trigger' }))
+    expect(due('do once')[0]).toMatch(/^sminos: a prompt this session had scheduled.*\n\ndo once$/s)   // else it reads as the plugin's own word
+    expect(texts(h)).toEqual(['main: moved', ...due('do ranThere', 'do ran', 'do once', 'do daily')])
     const two = moveHarness({ files: Object.fromEntries([...h.files, [gateFile('revival.json'), JSON.stringify({ ...revivalOf(h), done: false })]]), pid: 4001 })
     await two.start()
     await two.pass(2_000)
@@ -781,7 +783,7 @@ describe('behind the gate', () => {
     await three.pass(10_000)
     await three.start()
     await three.pass(2_000)
-    expect(texts(three)).toEqual(['do ranSince', 'do soon', 'do soon'])
+    expect(texts(three)).toEqual(due('do ranSince', 'do soon', 'do soon'))
   })
 
   test('a state the mover waits for is written until it is there', async () => {

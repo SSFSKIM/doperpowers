@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
-import type { Scheduled } from './move-state'
+import { MAIN, SCHEDULED, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, wordsOf, writeList, writeWhole } from './move-state'
+import type { Kept, Scheduled } from './move-state'
 import { NOT_REPORTED, NO_REPORT, owe } from './move-rest'
 import { runCli } from './run'
 
@@ -909,9 +909,6 @@ async function keepMissed($: EngineInterface, gate: Gated) {
   }
   revival.dueThrough = now
 }
-/** The origin of a prompt the engine's scheduler runs. */
-export const SCHEDULED = 'scheduled-trigger'
-
 export async function keepCaught($: EngineInterface, item: { text: string; origin: string }) {
   if (gating.gate?.kind !== 'gated') {
     return
@@ -945,7 +942,7 @@ async function giveCaught($: EngineInterface, session: string, gate?: Gated) {
     if (gate === undefined) {
       const path = await gateCaught($, session)
       while (here.length > 0) {
-        if (!(await given($, MAIN, (here[0] as { text: string }).text, isStill))) {
+        if (!(await given($, MAIN, wordsOf(here[0] as Kept), isStill))) {
           return
         }
         here.shift()
@@ -956,7 +953,7 @@ async function giveCaught($: EngineInterface, session: string, gate?: Gated) {
     const before = gate.plan?.caught ?? []
     // `here` may grow while these are given.
     for (let i = gate.revival.caughtGiven ?? 0; i < before.length + here.length; i++) {
-      if (!(await given($, MAIN, ((before[i] ?? here[i - before.length]) as { text: string }).text, isStill))) {
+      if (!(await given($, MAIN, wordsOf((before[i] ?? here[i - before.length]) as Kept), isStill))) {
         return
       }
       gate.revival.caughtGiven = i + 1
