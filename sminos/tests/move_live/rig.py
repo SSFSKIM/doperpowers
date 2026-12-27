@@ -186,11 +186,7 @@ def cut(what, names, on):
         elif os.path.exists(path):
             os.unlink(path)
         return {"log": "cut" if on else "whole"}
-    # The flag stops new connections; those that are open are ended by the pid the shim noted for each.
-    line = ("touch {r}/cut-ssh; cd {r}/run/ssh 2>/dev/null && for f in *; do [ -f \"$f\" ] && "
-            "[ \"$(/bin/ps -o comm= -p \"$f\")\" = /usr/bin/ssh ] && kill \"$f\"; rm -f \"$f\"; done; true" if on else
-            "rm -f {r}/cut-ssh")
-    each([m for m in C.machines().values()], lambda m: m.sh(line.format(r=shlex.quote(m.root))))
+    each(C.machines().values(), lambda m: m.local("cut-ssh", "on" if on else "off"))
     return {"ssh": "cut" if on else "whole"}
 
 

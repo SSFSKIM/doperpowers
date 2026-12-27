@@ -19,6 +19,8 @@ rightly ended by the limit.
                 from the cache
     history     the conversation at A, kept, is byte for byte the beginning of the one at B, for every loop
     trees       the run's worktrees are equal at both ends
+    options     the options in effect, the permission mode changed before the move, are the same after it
+    clean       what the first move kept is cleaned away while the session works at home again
     views       what `sminos list` of all three machines says of where the session lives
     asks        the question answered once, what became of the task told once to the agent that gave it, the scheduled
                 prompt fired once each time it was due
@@ -302,7 +304,7 @@ class Case:
             ends = {k: C.read(os.path.join(where, C.machines()[leg[k]].name, "s/moves", "%s.json" % leg.get("op"))) or {}
                     for k in ("from", "to")}
             states = [ends[k].get("state") for k in ("from", "to")]
-            facts[name] = "%s, %s" % (" and ".join(str(x) for x in states), ends["from"].get("why") or "no reason to say")
+            facts[name] = "%s, %s" % (" and ".join(str(x) for x in states), (ends["from"].get("undo") or {}).get("why") or "no reason to say")
             if leg["expect"] == "done":
                 good, at = leg.get("code") == 0 and states == ["done", "live"], leg["to"]
             else:
@@ -324,6 +326,18 @@ class Case:
         if elsewhere:
             why.append("a process of it runs at %s" % ", ".join(elsewhere))
         return why, facts
+
+    def options(self):
+        """The options in effect are those of before the move, the permission mode the one the person had changed to."""
+        m = self.d["mode"]
+        want = {k: v for k, v in m["pressed"].items() if k not in ("pressed", "screen")}
+        why = [] if m["pressed"]["pressed"] and want["permission_mode"] != m["before"]["permission_mode"] else ["the mode was not changed before the move"]
+        return why + (["the options are %s, and were %s" % (m.get("after"), want)] if m.get("after") != want else []), {
+            "mode": "%s, then %s, and %s after the move" % tuple((x or {}).get("permission_mode") for x in (m["before"], want, m.get("after")))}
+
+    def clean(self):
+        got = self.d["clean"]
+        return ([] if got["code"] == 0 else ["what the first move kept could not be cleaned away"]), {"said": got["said"]}
 
     def moved(self):
         """The journals of this session's committed moves, the first one first."""
@@ -393,7 +407,10 @@ class Case:
         a, b = (ms[k].local("trees", "snapshot", self.d["run"], ids) for k in "ab")
         if not a or not b:
             return ["no worktree of the run at %s" % " and ".join(n for n, x in (("a", a), ("b", b)) if not x)], {}
-        return trees.differences(a, b, (ms["a"].name, ms["b"].name)), {"compared": sorted(set(a) & set(b))}
+        why = trees.differences(a, b, (ms["a"].name, ms["b"].name))
+        if self.d.get("clone"):     # what counts as local differs with what each clone has of the remote
+            why = [w for w in why if ": local differs" not in w]
+        return why, {"compared": sorted(set(a) & set(b))}
 
     def views(self):
         facts = {}
@@ -473,6 +490,7 @@ def judge(d, at=None, only=None, cut=()):
     case, out = Case(d, at, cut), {}
     todo = only or (["legs"] if d.get("legs") else []) + ["agents", "copies", "standstill", "steps", "views"] + (["messages"] if d.get("writers") else []) \
         + (["asks"] if d["scenario"] == "asks" else []) + (["cache"] if at else []) \
+        + (["options"] if d.get("mode") else []) + (["clean"] if d.get("clean") else []) \
         + (["history"] if d.get("moves") else []) + (["trees"] if d.get("moves") and d["scenario"] == "trees" else [])
     for name in todo:
         why, facts = getattr(case, name)()
