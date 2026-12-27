@@ -115,11 +115,12 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
              "disk_wanted_gb": 30, "people": 1, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
-                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
+                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
 `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
-a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs.
+a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less for a background job that has
+run for three minutes (half as much again as its peak so far).
 
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
 "gpu_gb", "log_bytes"}`. `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),

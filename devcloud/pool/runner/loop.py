@@ -28,6 +28,7 @@ from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_
 
 COME_UP_S = 10         # how long a supervisor may take to begin before another is started
 FORGOTTEN = f"what is left of a job is kept for {wire.KEEP_ENDED_S // 86400} days after its end"
+SETTLED_S = 180        # after which a background job's peak so far tells what it needs
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
@@ -77,9 +78,16 @@ class Attempt:
 
     @property
     def reserve_gb(self):
-        """The memory kept for it, which its limit may be above."""
+        """The memory kept for it, which its limit may be above. A background job that has run for a while keeps from others only half as
+        much again as it ever took: nobody waits for it, and what it may still outgrow is a second run."""
         kept = self.grant.get("reserve_gb")
-        return self.asked["needs"]["gb"] if kept is None else kept
+        if kept is None:
+            return self.asked["needs"]["gb"]
+        if self.asked.get("background") and self.state == "running":
+            began, peak = (record.read(self.at / "began") or {}).get("at"), self.use.get("peak_gb")
+            if began and peak is not None and time.time() - began > SETTLED_S:
+                kept = min(kept, 1.5 * peak + .5)
+        return kept
 
     @property
     def use(self):
@@ -98,7 +106,7 @@ class Attempt:
                 pass
         if self.state == "running":
             use = self.use
-            said["use"] = {"cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
+            said["use"] = {"kept_gb": round(self.reserve_gb, 2), "cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
                            **({"short": use["short"]} if use.get("short") is not None else {})}
         if full:
             said["grant"] = self.grant

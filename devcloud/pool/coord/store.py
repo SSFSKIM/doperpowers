@@ -123,6 +123,12 @@ def check_submission(body):
         raise ValueError("expected a workspace's job number")
 
 
+def _kept(row):
+    """The memory kept for a job that was granted: as its machine says, else as the grant does. None: all it asked for."""
+    said = (row["use"] or {}).get("kept_gb") if row["phase"] == "running" else None
+    return (row["grant_body"] or {}).get("reserve_gb") if said is None else said
+
+
 def check_report(body):
     """Bad measurements must not enter a later planning call for the whole pool."""
     def figures(record, *keys):
@@ -156,7 +162,7 @@ def check_report(body):
             figures(a, "began")
         if a.get("workspace") and not isinstance(a["workspace"]["id"], str):
             raise ValueError("invalid workspace")
-        for key in ("cores", "gb", "gpu", "gpu_gb"):
+        for key in ("cores", "gb", "gpu", "gpu_gb", "kept_gb", "short"):
             if (a.get("use") or {}).get(key) is not None:
                 figures(a["use"], key)
 
@@ -960,7 +966,7 @@ class Store(fleet.Fleet):
         if active and (needs.get("alone") or any(n.get("alone") for n in limits)):
             return reason("alone", "Exclusive use.", host, ids)
         kept = [needs["gb"] if d.reserve_gb is None else d.reserve_gb, *(
-            n["gb"] if (g := (r["grant_body"] or {}).get("reserve_gb")) is None else g for r, n in zip(active, limits))]
+            n["gb"] if (g := _kept(r)) is None else g for r, n in zip(active, limits))]
         if sum(kept) > facts["gb"] - facts["reserve_gb"]:
             return reason("memory", "Memory reserved.", host, ids)
         if needs.get("gpu"):
@@ -1019,7 +1025,7 @@ class Store(fleet.Fleet):
             s = r["submission"]
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
-                    (r["report"] or {}).get("began"), r["use"] or {}, reserve_gb=(r["grant_body"] or {}).get("reserve_gb"),
+                    (r["report"] or {}).get("began"), r["use"] or {}, reserve_gb=_kept(r),
                     full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]))      # not to be started twice, or was
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
