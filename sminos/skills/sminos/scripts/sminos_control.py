@@ -80,6 +80,18 @@ def post_command(path, body, wait_ms=COMMAND_WAIT_MS):
         c.close()
 
 
+MOVE_AGAIN = 5.0   # s after which what a session at rest for its move did not take is offered again
+
+
+def _held_by_move(session, out):
+    """S.PushHeld where a bridge took nothing because its session stands still for a move, or its agents are being
+    brought back after one (the mod's `moving`): owed as it was, by this route, and offered again soon. No other
+    route: it would reach the same session, or main for a subagent that is about to be there."""
+    if isinstance(out, dict) and not out.get("ok") and out.get("code") == "moving":
+        S.due_at(time.time() + MOVE_AGAIN, "what session %s is owed after its move" % session[:8])
+        raise S.PushHeld("session %s takes nothing in yet: %s" % (session[:8], out.get("error")), hold="move")
+
+
 def deliver(session, project, event, text, thread=None, fallback=True):
     """The bridge's submission of a log event of the project `project` (its
     id): True once submitted (or found already submitted), None when the
@@ -114,6 +126,7 @@ def deliver(session, project, event, text, thread=None, fallback=True):
         return True
     if status == 504:
         raise S.SendFailed("after", "the bridge's session did not answer")
+    _held_by_move(session, out)
     error = out.get("error") if isinstance(out, dict) else None
     S.warn("the bridge of session %s refused a delivery (%s); %s" % (
         session[:8], error or status, "it goes as an inbox frame" if fallback else "nothing else carries it"))
@@ -436,19 +449,26 @@ def deliver_agent(session, agent, text, project=None, event=None, thread=None):
             S.delivered_pushed(project, rec_key, at, seq, "sent")
             return True
         why = agent_refusal(status, out)
+        if why is None and isinstance(out, dict) and out.get("code") == "moving" and not out.get("ok"):
+            _unfence(project, rec_key, at, seq, agent)
+            _held_by_move(session, out)
         if why is None:
             _noted_agent(project, session, event)
             raise S.SendFailed("after", "the bridge's answer about subagent %s says nothing of whether it was sent "
                                "(status %d%s)" % (agent, status, ": %s" % out["error"] if isinstance(out, dict)
                                                   and isinstance(out.get("error"), str) else ""))
         reason = "its bridge refused it: %s" % why
+    _unfence(project, rec_key, at, seq, agent)
+    return reason
+
+
+def _unfence(project, rec_key, at, seq, agent):
     try:
         S.delivered_handoff_clear(project, rec_key, at, seq)
     except (S.PositionsUnread, S.DeliveryUnreadable):
         raise
     except (OSError, ValueError) as e:
         raise S.SendFailed("before", "could not clear pre-handoff fence after refusal for subagent %s: %s" % (agent, e))
-    return reason
 
 
 # ------------------------------------------------------------------ the verbs

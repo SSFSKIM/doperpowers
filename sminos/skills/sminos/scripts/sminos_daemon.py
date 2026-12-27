@@ -2668,10 +2668,12 @@ def move_starts():
 
 
 def move_duty():
-    """move_starts, and what sminos still holds back for a move that is no more let go (sminos_move_worker.strays)."""
+    """move_starts, what sminos still holds back for a move that is no more let go (sminos_move_worker.strays), and what
+    the moves done still owe here (sminos_home.owing)."""
     move_starts()
     if os.path.isdir(os.path.join(sminos.root(), "moved")):
         sminos.sibling_module("sminos_move_worker").strays(sminos.daemon_log)
+        sminos.home_module().owing()
 
 
 def sweep_tasks():

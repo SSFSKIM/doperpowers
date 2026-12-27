@@ -1180,6 +1180,8 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — a task notice, or a person's reply passed on to the machine the session went to, that was queued while this machine had no head for its writer (just enrolled again), and whose sending ended before it was recorded, goes a second time: only the log is looked at for the first. Left because it needs a crash inside that short state. **Trigger:** a message seen twice after an enrollment.
 - **T3** — of several message calls a session made side by side, one answered and one cut off by the move's stop, the answered one can reach its human twice: the export's position stays before both. **Trigger:** seen once.
 
+- **T3** — a folder that cannot be listed or a registration that does not open at that moment (the process has no file left to open, mostly) reads as empty still: `sminos_marker.all_elsewhere`, `sminos_home._logs` and `_unfinished`'s look at the threads being started. Left because every act on one session reads its marker by name, and a project whose registration is gone from a machine delivers nothing there. **Trigger:** a moved session shown twice, or a message lost over a move with "too many open files" in `daemon.log`.
+
 ## The mover of a session (`sminos_move_worker.py`)
 
 - **T3** — what came is compared with what was sent before the session starts at the destination and at each start after that, not again while it is held there: a file of its worktree that somebody edits in those seconds (minutes, where the link stalls) is named to nobody. Left because the comparison reads whole worktrees, and the session looks at a file before it writes it. **Trigger:** seen once.
