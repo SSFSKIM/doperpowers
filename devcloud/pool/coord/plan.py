@@ -18,7 +18,8 @@ ON_A_CARD = 16
 SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
-SURELY = 4      # times what is expected of it, within which a job without a limit is taken to end
+SURELY = 2      # times what is expected of it, within which a job is taken to end
+PATIENT_S = 5400    # before the turn of a job that has waited this long only what its limit ends in time starts
 ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
@@ -28,16 +29,19 @@ COMMON = 20     # runs of a project, for what is usual there
 
 class _Forecast:
     def __init__(self, history):
-        lengths, shares = defaultdict(list), defaultdict(list)
+        lengths, shares, wholes = defaultdict(list), defaultdict(list), set()
         for run in history:
             key = (run.project, run.name)
-            for k in (run.project, key, (*key, run.machine)):
+            # A project's jobs on a card are of another length than its builds. What failed at once is no measure of a run that does its work.
+            whole = run.project, (run.project, bool(run.gpu or run.gpu_gb or run.asked_gpu_gb))
+            wholes.update(whole)
+            for k in () if run.exit and run.seconds < 5 else (*whole, key, (*key, run.machine)):
                 lengths[k].append(run.seconds)
             if run.gpu or run.gpu_gb:
                 shares[key].append(run.gpu)
         self.length = {k: max(1, median(v)) for k, v in lengths.items()}
         self.runs = {k: sorted(v) for k, v in lengths.items()}
-        self.mean = {k: mean(v) for k, v in lengths.items() if isinstance(k, str) and len(v) >= 3}
+        self.mean = {k: mean(lengths[k]) for k in wholes if len(lengths[k]) >= 3}
         # A single unusually busy run shouldn't make a job exclusive.
         # Give the prior the weight of three observations.
         self.used, self.usual, self.usual_card = {}, {}, {}
@@ -74,7 +78,7 @@ class _Forecast:
         if not seconds:
             # A limit is there for the worst case: Palladion's were some twenty times what the jobs took. And of what isn't known the
             # mean, not the median: a few long ones are what a slow machine would cost.
-            usual = self.mean.get(key[0])
+            usual = self.mean.get((key[0], bool(s["needs"].get("gpu"))), self.mean.get(key[0]))
             seconds = min(usual, limit) if usual and limit else usual or limit or self.length.get(key[0], 120)
         # Limit only the forecast: even a finite time limit can round to an empty
         # span or overflow on a busy host when multiplied by the slowdown.
@@ -95,17 +99,19 @@ class _Forecast:
             gb, card = needs["gb"], most
         return min(needs["gb"], max(.25, gb)), min(needs["cores"], max(.25, cores)), min(most, max(.25, card))
 
-    def left(self, q, machine, elapsed):
+    def left(self, q, machine, elapsed, beside=1):
         """How much longer a job runs that has run for `elapsed`: as those did that ran longer than that. Lengths are spread so widely
-        that one past its median has more before it than behind it (Palladion's: 4 minutes at 2, 6 at 8)."""
+        that one past its median has more before it than behind it (Palladion's: 4 minutes at 2, 6 at 8). With `beside` jobs at once: when
+        the last of so many ends, at the median."""
         def longer(key, least):
             runs = self.runs.get(key, ())
             i = bisect_right(runs, elapsed)
             n = len(runs) - i
-            return (runs[i + (n - 1) // 2] + runs[i + n // 2]) / 2 - elapsed if n >= least else None
+            at = n * .5 ** (1 / beside)
+            return (runs[i + math.ceil(at) - 1] + runs[min(i + math.floor(at), len(runs) - 1)]) / 2 - elapsed if n >= least else None
         left = longer((*q.key, machine), 1) or longer(q.key, 1)
         if left is None:
-            left = longer(q.key[0], 3) or (q.seconds - elapsed if q.seconds > elapsed else elapsed)
+            left = longer((q.key[0], bool(q.needs.get("gpu"))), 3) or longer(q.key[0], 3) or (q.seconds - elapsed if q.seconds > elapsed else elapsed)
         limit = q.job.submission.get("limit_s")
         return max(10, min(left, limit - elapsed) if limit else left)
 
@@ -283,7 +289,8 @@ def eligible(s, required, machines):
 class _Calendar:
     def __init__(self, m: Machine, now, active, reserved, forecast):
         self.name, self.machine, self.now = m.name, m, now
-        self.guard = None
+        self.guard, self.surely = None, SURELY
+        self.empty = now    # when the last of what runs there ends: later than any one of them is expected to
         self.failure = None
         if m.away:
             self.failure = ("off", m.away[0])
@@ -335,11 +342,15 @@ class _Calendar:
             j = q.job
             # One that outlives every guess still holds the machine: it is
             # guessed anew at each report.
-            end = now + forecast.left(q, m.name, max(0, now - j.began) if j.began is not None else 0)
+            elapsed = max(0, now - j.began) if j.began is not None else 0
+            end = now + forecast.left(q, m.name, elapsed)
+            self.empty = max(self.empty, end, now + forecast.left(q, m.name, elapsed, len(active)))
             self.book(now, end, q.demand(now), j.gpu)
             if j.workspace:
                 self.idle.pop(j.workspace, None)
                 self.busy[j.workspace] = (j.id, end)
+        if self.empty > now:
+            self.split(self.empty)
 
     def split(self, when):
         spans = self.spans
@@ -364,6 +375,7 @@ class _Calendar:
             # reservation forever. Require new work to fit *beside* it, or
             # to be over in time whatever happens.
             self.guard = p.start
+            self.surely = math.inf if age >= PATIENT_S else SURELY
 
     def blocked(self, d):
         if self.failure:
@@ -414,7 +426,7 @@ class _Calendar:
             if kind := base.blocker(d, card):
                 why = _reason(self.name, kind, f"{kind} unavailable with the current load outside the pool")
                 continue
-            p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, SURELY * seconds))
+            p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, self.surely * seconds))
             if not best or p.finish < best.finish:
                 best = p
         return best, why
@@ -430,7 +442,10 @@ class _Calendar:
             if span.start >= start + seconds * stretch and (
                     self.guard is None or span.start > self.guard or start + most * stretch <= self.guard):
                 break
-            if kind := span.blocker(d, card):
+            if d.alone and span.start < self.empty:
+                block = ("alone", span if span.occupants or not block else block[1])
+                start = self.spans[i + 1].start
+            elif kind := span.blocker(d, card):
                 block = (kind, span)
                 start = self.spans[i + 1].start  # final span known to fit
         return _Place(self, start, start + seconds * stretch, card, ws, block, stretch, d)

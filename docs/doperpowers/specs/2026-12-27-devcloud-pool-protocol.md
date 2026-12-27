@@ -234,12 +234,14 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - While a job waits for a card, a machine that has one it could use takes no job without `gpu` that another machine can take.
 - `risky` changes nothing but that a machine with a `share` takes none. (Until 28 December such a job had its card alone.)
 - Once a job has waited ten minutes, only what fits beside it starts before its turn, or what is surely over by then: by its limit, or
-  four times what is expected of it, and a minute to be prepared.
+  twice what is expected of it, and a minute to be prepared; once it has waited an hour and a half, by its limit alone. (Until 28 December four times. Lengths are
+  spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job: an evening's jobs planned again wait 12 minutes, not 20.)
 - Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
-- Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
-  had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
-  and the estimate says "about".
+- Expected length: the job's history, without runs that failed within five seconds and with those that reached their limit, else the mean of the project's jobs that use a card, or of those that
+  don't, but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
+  had left that lasted longer than it has so far; without such, of the project's of its sort; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
+  and the estimate says "about". An exclusive job's turn comes when the last of n jobs ends, later than any one is expected to: of each, the length that n runs all stay under half of the time.
 - Among places that finish within a tenth of each other, or five seconds, the one whose machine other waiting or usual work needs least; then one the
   pool would not switch off anyway; then the fullest, so that the emptiest runs dry.
 
