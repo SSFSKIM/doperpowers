@@ -25,7 +25,7 @@ import stat
 import time
 
 import sminos_move_git as gitside
-from sminos_move_wire import ABSENT, Refused, at, left_out, lexists, look_at, mapped, read_json, state_root, told
+from sminos_move_wire import ABSENT, Refused, at, left_out, lexists, look_at, mapped, read_json, real, state_root, told
 
 RECENT = 4 * 86400        # agents whose calls still say what the session works with
 NAMED_WORKTREE = 20       # so many mentions make a worktree the session's, short of better evidence
@@ -174,11 +174,11 @@ def brought(session):
 
 
 def config_root(config=None):
-    return os.path.realpath(config or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+    return real(config or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
 
 
 def tmp_root():
-    return os.path.realpath(os.path.join(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp", "claude-%d" % os.getuid()))
+    return real(os.path.join(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp", "claude-%d" % os.getuid()))
 
 
 def fence_file(session, op):
@@ -304,13 +304,13 @@ class Finder:
                 for name in files:
                     path = os.path.join(base, name)
                     if os.path.islink(path):
-                        real = os.path.realpath(mapped(os.path.join(base, os.readlink(path))))
-                        rel = os.path.relpath(real, projects).split("/", 2)
-                        if len(rel) == 3 and rel[0] != ".." and is_file(real) and rel[1] != self.session:
+                        end = real(mapped(os.path.join(base, os.readlink(path))))
+                        rel = os.path.relpath(end, projects).split("/", 2)
+                        if len(rel) == 3 and rel[0] != ".." and is_file(end) and rel[1] != self.session:
                             roots.setdefault(os.path.join(projects, rel[0], rel[1]), set()).add(rel[2])
         for name, rels in self.scan.results.items():
             slug, _, old = name.partition("/")
-            root = os.path.join(os.path.realpath(os.path.join(projects, slug)), old)
+            root = os.path.join(real(os.path.join(projects, slug)), old)
             rels = {r for r in rels if old and old != self.session and is_file(os.path.join(root, r))}
             if rels and inside(root, projects):
                 roots.setdefault(root, set()).update(rels)
@@ -323,7 +323,7 @@ class Finder:
         names = []
         with os.scandir(root) as it:
             for e in it:
-                if e.is_symlink() and os.path.basename(os.path.realpath(e.path)) in slugs:
+                if e.is_symlink() and os.path.basename(real(e.path)) in slugs:
                     names.append(e.name)
         if names:
             add("aliases", "alias", "files", root, rule="theirs", only=sorted(names))
@@ -332,7 +332,7 @@ class Finder:
         """The files the session's launch options name."""
         for flag, value in named_files(flags):
             named = os.path.join(mapped(cwd), os.path.expanduser(value))
-            path = os.path.realpath(named)
+            path = real(named)
             there = look_at(path)
             for link in links_on(named) if there else ():   # the option names them, not what they lead to
                 add("launch:" + link, "launch", "file", link)
@@ -365,16 +365,16 @@ class Finder:
                     if name.endswith(".meta.json"):
                         said = told(os.path.join(base, name))
                         if said.get("worktreePath"):
-                            out[os.path.realpath(mapped(said["worktreePath"]))] = name[6:-10]
+                            out[real(mapped(said["worktreePath"]))] = name[6:-10]
         return out
 
     def worktrees(self, facts, units):
         """(chosen, left, checkouts): the registered worktrees that are the session's, those it only named, and the
         main checkouts it worked in."""
-        with_, without = [set(map(os.path.realpath, self.options.get(k, ()))) for k in ("with", "without")]
+        with_, without = [set(map(real, self.options.get(k, ()))) for k in ("with", "without")]
         record, agents = facts["job"], self.agents_worktrees(facts["folders"])
-        said = {os.path.realpath(mapped(record[k])) for k in ("cwd", "worktreePath", "originCwd") if record.get(k)}
-        cwds = {os.path.realpath(mapped(c)) for c in self.scan.cwds} | said
+        said = {real(mapped(record[k])) for k in ("cwd", "worktreePath", "originCwd") if record.get(k)}
+        cwds = {real(mapped(c)) for c in self.scan.cwds} | said
         came = {p for p, kind in brought(self.session).items() if kind == "worktree"}
         commons, checkouts = {}, {}
         for c in cwds | set(agents) | with_ | came:
@@ -425,11 +425,11 @@ class Finder:
     def folders(self, units, chosen):
         """(units, left) of folders and files the session named outside everything else, in the two places sessions keep
         such things."""
-        with_, without = [set(map(os.path.realpath, self.options.get(k, ()))) for k in ("with", "without")]
+        with_, without = [set(map(real, self.options.get(k, ()))) for k in ("with", "without")]
         came = {p for p, kind in brought(self.session).items() if kind == "outside"} - with_
         whole = with_ | came
         one, all_ = self.options.get("folder_limit", FOLDER_LIMIT), self.options.get("folders_limit", FOLDERS_LIMIT)
-        share, tmp = os.path.expanduser("~/.local/share"), os.path.realpath(self.options.get("tmp") or "/tmp")
+        share, tmp = os.path.expanduser("~/.local/share"), real(self.options.get("tmp") or "/tmp")
         names = [(n, os.path.join(share, name)) for name, n in self.scan.names["share"].items()]
         names += [(n, os.path.join(tmp, name)) for name, n in self.scan.names["tmp"].items()]
         out, left, total = [], [], 0
@@ -491,7 +491,7 @@ class Finder:
                               "path": os.path.join(w["repo"], "rr-cache", id_)})
             w["others"] = self.others(w["path"])
         units = list({u["key"]: u for u in units}.values())
-        for path in sorted(set(map(os.path.realpath, self.options.get("without", ())))):
+        for path in sorted(set(map(real, self.options.get("without", ())))):
             around = [u for u in units if u["shape"] == "tree" and u["kind"] != "gitdir" and path.startswith(u["path"] + "/")]
             if around and lexists(path):
                 for u in around:
@@ -513,7 +513,7 @@ class Finder:
         out, d = [], os.path.join(self.config, "sessions")
         for name in os.listdir(d) if os.path.isdir(d) else []:
             said = told(os.path.join(d, name))
-            if said.get("cwd") and said.get("sessionId") != self.session and inside(os.path.realpath(said["cwd"]), path):
+            if said.get("cwd") and said.get("sessionId") != self.session and inside(real(said["cwd"]), path):
                 out.append(said.get("name") or said.get("sessionId"))
         return out
 

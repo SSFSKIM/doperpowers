@@ -35,6 +35,7 @@ from a file this move did not write itself (its place, a fenced copy) is read ba
 """
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -50,8 +51,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import sminos_move_git as gitside
 from sminos_move_wire import (BLOCK, V, FarError, Heeded, Lock, Refused, LinkLost, anchors_of, at, bad_rel, blob_id, block_id,
-                              cargo_dir, clone, digest, entry_of, file_id, grid_id, grid_of, lexists, look_at, mapped, mark,
-                              names_pid, nearest, read_frame, read_json, remove, rename_new, same, start_id, state_root, tells, told, unchanged,
+                              cargo_dir, clone, digest, entry_of, file_id, folds, grid_id, grid_of, lexists, look_at, mapped, mark,
+                              names_pid, nearest, read_frame, read_json, real, remove, rename_new, same, start_id, state_root, system, tells, told, unchanged,
                               walk, write_frame, write_json)
 
 LOOSE = ("job", "tmp", "folder")   # of the last, its tool results alone: see `spoken`
@@ -1146,11 +1147,11 @@ class Landing:
         worktree made in it, a log. Not kept: the mover's own links, and a process's file or lock."""
         top = self.staged(unit, "")
         own = {"worktree": (".git",), "gitdir": ("gitdir", "commondir")}.get(unit["kind"], ())
-        real = set()
+        proper = set()
         for rel in [""] + sorted(rel for rel, (e, _) in idx.items() if e[0] == "d"):   # each after the one it is in
-            now = look_at(at(top, rel)) if not rel or os.path.dirname(rel) in real else None
+            now = look_at(at(top, rel)) if not rel or os.path.dirname(rel) in proper else None
             if now and now[0] == "d":
-                real.add(rel)
+                proper.add(rel)
                 if now[1] & 0o700 != 0o700:   # a folder of the copy's that was closed meanwhile
                     os.chmod(at(top, rel), now[1] | 0o700)
 
@@ -1634,7 +1635,7 @@ def compare_git(w):
     wrong, notes, top = [], [], w["path"]
     try:
         spot = gitside.locate(top)
-        if not spot or spot["common"] != os.path.realpath(w["repo"]):
+        if not spot or spot["common"] != real(w["repo"]):
             return ["is no worktree of %s" % w["repo"]], []
         head = (gitside.slurp(os.path.join(spot["gitdir"], "HEAD")) or "").strip()
         if head != w["head"]:
@@ -1751,7 +1752,7 @@ def clean_kept(op):
 
 def look(head):
     """What this machine has where the session's things would go. Changes nothing."""
-    out = {"units": {}, "free": {}, "worktrees": {}}
+    out = {"units": {}, "free": {}, "worktrees": {}, "system": system()}
 
     def device(folder):
         name, st = str(os.stat(folder).st_dev), os.statvfs(folder)
@@ -1762,7 +1763,7 @@ def look(head):
         if unit["kind"] in ("worktree", "gitdir"):
             fit_worktree(unit)
         near = nearest(unit["path"])
-        said = out["units"][u["key"]] = {"path": unit["path"], "device": device(near),
+        said = out["units"][u["key"]] = {"path": unit["path"], "device": device(near), "folds": folds(near),
                                          "writable": os.access(near, os.W_OK | os.X_OK)}
         here = Here(unit, head["session"])
         said["there"] = bool(here.found) or here.there and unit["shape"] != "files"
@@ -1879,7 +1880,7 @@ def serve(inp, out):
                 if landing:
                     with contextlib.suppress(OSError):
                         landing.flush()
-                full = isinstance(e, OSError) and e.errno in (28, 69)   # ENOSPC, EDQUOT
+                full = isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
                 say({"n": head.get("n"), "error": "the disk is full there" if full else
                                   str(e) if isinstance(e, (FarError, Refused)) else "%s: %s" % (type(e).__name__, e),
                                   "kind": "full" if full else "refused" if isinstance(e, Refused) else "failed"})

@@ -14,7 +14,7 @@ import os
 import re
 import subprocess
 
-from sminos_move_wire import ABSENT, Refused
+from sminos_move_wire import ABSENT, Refused, named_here, real
 
 TIMEOUT = 600
 HISTORY = {"commit", "tag"}
@@ -69,20 +69,20 @@ def slurp(path, limit=1 << 20):
 
 def locate(folder):
     """{top, gitdir, common, main} of the checkout `folder` is in, read from the files alone; None outside one."""
-    path = os.path.realpath(folder)
+    path = real(folder)
     while True:
         dot = os.path.join(path, ".git")
         if os.path.isdir(dot):
             return {"top": path, "gitdir": dot, "common": dot, "main": True}
         said = slurp(dot, 4096) if os.path.isfile(dot) else None
         if said and said.startswith("gitdir:"):
-            gitdir = os.path.realpath(os.path.join(path, said[7:].strip()))
+            gitdir = real(os.path.join(path, said[7:].strip()))
             common = slurp(os.path.join(gitdir, "commondir"), 4096)
             if common is None:   # a submodule: its files are its parent's cargo
                 path = os.path.dirname(path)
                 continue
             return {"top": path, "gitdir": gitdir, "main": False,
-                    "common": os.path.realpath(os.path.join(gitdir, common.strip()))}
+                    "common": real(os.path.join(gitdir, common.strip()))}
         up = os.path.dirname(path)
         if up == path:
             return None
@@ -100,7 +100,7 @@ def worktrees(common):
     for line in os.fsdecode(git(common, "worktree", "list", "--porcelain", "-z")).split("\0"):
         key, _, value = line.partition(" ")
         if key == "worktree":
-            cur = {"path": value, "head": None, "branch": None, "locked": None, "gone": False}
+            cur = {"path": named_here(value), "head": None, "branch": None, "locked": None, "gone": False}
             out.append(cur)
         elif cur is not None and key == "HEAD":
             cur["head"] = value
@@ -116,14 +116,14 @@ def worktrees(common):
 def admin_of(common, path):
     """The name of the folder under `<clone>/worktrees` that stands for the worktree at `path`, or None."""
     root = os.path.join(common, "worktrees")
-    want = os.path.join(os.path.realpath(path), ".git")
+    want = os.path.join(real(path), ".git")
     try:
         names = os.listdir(root)
     except ABSENT:
         return None
     for name in names:
         said = slurp(os.path.join(root, name, "gitdir"), 4096)
-        if said and os.path.realpath(os.path.join(root, name, said.strip())) == want:
+        if said and real(os.path.join(root, name, said.strip())) == want:
             return name
     return None
 
@@ -351,10 +351,10 @@ def occupied(common, but=None):
     for name in os.listdir(root) if os.path.isdir(root) else []:
         said = slurp(os.path.join(root, name, "gitdir"), 4096)
         if said:
-            spots.append((os.path.join(root, name), os.path.dirname(os.path.realpath(os.path.join(root, name, said.strip())))))
+            spots.append((os.path.join(root, name), os.path.dirname(real(os.path.join(root, name, said.strip())))))
     out = {}
     for gitdir, top in spots:
-        if but is None or os.path.realpath(gitdir) != os.path.realpath(but):
+        if but is None or real(gitdir) != real(but):
             for branch in branches_of(gitdir)[0]:
                 out.setdefault(branch, top)
     return out

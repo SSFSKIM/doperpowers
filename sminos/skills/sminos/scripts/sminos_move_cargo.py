@@ -37,12 +37,14 @@ import contextlib
 import mmap
 import os
 import queue
+import re
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from concurrent.futures import Future, ThreadPoolExecutor
 
 import sminos_move_find as finding
@@ -50,8 +52,8 @@ import sminos_move_git as gitside
 import sminos_move_landing as landing
 from sminos_move_landing import fresh, place, take_back, verify  # noqa: F401  (the destination's part of X4)
 from sminos_move_wire import (ABSENT, ANCHOR, BLOCK, V, Cancelled, FarError, LinkLost, Lock, Refused, at, blob_id, block_id, cargo_dir,
-                              clone, digest, entry_of, file_id, grid_from, grid_id, lexists, look_at, read_frame, read_json, remove,
-                              squeeze, state_root, tells, unchanged, walk, write_frame, write_json)
+                              clone, digest, entry_of, file_id, folds, grid_from, grid_id, lexists, look_at, mapped, read_frame, read_json, real,
+                              remove, squeeze, state_root, system, tells, temp, unchanged, walk, whole_copies, write_frame, write_json)
 
 FAR = '"${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}"/moves/far cargo'
 WINDOW = 64 << 20       # bytes read and not yet gone
@@ -62,6 +64,7 @@ STUCK = 60              # and with its words, while it waits for ours and what i
                         # way through 2 GB, both ssh processes well and nothing under way between them
 OLD, AGED = 14 * 86400, 3 * 86400   # a transcript older than OLD arrives as AGED: gzip jobs take the old, the engine restarts the young
 LARGE = 200 << 20       # a folder worth naming in the check
+JUST_NOW = 60           # seconds: a file written to since is one that something may be writing to
 LOCK_WAIT, LOCK_STALE = 15, 600
 ROUNDS = 5              # tries to read a file, or a worktree's git state, that is written meanwhile
 NOW = 50 * 10 ** 6      # a file changed so many ns before it was read may change again within the same time stamp
@@ -907,6 +910,7 @@ def weigh(source, found, said, only=None):
                 else "may not be read") for p in shut] + [(at(u["path"], rel), "cannot be looked at there") for rel in there["closed"]]
         if there["odd"]:
             bad.append((u["path"], "is there, and is no folder of its own"))
+        bad += [(at(u["path"], rel), why) for rel, why in unnameable(u, listed(found, u)[0], folds(os.path.dirname(src_of(u))), there["folds"], said["system"]["os"])]
         if not there["writable"] and not there["there"]:
             bad.append((u["path"], "cannot be made there: its folder is not writable"))
         if there["there"]:
@@ -947,6 +951,75 @@ def weigh(source, found, said, only=None):
     return refused, dropped
 
 
+def one_name(rel):
+    """What a disk that takes names in either case, and letters in either form, goes by."""
+    return unicodedata.normalize("NFD", rel).casefold()
+
+
+def unnameable(u, names, here, there, os_there):
+    """[(rel, why)] of a unit's names that would not be the same names at the other end. `here`, `there`: whether the disk
+    takes names that differ in case alone for one."""
+    out, seen = [], {}
+    for rel in sorted(names):
+        if os_there == "darwin":
+            try:
+                rel.encode()
+            except UnicodeEncodeError:
+                out.append((rel, "has a name that is not UTF-8, which a Mac's disk does not take"))
+                continue
+        elif len(os.fsencode(rel.rsplit("/", 1)[-1])) > 255:
+            out.append((rel, "has a name of more than 255 bytes, which the disk there does not take"))
+        if there and not here:
+            first = seen.setdefault(one_name(rel), rel)
+            if first != rel:
+                out.append((rel, "and %s are one name on the disk there: rename one of them" % first.rsplit("/", 1)[-1]))
+    if here and not there and u["kind"] == "worktree":
+        # Here git finds a file by a name spelled otherwise; there it is gone, and a new one beside it.
+        gone = {one_name(rel): rel for rel in os.fsdecode(gitside.git(u["top"], "ls-files", "-z")).split("\0") if rel and rel not in names}
+        if gone:
+            for rel in sorted(names):
+                git = gone.get(one_name(rel))
+                if git:
+                    how = "with the same letters in another Unicode form" if unicodedata.normalize("NFC", git) == unicodedata.normalize("NFC", rel) else git
+                    out.append((rel, "is spelled otherwise in git (%s), and there the two are not one file: give it git's name first" % how))
+    return out
+
+
+# What has something compiled in it for one system and CPU, told by a name in it: {name: (levels up to the folder that is
+# meant, how that one ends, what it is)}.
+COMPILED = {"pyvenv.cfg": (1, "", "a Python environment"), "conda-meta": (1, "", "a conda environment"),
+            "workspace-state.json": (1, "/.build", "a Swift build"), ".rustc_info.json": (1, "", "a Rust build"),
+            "CMakeCache.txt": (1, "", "a CMake build"), "Intermediates.noindex": (2, "", "an Xcode build"),
+            "MacOS": (2, ".app", "a Mac app")}
+NATIVE = re.compile(r"\.node$|(?:^|[-_])(?:darwin|linux|win32)[-_](?:arm64|x64|x86_64)")
+
+
+def compiled(root, found):
+    """[{path, what, bytes}] of the folders at or under a unit's root that hold something compiled, none inside another,
+    the largest first."""
+    said = {}
+    for rel in found:
+        name = rel.rsplit("/", 1)[-1]
+        if name in COMPILED:
+            levels, end, what = COMPILED[name]
+            top = at(root, rel).rsplit("/", levels)[0]
+            if top.endswith(end) and finding.inside(top, root):
+                said.setdefault(top, what)
+        elif NATIVE.search(name) and "/node_modules/" in "/" + rel:
+            top = at(root, rel)
+            said.setdefault(top[:top.index("/node_modules/", len(root)) + 13], "node modules with compiled parts")
+    size = {}
+    for top in sorted(said):
+        if not any(finding.inside(top, other) for other in size):
+            size[top] = 0
+    for rel, what in found.items() if size else ():
+        if what[0] == "f":
+            top = next((up for up in (at(root, r) for r in [*landing.ups(rel), ""]) if up in size), None)
+            if top:
+                size[top] += what[1].st_size
+    return [{"path": top, "what": said[top], "bytes": n} for top, n in sorted(size.items(), key=lambda x: (-x[1], x[0]))]
+
+
 def listed(found, u):
     """What a unit holds and the folders in it that may not be read, walked once a check."""
     seen = found.setdefault("listed", {})
@@ -985,7 +1058,7 @@ def plan(session, link, config=None, options=None):
     """The check's part of the cargo (D10). `options`: `with` and `without`, lists of folders to bring or leave, those
     inside one that comes included (an item names its `large` ones);
     `folder_limit` and `folders_limit`, bytes a folder outside the session's own may have to come unasked."""
-    source = Source(session, None, config, options)
+    source, began = Source(session, None, config, options), time.time()
     try:
         finder = source.finder()
     except ValueError as e:
@@ -995,9 +1068,11 @@ def plan(session, link, config=None, options=None):
         raise Refused("there is no conversation of %s on this machine" % session)
     with far_end(link) as far:
         said = ask_look(source, far, found)
+    here, there_ = system(), said["system"]
     refused, dropped = weigh(source, found, said)
+    refused += other_temp(here, there_, next(u["path"] for u in found["units"] if u["key"] == "transcript"))
     left = found["left"] + [{"path": u["path"], "kind": u["kind"], "why": why} for u, why in dropped]
-    out, items, need = {u["key"] for u, _ in dropped}, [], {}
+    out, items, need, built, notes = {u["key"] for u, _ in dropped}, [], {}, [], list(found["notes"])
     if not os.path.isdir(state_root()) or os.stat(state_root()).st_dev != os.stat(finder.config).st_dev:
         refused.append({"key": "transcript", "path": state_root(), "why": "is on another disk than the session's files, so they could not be set aside there"})
     for u in found["units"]:
@@ -1019,6 +1094,14 @@ def plan(session, link, config=None, options=None):
         if u.get("why"):
             row["why"] = u["why"]
         items.append(row)
+        if any(here[k] != there_[k] for k in ("os", "cpu")):
+            built += compiled(u["path"], listing)
+    if not whole_copies(state_root()):
+        busy = [at(u["path"], rel) for u in found["units"] if u["key"] not in out and u["kind"] in ("job", "tmp", "worktree", "outside")
+                for rel, what in listed(found, u)[0].items() if what[0] == "f" and what[1].st_mtime > began - JUST_NOW]
+        if busy:
+            notes.append("%s was written to just now%s: this machine's disk cannot hold a file still, so one that is written to without a "
+                         "pause would undo the move" % (busy[0], " (and %d more)" % (len(busy) - 1) if len(busy) > 1 else ""))
     worktrees, needed = [], {}
     wanted = [w for w in found["worktrees"] if said["worktrees"][w["path"]].get("clone")]
     states = dict(zip([w["path"] for w in wanted], landing.many(git_state, wanted)))
@@ -1046,8 +1129,26 @@ def plan(session, link, config=None, options=None):
                             % (n / 1e9, said["free"][device] / 1e9, landing.FREE_KEEP >> 30)})
     checkouts = [{"path": p, "here": landing.main_state(p), "there": (said.get("checkouts") or {}).get(p)} for p in found["checkouts"]]
     return {"session": session, "items": items, "worktrees": worktrees, "refused": refused, "left": left, "checkouts": checkouts,
-            "need": {str(d): n for d, n in need.items()}, "notes": found["notes"], "hosts": found["hosts"], "bytes": sum(i["bytes"] for i in items), "new": sum(i["new"] for i in items),
+            "need": {str(d): n for d, n in need.items()}, "notes": notes, "hosts": found["hosts"],
+            "systems": {"here": here, "there": there_}, "compiled": sorted(built, key=lambda c: -c["bytes"]), "bytes": sum(i["bytes"] for i in items), "new": sum(i["new"] for i in items),
             "free": min([said["free"][d] for d in need] or [0]), "fetch": "rsync -a {host}:{path} {folder}"}
+
+
+def other_temp(here, there, transcript):
+    """What refuses where the temporary folder does not go by one name at both ends."""
+    out, name = [], mapped(there["temp"])
+    if name != here["temp"]:
+        lacks = "there" if here["temp"] == temp()[0] else "here"
+        out.append({"key": "temp", "path": there["temp_is"] if lacks == "there" else here["temp_is"],
+                    "why": "is the temporary folder %s and goes by no other name, where the session's files need it to be /private/tmp too" % lacks,
+                    "fix": "sudo mkdir -p /private && sudo ln -s /tmp /private/tmp"})
+    if mapped(there["temp_is"]) != here["temp_is"]:
+        # The engine files a conversation by the real path of its folder, which is another one there.
+        slug, of = os.path.basename(os.path.dirname(transcript)), re.sub("[^a-zA-Z0-9]", "-", here["temp_is"])
+        if slug == of or slug.startswith(of + "-"):
+            out.append({"key": "transcript", "path": here["temp_is"], "why": "is where the session was started, and that folder has "
+                        "another real path there (%s), where the engine would not find the conversation" % there["temp_is"]})
+    return out
 
 
 def large(root, found):
@@ -1101,7 +1202,7 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
 def let_be(found, paths):
     """`paths` are no part of the cargo, whether they are here or not: at the other end they are neither replaced nor
     taken away nor compared."""
-    for path in {os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p)) for p in paths}:
+    for path in {os.path.join(real(os.path.dirname(p)), os.path.basename(p)) for p in paths}:
         for u in found["units"]:
             rel = os.path.relpath(path, u["path"])
             if u["shape"] == "files":
@@ -1224,7 +1325,7 @@ def changed_since(op, folders=None):
     """Files under `folders` (of the whole cargo without them) that were written, made or deleted here after the last
     pass read them: [{path, what, bytes}]. Under a folder that did not travel, by the time of the last pass."""
     source, final_ = departed(op)
-    out, folders = [], [os.path.realpath(f) for f in folders] if folders else None
+    out, folders = [], [real(f) for f in folders] if folders else None
     units = [u for u in source.kept["units"].values() if u["kind"] not in ("transcript", "record", "gitdir")]
     wanted = lambda path: folders is None or any(finding.inside(path, f) for f in folders)
     for u in units:
@@ -1291,7 +1392,7 @@ def clean(op, kept=False):
                 continue
             rec = landing.known_of(unit)
             why = None
-            if os.path.realpath(unit["path"]) != unit["path"]:
+            if real(unit["path"]) != unit["path"]:
                 why = "leads to another place now"
             elif rec is None or rec["op"] != op or rec["side"] != "left":
                 why = "is no longer what this move left"
@@ -1345,7 +1446,7 @@ def unloaded(unit, entries):
         path = at(unit["path"], rel)
         if e[0] == "d":
             folders.append(rel)
-        elif os.path.realpath(os.path.dirname(path)) == os.path.dirname(path):
+        elif real(os.path.dirname(path)) == os.path.dirname(path):
             now = look_at(path)
             if now and unchanged(path, now, e):
                 os.unlink(path)
@@ -1365,7 +1466,7 @@ def linked_into(finder, folder):
                 dirs[:] = [n for n in dirs if os.path.join(d, n) != folder]
             elif os.path.dirname(base) == d:
                 dirs[:] = [n for n in dirs if n == "subagents"]
-            elif any(os.path.islink(p) and finding.inside(os.path.realpath(p), folder) for p in (os.path.join(base, n) for n in dirs + names)):
+            elif any(os.path.islink(p) and finding.inside(real(p), folder) for p in (os.path.join(base, n) for n in dirs + names)):
                 return True
     return bool(bad)
 

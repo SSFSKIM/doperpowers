@@ -30,9 +30,12 @@ import hashlib
 import io
 import json
 import os
+import platform
+import re
 import stat
 import struct
 import sys
+import tempfile
 import time
 import zlib
 
@@ -229,6 +232,48 @@ def mapped(path):
     if there and (path == there or path.startswith(there + "/")):
         return here + path[len(there):]
     return path
+
+
+def temp():
+    """(name, folder): the temporary folder's one name at both ends of a move, and the folder it is here. macOS resolves
+    /tmp to /private/tmp; a Linux machine that takes sessions has that name as a link to /tmp. The tests set
+    SMINOS_MOVE_TMP to `<name>=<folder>`."""
+    name, _, folder = (os.environ.get("SMINOS_MOVE_TMP") or "/private/tmp=/tmp").partition("=")
+    return name, os.path.realpath(folder)
+
+
+def named_here(path):
+    """`path`, by the temporary folder's one name where it leads into that and this machine has the name."""
+    name, folder = temp()
+    if (path == folder or path.startswith(folder + "/")) and os.path.realpath(name) == folder:
+        return name + path[len(folder):]
+    return path
+
+
+def real(path):
+    """The one path of a thing, the same at both ends: `realpath`, but for the temporary folder's name."""
+    return named_here(os.path.realpath(path))
+
+
+def system():
+    """What of this machine decides whether what is carried works on it: {os, cpu, temp: its temporary folder by the name
+    a move uses, temp_is: and by its own}."""
+    cpu = platform.machine().lower()
+    folder = temp()[1]
+    return {"os": sys.platform, "cpu": {"aarch64": "arm64", "amd64": "x86_64"}.get(cpu, cpu), "temp": named_here(folder), "temp_is": folder}
+
+
+def folds(path):
+    """Whether names that differ in case alone are one name in the folder `path`, by a name that is there."""
+    while path != "/":
+        up, name = os.path.split(path)
+        if re.search("[a-zA-Z]", name):
+            try:
+                return os.path.samestat(os.lstat(path), os.lstat(os.path.join(up, name.swapcase())))
+            except OSError:
+                return False
+        path = up
+    return False
 
 
 def bad_rel(rel):
@@ -441,6 +486,7 @@ def sync_dir(path):
 
 
 _clonefile = None
+FICLONE = 0x40049409
 
 
 def clone(src, dst, whole=False):
@@ -458,7 +504,7 @@ def clone(src, dst, whole=False):
     with open(src, "rb") as a, open(dst, "xb") as b:
         if sys.platform.startswith("linux"):
             try:
-                fcntl.ioctl(b.fileno(), 0x40049409, a.fileno())   # FICLONE
+                fcntl.ioctl(b.fileno(), FICLONE, a.fileno())
                 return
             except OSError:
                 pass
@@ -470,6 +516,20 @@ def clone(src, dst, whole=False):
             if not data:
                 return
             b.write(data)
+
+
+def whole_copies(folder):
+    """Whether a file that is being written can be taken as it is at one moment on this disk: see `clone`."""
+    if sys.platform == "darwin":
+        return True
+    try:
+        with tempfile.TemporaryFile(dir=folder) as a, tempfile.TemporaryFile(dir=folder) as b:   # they have no name
+            a.write(b"x" * 4096)
+            a.flush()
+            fcntl.ioctl(b.fileno(), FICLONE, a.fileno())
+            return True
+    except OSError:
+        return False
 
 
 _rename = None

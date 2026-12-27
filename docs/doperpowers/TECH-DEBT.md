@@ -1199,6 +1199,8 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — a clone under a folder the far end may not read is said to be "not cloned there" (`os.path.isdir` does not tell the two apart). The move is refused either way. **Trigger:** the wording misleading somebody.
 - **T3** — one unreadable record in `$SMINOS_HOME/moves/known/` refuses every session's move from that machine, since it may be about any of them; the refusal names the file. **Trigger:** seen once.
 - **T3** — a `--plugin-dir` that is a checkout existing at the destination gets the files it lacks there, untracked; nothing of its own is changed. **Trigger:** such files taken for the checkout's own.
+- **T3** — with Linux on ext4 as the source, a file written to without a pause refuses the last pass (there is no instant copy to take it by), and the move is undone; the check says so where one was written to in the last minute. Left until a run shows it; most such files only grow, and their first bytes could be taken. **Trigger:** a move undone by it.
+- **T3** — compiled things are told by the names that come with them (`COMPILED` in `sminos_move_cargo.py`): a program built by hand and lying loose in a folder arrives at another system unnamed, and does not run there. **Trigger:** a session tripping over one.
 
 ## A session at rest, its gate and its revival (`sminos_move_rest.py`, `sminos_move_gate.py`, `hooks/mods/move-gate.tsx`)
 
