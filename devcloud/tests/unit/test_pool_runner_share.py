@@ -39,11 +39,12 @@ class Share(unittest.TestCase):
                     setattr(runner, name, types.MethodType(getattr(loop.Runner, name), runner))
                 self.bound = loop.Runner.share_memory(runner, attempts[str(new)] if new is not None else None)
                 loop.Runner.share_memory(runner)
+            self.whys = [(a.at / "stop").read_text() if (a.at / "stop").exists() else "" for a in attempts.values()]
             return ([round(int((a.at / "memory.max").read_text()) / procs.GB, 1) for a in attempts.values()],
                     [i for i, a in enumerate(attempts.values()) if (a.at / "stop").exists()])
 
     def test_with_room_each_has_its_limit(self):
-        self.assertEqual(self.share(100, (4, 1, 20), (4, 6, 30), (16, 10, 16)), ([20, 30, 16], []))
+        self.assertEqual(self.share(100, (4, 1, 20), (4, 6, 30), (16, 7, 16)), ([20, 30, 16], []))
 
     def test_one_may_grow_into_what_is_free_whoever_it_is_kept_for(self):
         # 14 free, less 4 of the system: 5 more for each of the two that may go beyond what is kept for them, and a little beyond their use
@@ -54,11 +55,17 @@ class Share(unittest.TestCase):
         self.assertEqual(self.share(14, (4, 4, 20), (4, 6, 30), (16, 10, 16)), ([6.2, 8.3, 16], []))
 
     def test_short_of_memory_the_latest_background_job_ends_else_the_latest_that_is_beyond_its_share(self):
-        jobs = (4, 1, 20), (4, 6, 30), (4, 5, 30), (4, 1, 30), (16, 20, 16)
+        jobs = (4, 1, 20), (4, 6, 30), (4, 5, 30), (4, 1, 30), (16, 12, 16)
         self.assertEqual(self.share(7, *jobs, background=(0, 1))[1], [1])
         self.assertEqual(self.share(7, *jobs), ([20, 30, 30, 30, 16], [2]))       # nobody else's bound comes down on it meanwhile
         self.assertEqual(self.share(7, (4, 1, 20), (16, 16, 16), background=(1,))[1], [])     # nothing to gain, or all of it kept
         self.assertEqual(self.share(8, *jobs)[1], [])
+
+    def test_beyond_its_claim_a_job_goes_while_there_is_memory_and_ends_first_when_there_is_none(self):
+        self.assertEqual(self.share(54, (10, 9, 10), (10, 1, 10)), ([30, 10], []))      # three times its claim at most
+        self.assertEqual(self.share(24, (10, 9, 10), (4, 3, 20))[0], [11, 20])        # what one within its claim may need comes first
+        self.assertEqual(self.share(7, (4, 1, 20), (10, 12, 10), (4, 6, 30), background=(0,))[1], [1])
+        self.assertEqual(self.whys[1], "memory")
 
     def test_a_new_one_gets_what_is_kept_for_it_and_its_part(self):
         self.share(20, (4, 6, 30), (6, 0, 40), new=1)

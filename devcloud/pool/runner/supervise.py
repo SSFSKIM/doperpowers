@@ -159,7 +159,7 @@ class Supervisor:
     def __init__(self, at, began, plan):
         self.at, self.plan, self.began = at, plan, began
         self.start = time.time()
-        self.peak, self.cpu, self.recent = 0.0, 0.0, []
+        self.peak, self.gb, self.cpu, self.recent = 0.0, 0.0, 0.0, []
         self.told = None              # why the job is being ended
         self.still = False            # it stands still
         self.waker, wakes = os.pipe()
@@ -281,6 +281,8 @@ class Supervisor:
         """Why its memory ended it, or nothing. `room`: not for its own limit, but for a lower bound, since the runner had no more to
         give (loop.share_memory)."""
         over = self.box.over(self.plan["gb"])
+        if over == "machine-memory" and self.gb > self.plan["gb"]:
+            over = "memory"         # it was itself beyond its claim
         if over == "memory":
             bound = self.box.bound() if isinstance(self.box, Group) else self.plan["gb"]
             self.peak = max(self.peak, bound)
@@ -302,7 +304,7 @@ class Supervisor:
 
     def sample(self):
         now, gb = time.monotonic(), self.box.gb()
-        self.peak = max(self.peak, gb)
+        self.peak, self.gb = max(self.peak, gb), gb
         self.cpu = max(self.cpu, self.box.cpu_s())
         self.recent = [s for s in self.recent if s[0] > now - 5][-10:] + [(now, self.cpu)]
         (t0, c0), (t1, c1) = self.recent[0], self.recent[-1]

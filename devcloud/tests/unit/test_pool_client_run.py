@@ -308,6 +308,7 @@ class RunTest(ClientBase):
         self.assertIn("used 1.5 of 8 cores, 2.2 of 16 GB (--cores 2 --gb 3 would do)",
                       self.ending(end=end, asked={"cores": 8, "gb": 16})[1])
         self.assertNotIn("would do", self.ending(end=end, asked={"cores": None, "gb": None})[1])
+        self.assertIn("--gb 3 next time", self.ending(end=end, asked={"cores": 8, "gb": 2})[1])
         self.assertNotIn("would do", self.ending(end={**end, "why": "limit"}, asked={"cores": 8, "gb": 16})[1])
 
     # --- the real command ---

@@ -14,6 +14,7 @@ from . import machine, procs, record
 APP = pathlib.Path(__file__).resolve().parents[2]       # what holds the package `pool`
 SLICE = "devcloudpool.slice"          # beside the runner and the person's own services, sharing with them as equals
 SUPERVISOR_GB = 0.125
+OVER = 3            # times its claim: the most memory a job gets, where the machine has it to spare (loop.share_memory). Its own group holds it to less
 SUPERVISE = [sys.executable, "-m", "pool.runner.supervise"]
 
 
@@ -61,7 +62,7 @@ def start(at, unit_name, plan, background):
         argv = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit_name}", f"--slice={SLICE}",
                 "--service-type=exec", f"--setenv=PYTHONPATH={APP}", f"--working-directory={APP}"]
         for setting in ("Delegate=yes", "KillMode=mixed", "TimeoutStopSec=20", "OOMPolicy=continue", "TasksMax=infinity",
-                        f"MemoryMax={int((plan['gb'] + SUPERVISOR_GB) * procs.GB)}", "MemorySwapMax=0",
+                        f"MemoryMax={int((OVER * plan['gb'] + SUPERVISOR_GB) * procs.GB)}", "MemorySwapMax=0",
                         f"CPUWeight={weight(plan['cores'], background)}"):
             argv += ["-p", setting]
         ran = subprocess.run([*argv, "--", *program], env=user_bus(), capture_output=True, text=True)
