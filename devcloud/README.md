@@ -760,7 +760,7 @@ guard (unpushed work), 6 not a driver here (no seed key, or a devcloud host),
 7 the account's provider is not usable (not registered, or no passing copy).
 
 `compare` (`driver/compare.py`) starts a session on this Mac and one on the
-host, ends each before it calls a model, and prints what differs between what
+host, neither of which calls a model, and prints what differs between what
 the two loaded (tools, plugins, skills, agents, commands, MCP servers), their
 settings and instruction files, and exits 1 when something does that the
 profile's `compare.toml` does not explain; its docstring has the file's shape.

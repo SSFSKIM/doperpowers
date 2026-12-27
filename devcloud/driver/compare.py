@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tomllib
 
+from . import hostctl
 from .errors import FAILED, USAGE, DriverError
 
 PROBE = pathlib.Path(__file__).with_name("setup_probe.py")
@@ -41,8 +42,8 @@ class Asked:
     check: str | None = None
 
     def request(self, host):
-        """What the probe is asked; the profile's check is a host's alone."""
-        return json.dumps({"programs": self.programs, "preferences": self.preferences,
+        """What the probe is asked. Programs and the profile's check are a host's alone."""
+        return json.dumps({"programs": self.programs if host else (), "preferences": self.preferences,
                            "check": self.check if host else None})
 
 
@@ -81,6 +82,9 @@ def here(ctx):
 
 
 def there(ctx, host):
+    state = hostctl.lifecycle(ctx, host)
+    if state in hostctl.DEPARTURE_STARTED:
+        raise DriverError(FAILED, f"{host.name}'s departure has started ({state}): no session is started there")
     asked = read(ctx.paths.profile)
     inner = f"python3 - {shlex.quote(asked.request(host=True))}"
     done = ctx.remote.run(host.name, host.alias, f"bash -lc {shlex.quote(inner)}", user=ctx.user(),

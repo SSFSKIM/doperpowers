@@ -3,9 +3,10 @@ line `SETUP {json}`: run on a Mac by the driver and on a host over SSH, by
 `compare.py`, which explains it. Standard library alone, Python 3.9 on.
 
 stdin holds {"programs": [...], "preferences": [...], "check": "<shell>"}, or
-argv[1] does where stdin is this file. The session is a real one, ended at its
-first line, which is before any model is called. No setting's value under
-`env`, and none whose name says it is a secret, is ever printed: a digest."""
+argv[1] does where stdin is this file. The session is a real one, given a
+command of Claude Code's own instead of a prompt, so no model is called. No
+setting's value under `env`, and none whose name says it is a secret, is ever
+printed: a digest."""
 
 import hashlib
 import json
@@ -23,6 +24,7 @@ CONFIG = HOME / ".claude"
 MANAGED = ("/etc/claude-code/managed-settings.json", "/Library/Application Support/ClaudeCode/managed-settings.json")
 SECRET = re.compile(r"token|secret|password|credential|key$", re.I)
 SESSION_WAIT = 90
+ORDERED = ("prependPlugins",)     # lists whose order counts and whose managed value stands alone
 
 
 def load(path):
@@ -45,7 +47,7 @@ def merged(under, over):
         have = out.get(key)
         if isinstance(value, dict) and isinstance(have, dict):
             out[key] = merged(have, value)
-        elif isinstance(value, list) and isinstance(have, list):
+        elif isinstance(value, list) and isinstance(have, list) and key not in ORDERED:
             out[key] = have + [v for v in value if v not in have]
         else:
             out[key] = value
@@ -57,7 +59,7 @@ def flat(value, name=""):
         for key, inner in value.items():
             yield from flat(inner, f"{name}.{key}" if name else str(key))
     elif isinstance(value, list):
-        yield name, json.dumps(sorted(json.dumps(v, sort_keys=True) for v in value))
+        yield name, json.dumps(value if name in ORDERED else sorted(json.dumps(v, sort_keys=True) for v in value))
     else:
         yield name, value if isinstance(value, (str, int, float, bool)) or value is None else json.dumps(value)
 
@@ -72,14 +74,21 @@ def settings():
         out.setdefault("extraKnownMarketplaces", {}).update(markets)
     # `env` values may be anything; the plugins' own state is the session's to say.
     out.pop("enabledPlugins", None)
-    return {f"setting {name}": digest(value) if name.startswith("env.") or SECRET.search(name) else value
+    return {f"setting {name}": digest(value) if name.startswith("env.") else shown(name, value)
             for name, value in flat(out)}
 
 
+def shown(name, value):
+    """`value` as it may be printed: a secret's, or a table's that may hold one, as a digest."""
+    if value is not None and (SECRET.search(name) or isinstance(value, (dict, list))):
+        return digest(json.dumps(value, sort_keys=True))
+    return value
+
+
 def session():
-    """The `init` line of a new session, before it asks a model anything."""
+    """The `init` line of a new session. `/cost` is answered by Claude Code itself."""
     with tempfile.TemporaryDirectory() as empty, open(os.devnull) as nothing:
-        proc = subprocess.Popen(["claude", "-p", "ok", "--output-format", "stream-json", "--verbose",
+        proc = subprocess.Popen(["claude", "-p", "/cost", "--output-format", "stream-json", "--verbose",
                                  "--no-session-persistence"], cwd=empty, stdin=nothing, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
         signal.signal(signal.SIGALRM, lambda *_: os.killpg(proc.pid, signal.SIGKILL))
@@ -142,12 +151,12 @@ def main():
     facts.update(settings())
     facts.update(files())
     state = load(HOME / ".claude.json")
-    facts.update({f"preference {name}": state.get(name) for name in asked.get("preferences") or []})
+    facts.update({f"preference {name}": shown(name, state.get(name)) for name in asked.get("preferences") or []})
     facts["time zone"] = time.strftime("%z")
     shell = "for p in \"$@\"; do command -v \"$p\" >/dev/null 2>&1 && echo \"$p\"; done"
     found = subprocess.run(["bash", "-lc", shell, "bash", *(asked.get("programs") or [])], capture_output=True,
                            text=True, stdin=subprocess.DEVNULL).stdout.split()
-    facts.update({f"program {name}": "" for name in asked.get("programs") or [] if name in found})
+    problems += [f"{name} is not on a session's PATH" for name in asked.get("programs") or [] if name not in found]
     if asked.get("check"):
         try:
             done = subprocess.run(["bash", "-lc", asked["check"]], capture_output=True, text=True, timeout=120,
