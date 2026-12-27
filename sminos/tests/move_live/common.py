@@ -27,6 +27,9 @@ ORG = "org-1"
 ROUTE = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
          "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
          "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")
+MEMORY = "/run/rig-user"     # of a machine that is a container (container.py): what it is told and no disk is to have
+ROUTE_IN_MEMORY = os.path.join(MEMORY, "route.json")
+LINUX = sys.platform.startswith("linux")
 
 
 def read(path, default=None):
@@ -86,7 +89,20 @@ PLAIN = {**os.environ, "LC_ALL": "C"}     # ps writes a process's start in the c
 
 
 def started(pid):
-    """When the process began, as ps says it; "" for none, and for a zombie. With the pid it names one process."""
+    """What names one process together with its pid: when it began, as ps says it; "" for none, and for a zombie. On Linux
+    the boot and the ticks since then, as ps's words change there when the clock is set."""
+    if not LINUX:
+        return began(pid)
+    try:
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f, open("/proc/sys/kernel/random/boot_id") as g:
+            w = f.read().rpartition(")")[2].split()
+            return "" if w[0] in "ZX" else "%s:%s" % (g.read().strip(), w[19])
+    except OSError:
+        return ""
+
+
+def began(pid):
+    """When the process began, in ps's words; "" for none, and for a zombie."""
     p = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, env=PLAIN)
     stat, _, at = p.stdout.strip().partition(" ")
     return "" if not stat or stat.startswith("Z") else " ".join(at.split())
@@ -98,7 +114,7 @@ def is_process(rec):
     nothing."""
     try:
         said = calendar.timegm(time.strptime(rec.get("procStart") or "", "%a %b %d %H:%M:%S %Y"))
-        return abs(said - time.mktime(time.strptime(started(rec["pid"]), "%a %b %d %H:%M:%S %Y"))) <= 2
+        return abs(said - time.mktime(time.strptime(began(rec["pid"]), "%a %b %d %H:%M:%S %Y"))) <= 2
     except (ValueError, KeyError, TypeError):
         return False
 
@@ -153,7 +169,7 @@ def environment(root, **more):
     """The whole environment of anything the rig runs on this machine: nothing of the caller's, so that no session,
     config directory or sminos store of a person's is ever in reach."""
     m = me(root)
-    settings = read(os.path.join(REAL_HOME, ".claude", "settings.json"), {}).get("env") or {}
+    settings = read(ROUTE_IN_MEMORY if os.path.exists(ROUTE_IN_MEMORY) else os.path.join(REAL_HOME, ".claude", "settings.json"), {}).get("env") or {}
     env = {"PATH": ":".join([os.path.join(root, "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
                              "/usr/sbin", "/sbin"]),
            "HOME": os.path.join(root, "h"), "CLAUDE_CONFIG_DIR": os.path.join(root, "h", ".claude"),
@@ -199,6 +215,12 @@ def transcript(root, sid):
 # ------------------------------------------------------------ the machines, from the controlling one
 
 
+def ssh():
+    """ssh as the rig calls it: with its own names and keys on a machine where it has some (container.py)."""
+    names = os.path.join(LIVE, "ssh", "config")
+    return ["/usr/bin/ssh", *(["-F", names] if os.path.exists(names) else [])]
+
+
 class Machine:
     """One machine of machines.json. `run` executes there: `local` (this file's neighbour, by verb), or any argv in the
     rig's environment. The rig's own ssh is a kept connection outside the shim, so cutting the rig's ssh cuts only what
@@ -214,7 +236,7 @@ class Machine:
     def argv(self, command):
         if not self.host:
             return ["/bin/sh", "-c", command]
-        return ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ControlMaster=auto",
+        return [*ssh(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ControlMaster=auto",
                 "-o", "ControlPath=%s" % os.path.join(self.live, "cm-%s" % self.key), "-o", "ControlPersist=2h",
                 self.host, "/bin/sh -c " + shlex.quote(command)]     # its login shell may be zsh, whose globs fail
 

@@ -53,7 +53,7 @@ def sender(root):
         C.write(os.path.join(C.config(root), "sessions", "%d.json" % pid),
                 {"pid": pid, "sessionId": sid, "name": "writer-" + me, "nameSource": "user", "kind": "interactive",
                  "status": "idle", "cwd": cwd, "messagingSocketPath": box, "entrypoint": "cli",
-                 "procStart": time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(time.mktime(time.strptime(C.started(pid), "%a %b %d %H:%M:%S %Y"))))})
+                 "procStart": time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(time.mktime(time.strptime(C.began(pid), "%a %b %d %H:%M:%S %Y"))))})
         t = os.path.join(C.config(root), "projects", "rig-writer", sid + ".jsonl")
         if not os.path.exists(t):
             C.append(t, {"type": "user", "uuid": sid[:8] + "-u1", "isSidechain": False, "sessionId": sid, "cwd": cwd,

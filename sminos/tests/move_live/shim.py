@@ -27,7 +27,7 @@ def main(args):
                 break
         i += 1
     if host_at is None or host_at >= len(args):
-        os.execv("/usr/bin/ssh", ["ssh"] + args)
+        os.execv("/usr/bin/ssh", C.ssh() + args)
     me = C.me(root)
     user, _, host = args[host_at].rpartition("@")
     opts, command = args[:host_at], args[host_at + 1:]
@@ -37,7 +37,7 @@ def main(args):
         opts, command = opts + command[:n], command[n:]
     real = (me.get("hosts") or {}).get(host)
     if real is None:
-        os.execv("/usr/bin/ssh", ["ssh"] + opts + [args[host_at]] + command)
+        os.execv("/usr/bin/ssh", C.ssh() + opts + [args[host_at]] + command)
     if os.path.exists(os.path.join(root, "cut-ssh")):
         time.sleep(float(me.get("cut_wait", 3)))
         sys.stderr.write("ssh: connect to host %s port 22: Operation timed out\n" % host)
@@ -50,7 +50,7 @@ def main(args):
         r = shlex.quote(root)
         command = ["RIG_ROOT=%s RIG_LIVE=%s exec %s/bin/python3 -B %s/rig/local.py shell %s" % (
             r, shlex.quote(C.LIVE), r, r, shlex.quote(" ".join(command)))]
-    os.execv("/usr/bin/ssh", ["ssh"] + opts + [("%s@" % user if user else "") + real] + command)
+    os.execv("/usr/bin/ssh", C.ssh() + opts + [("%s@" % user if user else "") + real] + command)
 
 
 main(sys.argv[1:])

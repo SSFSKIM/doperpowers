@@ -1,6 +1,6 @@
 """What the rig does on one machine, run there (common.Machine.local). Each verb prints one line of JSON last.
 
-    disk <GB> | disk-fill <MB left> | disk-free | undisk     the root as a small disk of its own
+    disk <GB> | disk-fill <MB left> | disk-free | undisk     the root as a small disk of its own (a container has made it)
     init                       the root's folders, settings, identity and programs, from me.json and seed.tar
     plugin                     the plugin tree under tree/ installed as the rig's sminos
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
@@ -74,12 +74,15 @@ def disk_fill(left):
         raise RuntimeError("the root is no disk of its own here")
     want = free()["free_mb"] - int(left)
     fd = os.open(os.path.join(ROOT, "ballast"), os.O_RDWR | os.O_CREAT, 0o600)
-    step = 64
+    step, had = 64, os.fstat(fd).st_size >> 20
     while want > 0 and step:
         step = min(step, want)
         try:
-            fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step << 20, 0))   # F_PREALLOCATE, all of it, past the end
-            want -= step
+            if C.LINUX:
+                os.posix_fallocate(fd, had << 20, step << 20)
+            else:
+                fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step << 20, 0))   # F_PREALLOCATE, all of it, past the end
+            want, had = want - step, had + step
         except OSError:      # what the file system calls free is not all to be had
             step //= 2
     os.close(fd)
@@ -376,7 +379,7 @@ def descendants(pids):
 
 def left_over():
     """What the rig started here and nothing above it holds any more: processes that carry its environment (RIG_ROOT, as
-    ps reads it), the shells in which its engine runs a session's commands (a system binary shows no environment; the
+    ps or /proc has it), the shells in which its engine runs a session's commands (a system binary shows no environment; the
     engine's snapshot of this root's config is on its line), and everything below either. A process that only names
     the root, someone's look at a log of it, is not the rig's; nor is this command, nor the controlling machine's calls
     to the others, whose roots have the same name."""
@@ -384,15 +387,28 @@ def left_over():
     while p in t and p > 1:
         mine.add(p)
         p = t[p][0]
-    whole = {}
+    env, shells = carrying(t), "source %s/h/.claude/shell-snapshots/" % ROOT
+    ours = {q for q, (_, _, cmd) in t.items() if q not in mine and "/rig/local.py" not in cmd
+            and (q in env or shells in cmd.replace("'", ""))}
+    kids = {q for q, _ in descendants(list(ours))} - mine
+    return [(q, t[q][1]) for q in sorted(ours | kids) if q in t]
+
+
+def carrying(t):
+    """The processes of `t` whose environment names this root."""
+    if C.LINUX:
+        out = set()
+        for q in t:
+            with contextlib.suppress(OSError):
+                with open("/proc/%d/environ" % q, "rb") as f:
+                    if os.fsencode("RIG_ROOT=" + ROOT) in f.read().split(b"\0"):
+                        out.add(q)
+        return out
+    whole, env = {}, " RIG_ROOT=%s " % ROOT
     for ln in call(["/bin/ps", "-axEww", "-o", "pid=,command="], env=C.PLAIN).splitlines():
         pid, _, cmd = ln.strip().partition(" ")
         whole[int(pid)] = cmd.strip()
-    env, shells = " RIG_ROOT=%s " % ROOT, "source %s/h/.claude/shell-snapshots/" % ROOT
-    ours = {q for q, (_, _, cmd) in t.items() if q not in mine and "/rig/local.py" not in cmd
-            and (env in whole.get(q, "")[len(cmd):] + " " and whole[q].startswith(cmd) or shells in cmd.replace("'", ""))}
-    kids = {q for q, _ in descendants(list(ours))} - mine
-    return [(q, t[q][1]) for q in sorted(ours | kids) if q in t]
+    return {q for q, (_, _, cmd) in t.items() if env in whole.get(q, "")[len(cmd):] + " " and whole[q].startswith(cmd)}
 
 
 # ------------------------------------------------------------ programs

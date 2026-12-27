@@ -23,6 +23,7 @@ import tempfile
 import uuid
 
 import common as C
+import container
 import seed
 
 REPO = os.path.realpath(os.path.join(C.HERE, "..", "..", ".."))
@@ -90,8 +91,10 @@ def put_plugin(m, commit):
 
 def up(ms, commit="HEAD"):
     def one(m):
+        if m.rec.get("container"):
+            container.up(m)
         m.sh("mkdir -p %s" % shlex.quote(m.live))
-        gb = m.rec.get("disk_gb")
+        gb = m.rec.get("disk_gb") if not m.rec.get("container") else None      # its root is a disk of its own already
         if gb:
             # local.py is not there before the disk is: it goes in through a pipe the first time
             with open(os.path.join(C.HERE, "local.py"), encoding="utf-8") as f, \
@@ -122,7 +125,7 @@ def relay_start():
             os.makedirs(here, exist_ok=True)
             if not C.running(C.LIVE, "tunnel-%s" % m.key):
                 C.spawn(C.LIVE, "tunnel-%s" % m.key, [
-                    "/usr/bin/ssh", "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ControlPath=none",
+                    *C.ssh(), "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ControlPath=none",
                     "-o", "StreamLocalBindUnlink=yes", "-o", "ServerAliveInterval=15", "-o", "ExitOnForwardFailure=yes",
                     "-L", "%s/ctl.sock:%s/ctl.sock" % (here, ep), m.host], dict(os.environ))
             ep = here
@@ -141,10 +144,15 @@ def down(ms, wipe):
             C.stop(C.LIVE, name)
 
     def one(m):
+        boxed = m.rec.get("container")
+        if boxed and not container.is_up(m):
+            return container.down(m, wipe)
         if m.sh("test -f %s/rig/local.py && echo yes || true" % shlex.quote(m.root)).strip() != "yes":
             return {"not": "up"}
         said = m.local("stop", timeout=300)
-        if m.rec.get("disk_gb"):
+        if boxed:
+            said.update(container.down(m, wipe))
+        elif m.rec.get("disk_gb"):
             q = shlex.quote(m.root)
             m.sh("cd / && for i in 1 2 3 4 5; do /usr/bin/hdiutil detach %s >/dev/null 2>&1 && break; sleep 2; done; "
                  "! /sbin/mount | grep -q %s" % (q, shlex.quote(" on %s " % m.root)))
@@ -159,7 +167,7 @@ def down(ms, wipe):
     out = each(ms, one)
     for m in ms:
         if m.host:
-            if wipe:
+            if wipe and not m.rec.get("container"):
                 m.sh("rmdir %s 2>/dev/null || true" % shlex.quote(m.live))
             subprocess.run(m.argv("")[:-2] + ["-O", "exit", m.host], capture_output=True)     # the kept connection
     return out
