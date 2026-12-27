@@ -331,6 +331,14 @@ class RunTest(ClientBase):
                           f"{number}", err)
             self.assertNotIn("Traceback", err)
 
+    def test_a_signal_that_strikes_while_an_object_is_cleared_away(self):
+        program = ("import os, signal, time\nfrom pool.client import run\nrun.interruptible()\nclass Last:\n    def __del__(self):\n"
+                   "        os.kill(os.getpid(), signal.SIGTERM)\n        time.sleep(.05)\ntry:\n    Last()\n    time.sleep(20)\n"
+                   "except run.Left:\n    print('left')")
+        root = str(pathlib.Path(run.__file__).resolve().parents[2])
+        done = subprocess.run([sys.executable, "-c", program], env={**os.environ, "PYTHONPATH": root}, capture_output=True, text=True, timeout=15)
+        self.assertEqual((done.stdout, done.stderr), ("left\n", ""))
+
     def test_a_signal_while_the_answer_is_out(self):
         self.pool.cut_after["POST", "/v1/jobs"] = 99
         self.pool.cut["POST", "/v1/jobs"] = 0
