@@ -196,9 +196,10 @@ never with a guess.
   that nine ran at a tenth of their speed and held the memory that foreground jobs waited for.)
 - On Linux a job runs inside its own limits, so an overrun of memory ends that job alone, and the record says that this is
   what happened. macOS has no such enforcement: there the runner measures, and ends a job that exceeds its figure.
-- A GPU fault ends everybody's work on that card and cannot be contained. So a program not yet seen to run clean on a card is
-  the case to be careful with, not a list of names: a job may say it is `--risky` and then shares its GPU only with jobs that say so too; a job whose own process a
-  fault names is ended, and that program runs alone until it has run clean.
+- A GPU fault ends the job whose program caused it, by the process that the driver names. The others on the card go on: of the
+  seven context switch timeouts of 27 December 2026, all of one program, none ended a neighbour, three of them beside the same two jobs.
+  So a job not yet seen to run clean shares its card like any other. (Until then such jobs, `--risky`, had the card alone, one after the
+  other: seventeen of them kept seventy others waiting beside an idle machine.)
 - **A machine has one queue.** While it belongs to the pool, the runner holds the predecessor's whole-machine lock there, so an
   older checkout waits instead of running beside it. The machine changes hands in either direction only when nothing of the
   side that gives it up runs or is granted.

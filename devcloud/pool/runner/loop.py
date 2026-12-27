@@ -668,8 +668,6 @@ class Runner:
             if not there:
                 return Refused(f"the graphics card {card} does not answer{': ' + self.cards_why if self.cards_why else ''}")
             same = [x for x in others if x.grant.get("gpu") == card]
-            if other := [x for x in same if bool(x.asked["needs"].get("risky")) != bool(needs.get("risky"))]:
-                return Refused(f"job {other[0].job} is on the card, and one of the two is --risky")
             left = min(there["gb"] - there["used_gb"] - sum(max(0.0, x.reserve_gpu_gb - x.gpu_gb) for x in same),
                        self.card_gb(there) - sum(max(x.reserve_gpu_gb, x.gpu_gb) for x in same))
             # Beside what is kept for each, there stays room for any one of them to reach its claim.

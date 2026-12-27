@@ -231,7 +231,10 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   kept for it, of these, as `room`.
   After two minutes a running job keeps (`use.kept_gpu_gb`) no more than twice its peak until then and 1 GB, settled once, unless its whole claim is kept.
 - While a job waits for a card, a machine that has one it could use takes no job without `gpu` that another machine can take.
-- Jobs with `risky` share a card only with each other.
+- `risky` changes nothing but that a machine with a `share` takes none. (Until 28 December such a job had its card alone.)
+- Once a job has waited ten minutes, only what fits beside it starts before its turn, or what is surely over by then: by its limit, or
+  four times what is expected of it, and a minute to be prepared.
+- Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
   had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
