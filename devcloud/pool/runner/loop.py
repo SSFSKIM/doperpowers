@@ -836,10 +836,13 @@ class Runner:
             pool_cores = sum(a.use["cores"] for a in self.attempts.values()
                              if a.state == "running" and not a.asked.get("background"))
             aside_cores = sum(a.use["cores"] for a in self.attempts.values() if a.state == "running" and a.asked.get("background"))
+            free_gb = machine.free_gb()
+            if self.part:
+                free_gb = min(free_gb, self.facts["gb"] - sum(a.use["gb"] for a in self.attempts.values() if a.state == "running"))
             cards = [self.card(c) for c in self.cards]
             facts = {**self.facts, "gpus": [{"index": c["index"], "name": c["name"], "gb": self.card_gb(c)} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
-                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(machine.free_gb(), 1),
+                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(free_gb, 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
                             "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told

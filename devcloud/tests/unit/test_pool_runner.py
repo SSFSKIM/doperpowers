@@ -771,6 +771,7 @@ class Store(unittest.TestCase):
             with mock.patch.object(machine, "free_gb", lambda: 60.0), mock.patch.object(machine, "disk_free", lambda _: 99.0):
                 return (r.no_room(a) or workspace.Refused("")).why
         self.assertEqual((r.facts["cores"], r.facts["gb"], seen()), (1, 3, (8, 0, 0)))
+        self.assertLessEqual(r.report(True)[0]["now"]["free_gb"], 3)
         r.cards[0]["used_gb"] = 20.0         # the others have begun on the pool's part
         self.assertEqual(seen(), (8, 4.0, 0))
         r.cards[0]["used_gb"] = 6.0
