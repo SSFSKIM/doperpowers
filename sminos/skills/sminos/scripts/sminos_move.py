@@ -250,7 +250,20 @@ def waits(rec):
     silent = ["waits for %s to answer, asked %s ago: a busy machine can take over a minute%s" % (
         rec["peer"]["machine"], span(max(0, time.time() - since)),
         "" if rec["state"] in ("checking", "copying", "committed") else ", and the session stands still meanwhile")] if since else []
-    return calls(rec) + silent
+    return calls(rec) + carried(rec) + silent
+
+
+def carried(rec):
+    got = J.get(J.files(rec["op"], "carried.json")) if rec["state"] in ("copying", "stopped") else None
+    if not got or got["seconds"] < SILENCE or got["at"] < rec["at"].get(rec["state"], 0):
+        return []
+    cargo = (J.get(J.files(rec["op"], "check.json")) or {}).get("cargo") or {}
+    return ["is on its way, %s in %s%s" % (size(got["read"]), span(got["seconds"]), ": the check counted %s in all" % size(cargo["bytes"])
+                                           if cargo.get("bytes") else "")]
+
+
+def size(n):
+    return "%.1f GB" % (n / 1e9) if n >= 1e9 else "%d MB" % (n / 1e6)
 
 
 def calls(rec):
@@ -266,7 +279,7 @@ def calls(rec):
 
 
 def wait(op, quiet):
-    last, held = "", []
+    last, held, again = "", [], time.monotonic() + 60   # what it waits for still is said once a minute
     while True:
         rec = J.read(op)
         if rec is None:
@@ -275,8 +288,10 @@ def wait(op, quiet):
             print("%s  %s" % (time.strftime("%H:%M:%S"), SAID[rec["state"]]), flush=True)
         last, was, held = rec["state"], held, [] if quiet else waits(rec)
         for text in held:
-            if text.split(",")[0] not in {x.split(",")[0] for x in was}:
+            if text.split(",")[0] not in {x.split(",")[0] for x in was} or time.monotonic() > again:
                 print("          it %s" % text, flush=True)
+        if not held or time.monotonic() > again:
+            again = time.monotonic() + 60
         if J.final(rec):
             if quiet:
                 print(json.dumps(shown(rec)))

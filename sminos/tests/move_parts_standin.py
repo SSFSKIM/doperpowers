@@ -135,7 +135,7 @@ class check:
 
 class cargo:
     @staticmethod
-    def copy(session, op, link, cancelled, folders):
+    def copy(session, op, link, cancelled, folders, progress):
         link_up()
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["disk"]), "whole": False}
@@ -179,7 +179,7 @@ class cargo:
                 w["a"]["disk"], w["a"]["fence"] = w["a"]["fence"], None
 
     @staticmethod
-    def final(session, op, link, cancelled, leave=()):
+    def final(session, op, link, cancelled, leave=(), progress=None):
         link_up()
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["fence"]), "whole": True}

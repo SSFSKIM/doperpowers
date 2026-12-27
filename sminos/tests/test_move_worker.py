@@ -427,6 +427,27 @@ class SlowWord(unittest.TestCase):
             self.proven(lambda n: 0.2)
         self.assertLess(self.asked, 9)
 
+    def carries(self, sends, lasts, fails):
+        w, n = W.Source.__new__(W.Source), []
+
+        def one():
+            n.append(1)
+            time.sleep(lasts)
+            w.carried({"sent": sends})
+            if len(n) <= fails:
+                raise type("LinkLost", (Exception,), {})("gone")
+        with unittest.mock.patch.dict(W.TIMES, {"poll": 0, "link_wait": 0.2, "silence": 9}), \
+                unittest.mock.patch.object(W.Source, "cancelled", lambda s: None), unittest.mock.patch("builtins.print"):
+            w.told = time.monotonic()
+            w.over("cargo.copy", one)
+        return len(n)
+
+    def test_a_copy_that_got_somewhere_goes_on_after_a_lost_link(self):
+        self.assertEqual(self.carries(100 << 20, 0.06, 8), 9)
+        self.assertEqual(self.carries(5, 0.25, 3), 4)
+        with self.assertRaisesRegex(Exception, "gone"):
+            self.carries(5, 0.06, 8)
+
     def test_a_look_is_as_old_as_its_answer(self):
         ran = []
         aside = W.Aside(lambda: (time.sleep(0.2), ran.append(1)))

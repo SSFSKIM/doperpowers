@@ -254,13 +254,13 @@ class cargo(metaclass=_Part):
                 "large": sorted(large, key=lambda f: -f[1]), "warnings": [{"code": "cargo", "text": n[0].upper() + n[1:] + "."} for n in got.get("notes") or ()]}
 
     @staticmethod
-    def copy(session, op, link, cancelled, folders):
-        got = _module("sminos_move_cargo").copy(session, op, link, options=folders, cancelled=cancelled)
+    def copy(session, op, link, cancelled, folders, progress=None):
+        got = _module("sminos_move_cargo").copy(session, op, link, options=folders, cancelled=cancelled, progress=progress)
         return {**got, "bytes": got.get("sent") or 0}
 
     @staticmethod
-    def final(session, op, link, cancelled, leave=()):
-        return _module("sminos_move_cargo").final(session, op, link, cancelled=cancelled, leave=leave)
+    def final(session, op, link, cancelled, leave=(), progress=None):
+        return _module("sminos_move_cargo").final(session, op, link, cancelled=cancelled, leave=leave, progress=progress)
 
     @staticmethod
     def fence(session, op):

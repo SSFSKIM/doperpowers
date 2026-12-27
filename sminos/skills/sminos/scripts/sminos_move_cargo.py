@@ -57,6 +57,8 @@ FAR = '"${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}"/moves/far cargo'
 WINDOW = 64 << 20       # bytes read and not yet gone
 BATCH, BATCH_BYTES = 400, 4 << 20
 STALL = 120             # seconds without a word from the far end, which says it is alive every ten
+STUCK = 60              # and with its words, while it waits for ours and what is written here does not go: seen once, half
+                        # way through 2 GB, both ssh processes well and nothing under way between them
 OLD, AGED = 14 * 86400, 3 * 86400   # a transcript older than OLD arrives as AGED: gzip jobs take the old, the engine restarts the young
 LARGE = 200 << 20       # a folder worth naming in the check
 LOCK_WAIT, LOCK_STALE = 15, 600
@@ -77,6 +79,7 @@ class Far:
         self.cond = threading.Condition()
         self.out, self.waiting, self.n, self.held = queue.SimpleQueue(), {}, 0, 0
         self.exc, self.sent, self.heard, self.closing, self.busy = None, 0, time.monotonic(), False, 0
+        self.read, self.writing, self.waited = 0, None, 0   # read here for it; since when a write has not returned; how long it has waited
         self.pool, self.rate = ThreadPoolExecutor(3), rate
         self.threads = [threading.Thread(target=t, daemon=True) for t in (self.writer, self.reader)]
         for t in self.threads:
@@ -98,7 +101,9 @@ class Far:
         try:
             while True:
                 if self.out.empty():
+                    self.writing = time.monotonic()
                     self.p.stdin.flush()
+                self.writing = None
                 item = self.out.get()
                 if item is None:
                     self.p.stdin.close()
@@ -111,7 +116,9 @@ class Far:
                 if self.rate and payload:
                     self.p.stdin.flush()
                     time.sleep(len(payload) / self.rate)
+                self.writing = time.monotonic()
                 write_frame(self.p.stdin, head, payload)
+                self.writing = None
                 with self.cond:
                     self.sent += len(payload) + 100
                     self.held -= holds
@@ -131,6 +138,7 @@ class Far:
                 head = got[0]
                 self.heard = time.monotonic()
                 if "alive" in head:
+                    self.waited = head.get("waited") or 0
                     continue
                 if head.get("error"):
                     kind = head.get("kind")
@@ -156,6 +164,9 @@ class Far:
                     self.progress(self)
                 if time.monotonic() - self.heard > STALL and (self.waiting or self.held):
                     self.exc = LinkLost("the other machine has not answered for %d s" % STALL)
+                writing = self.writing
+                if self.waited > STUCK and writing and time.monotonic() - writing > STUCK:
+                    self.exc = self.exc or LinkLost("the connection has carried nothing to the other machine for %d s" % STUCK)
             self.check()
 
     def check(self):
@@ -184,6 +195,7 @@ class Far:
                 head = dict(head, n=self.n)
                 self.waiting[self.n] = then
             self.busy += 1
+        self.read += len(payload)
         if len(payload) > 256:
             payload = self.pool.submit(squeeze, payload)
         self.out.put((head, payload, holds))
@@ -846,7 +858,7 @@ def counted(progress, started):
         now = time.monotonic()
         if now - last[0] >= 1:
             last[0] = now
-            progress({"sent": far.sent, "seconds": round(now - started, 1)})
+            progress({"sent": far.sent, "read": far.read, "seconds": round(now - started, 1)})
     return tell
 
 

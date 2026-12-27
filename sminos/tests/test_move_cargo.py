@@ -2135,6 +2135,29 @@ class Wire(unittest.TestCase):
         finally:
             far.close()
 
+    def test_a_connection_that_carries_nothing_one_way(self):
+        """The far end lives and waits, and what is written here does not reach it."""
+        lives = "import os, sys, threading, time; sys.path.insert(0, %r); import sminos_move_landing as l\nl.ALIVE = 0.05\n" \
+                "l.serve(l.io.BufferedReader(l.Heeded(open(%s, 'rb', buffering=0))), sys.stdout.buffer)"
+        here = os.path.dirname(cargo.__file__)
+        with mock.patch.object(cargo, "STUCK", 0.4):
+            far = cargo.Far([sys.executable, "-c", lives % (here, "os.pipe()[0]")])
+            try:
+                began = time.monotonic()
+                with self.assertRaisesRegex(cargo.LinkLost, "carried nothing"):
+                    far.post({"do": "put"}, os.urandom(1 << 20), then=lambda _: None)
+                    far.drain()
+                self.assertLess(time.monotonic() - began, 5)
+            finally:
+                far.close()
+        far = cargo.Far([sys.executable, "-c", lives % (here, "0")])     # and one that reads is no such thing, however long it is asked nothing
+        try:
+            with mock.patch.object(cargo, "STUCK", 0.1):
+                time.sleep(0.4)
+                self.assertEqual(far.call({"do": "hello", "home": "/x"})["v"], wire.V)
+        finally:
+            far.close()
+
     def test_a_rename_that_replaces_nothing(self):
         with tempfile.TemporaryDirectory() as d:
             for name in ("a", "b"):

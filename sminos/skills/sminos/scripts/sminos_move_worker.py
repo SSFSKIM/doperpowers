@@ -506,6 +506,7 @@ def other_options(proof, options):
 
 class Source(Worker):
     wake = lease = waits = None
+    told, sent = 0.0, 0
 
     def run(self):
         j = self.j
@@ -568,16 +569,24 @@ class Source(Worker):
 
     def over(self, name, fn, *a, **k):
         """Something that goes over the link, made again while the link is lost, for `link_wait` at most: each such step
-        can be, and the session may be standing still for it. `name` is its fault point."""
-        until = time.monotonic() + TIMES["link_wait"]
+        can be, and the session may be standing still for it. A copy that was at it for longer than that before the
+        link went, or sent much, got somewhere, and what it sent stands: the time begins anew. `name` is its fault point."""
+        lost = None
         while True:
+            began, self.sent = time.monotonic(), 0
             try:
                 with timed(name):
                     got = fn(*a, **k)
                 break
             except Exception as e:  # noqa: BLE001 — a lost link by either name; anything else goes on up
-                if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost" or time.monotonic() > until:
+                if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost":
                     raise
+                now = time.monotonic()
+                far = now - began > TIMES["link_wait"] or self.sent > PASS_BYTES
+                lost = began if lost is None or far else lost
+                if now - lost > TIMES["link_wait"] and not far:
+                    raise
+                print("%s %s is made again: %s" % (time.strftime("%H:%M:%S"), name, words_of(e)), flush=True)
             self.cancelled()
             time.sleep(TIMES["poll"])
         J.fault("a.call.%s" % name)
@@ -617,7 +626,7 @@ class Source(Worker):
         self.nobody()
         tasks = (self.call("home.export", s, op, transcripts=moved) or {}).get("open_tasks") or []
         sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
-        self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there())
+        self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there(), self.carried)
         sent.end()
         j.to("offered")
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
@@ -627,12 +636,20 @@ class Source(Worker):
         j.to("committed", check=self.fresh, proof=self.proof["proof"],
              owed={**j.rec["owed"], "peer": True, "asker": True, "hub": True})
 
+    def carried(self, got):
+        """moves/<op>/carried.json: how far the pass that runs is, for who looks on (sminos_move.waits)."""
+        now, self.sent = time.monotonic(), got["sent"]
+        if now - self.told > TIMES["silence"]:
+            self.told = now
+            with contextlib.suppress(OSError):
+                J.put(J.files(self.op, "carried.json"), {**got, "at": time.time()}, durable=False)
+
     def ahead(self):
         """The copy made while the session works: passes until one was short, then a moment with no long call."""
         def one():
             self.cancelled()
             got = self.over("cargo.copy", self.P.cargo.copy, self.s, self.op, self.link, self.called_off,
-                            self.rec.get("folders")) or {}
+                            self.rec.get("folders"), self.carried) or {}
             return got.get("seconds") or 0, got.get("bytes") or 0
         for _ in range(PASSES):
             seconds, sent = one()

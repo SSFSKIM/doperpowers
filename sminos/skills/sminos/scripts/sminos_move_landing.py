@@ -36,6 +36,7 @@ from a file this move did not write itself (its place, a fenced copy) is read ba
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -48,7 +49,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import sminos_move_git as gitside
-from sminos_move_wire import (BLOCK, V, FarError, Lock, Refused, LinkLost, anchors_of, at, bad_rel, blob_id, block_id,
+from sminos_move_wire import (BLOCK, V, FarError, Heeded, Lock, Refused, LinkLost, anchors_of, at, bad_rel, blob_id, block_id,
                               cargo_dir, clone, digest, entry_of, file_id, grid_id, grid_of, lexists, look_at, mapped, mark,
                               names_pid, nearest, read_frame, read_json, remove, rename_new, same, start_id, state_root, tells, told, unchanged,
                               walk, write_frame, write_json)
@@ -1824,6 +1825,9 @@ def main_state(top):
 
 # ------------------------------------------------------------- the connection
 
+ALIVE = 10     # seconds
+
+
 def serve(inp, out):
     """One connection from the source: a frame in, one out where it asks for an answer. Ends when the source does."""
     landing = lock = None
@@ -1834,10 +1838,12 @@ def serve(inp, out):
             write_frame(out, head)
             out.flush()
 
-    def alive():   # a file of gigabytes is hashed here without a word: the source is not to take that for a dead link
+    def alive():
+        """A file of gigabytes is hashed here without a word: the source is not to take that for a dead link. And a link
+        that carries these words and nothing the other way is one, which only both ends know together: `waited`."""
         with contextlib.suppress(OSError, ValueError):
-            while not over.wait(10):
-                say({"alive": 1})
+            while not over.wait(ALIVE):
+                say({"alive": 1, "waited": inp.raw.waited() if isinstance(getattr(inp, "raw", None), Heeded) else 0})
 
     threading.Thread(target=alive, daemon=True).start()
     try:
@@ -1896,4 +1902,4 @@ def serve(inp, out):
 def main():
     out = os.fdopen(os.dup(1), "wb", buffering=1 << 16)
     os.dup2(2, 1)   # nothing else may write into the connection
-    return serve(sys.stdin.buffer, out)
+    return serve(io.BufferedReader(Heeded(sys.stdin.buffer.raw), 1 << 18), out)

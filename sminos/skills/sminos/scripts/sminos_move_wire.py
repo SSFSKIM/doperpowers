@@ -27,6 +27,7 @@ is read again. An entry whose change time is 0 is vouched for by its content alo
 import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 import stat
@@ -73,6 +74,27 @@ def write_frame(f, head, payload=b""):
     f.write(struct.pack(">II", n, len(payload)) + raw)
     if payload:
         f.write(payload)
+
+
+class Heeded(io.RawIOBase):
+    """A stream that knows since when it has been waiting for a byte (`since`; None while it is not)."""
+
+    def __init__(self, raw):
+        self.raw, self.since = raw, None
+
+    def readable(self):
+        return True
+
+    def readinto(self, b):
+        self.since = time.monotonic()
+        try:
+            return self.raw.readinto(b)
+        finally:
+            self.since = None
+
+    def waited(self):
+        since = self.since
+        return time.monotonic() - since if since else 0
 
 
 def read_exact(f, n):
