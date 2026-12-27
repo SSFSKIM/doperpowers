@@ -2,6 +2,8 @@
 
     make <run>        .claude/worktrees/<run>/one and two in the rig's app: local-only commits, staged, unstaged, deleted,
                       renamed, untracked and ignored files, a link, a mode, odd names (one); a merge half done (two)
+    advance           one more commit on the remote's main and in the app's checkout, the same one on every machine that has
+                      had as many: how one machine's clone is newer than another's
     snapshot <run> <agent ids, by commas>   each worktree of that run and of those subagents as git and the file system
                       hold it, comparable between machines
 """
@@ -71,6 +73,17 @@ def make(root, run):
     return {"one": one, "two": two}
 
 
+def advance(root, _=None):
+    app = os.path.join(root, "w", "app")
+    n = len(git(app, "log", "--format=%h", "origin/main", "--", "src/later.txt").split()) + 1
+    put(os.path.join(app, "src", "later.txt"), "later %d\n" % n)
+    git(app, "add", "src/later.txt")
+    git(app, "commit", "-qm", "later %d" % n)
+    git(app, "push", "-q", "origin", "HEAD:main")
+    git(app, "fetch", "-q", "origin")
+    return {"main": git(app, "rev-parse", "origin/main").strip(), "later": n}
+
+
 def snapshot(root, run, agents):
     app = os.path.join(root, "w", "app")
     out = {}
@@ -134,7 +147,7 @@ def differences(x, y, names=("a", "b")):
 
 
 def main(root, args):
-    return make(root, args[1]) if args[0] == "make" else \
+    return make(root, args[1]) if args[0] == "make" else advance(root) if args[0] == "advance" else \
         snapshot(root, args[1], [a for a in "".join(args[2:]).split(",") if a])
 
 

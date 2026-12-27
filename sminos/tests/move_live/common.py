@@ -7,6 +7,7 @@ Below it:  h HOME (h/.claude the engine's config)   s SMINOS_HOME   m the endpoi
            tree the plugin tree of the commit under test   rig this directory   me.json this machine
 Names are short because a Unix socket's path is at most 104 bytes.
 """
+import calendar
 import json
 import os
 import pwd
@@ -91,6 +92,17 @@ def started(pid):
     return "" if not stat or stat.startswith("Z") else " ".join(at.split())
 
 
+def is_process(rec):
+    """Whether the engine's record names a process that runs now: the pid alone may be another's by now, so the start the
+    engine wrote (`procStart`, ps's own words, in UTC) is held against the one ps gives. A record that says none names
+    nothing."""
+    try:
+        said = calendar.timegm(time.strptime(rec.get("procStart") or "", "%a %b %d %H:%M:%S %Y"))
+        return abs(said - time.mktime(time.strptime(started(rec["pid"]), "%a %b %d %H:%M:%S %Y"))) <= 2
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def spawn(root, name, argv, env, cwd=None):
     """A process of the rig, outliving its starter, noted under run/ by pid and start."""
     os.makedirs(os.path.join(root, "run"), exist_ok=True)
@@ -170,7 +182,7 @@ def sessions(root):
     for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         rec = read(os.path.join(d, name)) if name.endswith(".json") else None
         if rec and rec.get("pid"):
-            out.append((rec, bool(started(rec["pid"]))))
+            out.append((rec, is_process(rec)))
     return out
 
 
