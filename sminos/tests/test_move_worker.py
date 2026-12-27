@@ -207,7 +207,22 @@ class Case:
             if self.over():
                 with world.world() as w:   # what waited is read now
                     world.tick(w)
-                return self.judge()
+                    told = list(w["told"])
+                    home = "b" if J.read(self.op)["state"] == "done" else "a"
+                    if w[home]["proc"]:
+                        world.resumed(w, home)
+                ran = []
+                for m in "ab":
+                    self.at(m)
+                    ran += W.duty(print)
+                    W.tidy(print)
+                self.at("a")
+                self.pids.update(ran)
+                with world.world() as w:
+                    world.tick(w)
+                    self.after = ["the session's next process set the move going again"] * bool(ran or w["told"] != told) + \
+                        ["the session's next process brought the agents back again"] * bool(w.get("again"))
+                return self.judge() + self.after
             time.sleep(0.01)
         self.late.append("it did not end")
         return [w for w in self.judge() if w == TWO]
