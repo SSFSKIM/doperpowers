@@ -2517,6 +2517,24 @@ describe('deliver', () => {
     expect(h.calls.filter((c) => c.op === 'submit').length).toBe(1)
   })
 
+  test("a resync names the deliveries given to the engine and not in the conversation yet: one submitted until its row is kept, none after", async () => {
+    const h = harness()
+    await h.ready()
+    const waits = async () => {
+      h.children[0]!.write(hello())
+      await h.settle()
+      return h.ofType('resync').at(-1)!.waits
+    }
+    expect(await waits()).toEqual([])
+    const key = { project: 'p1', writer: 'mac/s1', seq: 9 }
+    await h.command({ op: 'deliver', key, text: 'when you can' })
+    expect(await waits()).toEqual([key])
+    await h.append('prompt', { type: 'user', role: 'user', content: [{ type: 'text', text: 'when you can' }] }, { uuid: 'row-w', origin: { kind: 'plugin', name: PLUGIN, asUser: true } })
+    await h.settle()
+    expect(h.ofType('delivered').at(-1)).toMatchObject({ key, outcome: 'entered' })
+    expect(await waits()).toEqual([])
+  })
+
   test('busy: an append the engine refuses is `refused` with the key whole, and wakes nothing', async () => {
     const h = harness({ denyAppend: 'blocked' })
     await h.ready()

@@ -1188,6 +1188,7 @@ class Link:
         self.press = "press" in caps   # this link's own, never the kept file's, which can be an earlier link's (G5)
         self.serves_channels = "channels" in caps
         self.takes_ledger = "ledger-name" in caps
+        self.plane.states = "conversation" in caps
         try:
             audience.keep_capabilities(caps)
         except OSError as e:

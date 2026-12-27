@@ -208,7 +208,8 @@ class Session(unittest.TestCase):
             s.close()
         self.fake.stop_bridge()
 
-    def subscribe(self, agent=None, bridge=True, fake=None, clock=None, received=None, redial=0.0, host=None):
+    def subscribe(self, agent=None, bridge=True, fake=None, clock=None, received=None, redial=0.0, host=None,
+                  standing=None):
         """A subscription on the test's clock, which stands for the wall
         clock too: the subscribe's arrival (`received`, by default now) and
         the reader's stamps read it, and so does its redial window (`redial`,
@@ -223,7 +224,8 @@ class Session(unittest.TestCase):
                                  sub="sub-%d" % len(self.subs), locate=lambda: fake.path(None), reader=reader,
                                  presence=lambda: {"record": {"status": "busy"}, "bridge": bridge},
                                  alive=lambda: self.alive, clock=clock, transcripts=self.transcripts,
-                                 disk=self.disk, received=received, wall=clock, host=host)
+                                 disk=self.disk, received=received, wall=clock, host=host,
+                                 standing=standing)
         self.subs.append(sub)
         return sub, dx4_consumer.Consumer(agent)
 
@@ -1624,6 +1626,159 @@ class OffChain(Session):
         self.assertTrue(self.pump(sub, b, lambda: b.snapshot is not None))
         self.assertEqual(b.snapshot["offChain"], [dropped["uuid"]], "the response the engine dropped")
         self.assertEqual(b.errors, [])
+
+
+class WhereItStands(Session):
+    """A main subscription's `conversation` (sminos_point): its name and its
+    mark, against each thing that reaches a conversation or moves it."""
+
+    def setUp(self):
+        super().setUp()
+        self.t = Thread()
+        self.launch, self.rest = "launch-1", True
+
+    def open(self, **kw):
+        sub, _ = self.subscribe(standing=lambda: (self.launch, self.rest), **kw)
+        got = []
+        self.take(sub, got, lambda: got)
+        return sub, got
+
+    def take(self, sub, got, until=None, wait=3.0):
+        deadline = time.time() + (wait if until else 0.3)
+        while time.time() < deadline and not (until and until()):
+            got += sub.pump()
+            time.sleep(0.01)
+
+    def said(self, got):
+        """The latest `conversation` said, and that each said one differs from the one before."""
+        bodies = [m["body"]["conversation"] if m["kind"] == "snapshot" else m["body"]
+                  for m in got if m["kind"] in ("snapshot", "conversation")]
+        self.assertEqual([b for a, b in zip(bodies, bodies[1:]) if a == b], [], "said only when it changes")
+        return bodies[-1]
+
+    def write(self, *rows):
+        for r in rows:
+            self.fake.write_row(None, r)
+            self.fake.seen(r["uuid"])
+
+    def line(self, **rec):
+        with open(self.fake.path(None), "a") as f:
+            f.write(json.dumps(rec) + "\n")
+
+    def after(self, sub, got, change):
+        """What is said once `change` is in, a turn's or not, and what was said before it."""
+        before = self.said(got)
+        change()
+        self.take(sub, got)
+        return before, self.said(got)
+
+    def begin(self):
+        self.write(self.t.prompt("one"), self.t.answer("1", "m1"), self.t.turn_end())
+        self.fake.start_bridge()
+        sub, got = self.open()
+        self.take(sub, got)
+        self.assertTrue(self.said(got)["name"] and self.said(got)["mark"])
+        return sub, got
+
+    def test_everything_that_reaches_the_conversation_moves_the_mark_and_not_the_name(self):
+        sub, got = self.begin()
+        t = self.t
+        queued = lambda: t.chained(t.notification(task="b1", status="completed", summary="done"))
+        for what, row in (("a prompt", lambda: t.prompt("two")), ("an answer", lambda: t.answer("2", "m2")),
+                          ("a plugin's row, appended while nothing runs", lambda: t.steer("from a peer")),
+                          ("a notification", queued),
+                          ("a local command", lambda: t.chained(t.row(type="system", subtype="local_command", content="x"))),
+                          ("a kind this list does not know", lambda: t.chained(t.row(type="system", subtype="new_in_3"))),
+                          ("an attachment it does not know", lambda: t.attachment("new_in_3"))):
+            with self.subTest(what=what):
+                was, now = self.after(sub, got, lambda: self.write(row()))
+                self.assertEqual(now["name"], was["name"])
+                self.assertNotIn(now["mark"], (None, was["mark"]))
+
+    def test_what_the_engine_notes_of_itself_moves_nothing(self):
+        sub, got = self.begin()
+        was, now = self.after(sub, got, lambda: self.write(
+            self.t.turn_end(), self.t.attachment("output_style"),
+            self.t.chained(self.t.row(type="attachment", attachment={"type": "hook_additional_context", "hookEvent": "SessionStart"}))))
+        self.assertEqual(now, was)
+
+    def test_no_mark_while_a_turn_runs_or_anything_waits(self):
+        sub, got = self.begin()
+        was, now = self.after(sub, got, lambda: setattr(self, "rest", False))
+        self.assertEqual(now, {"name": was["name"], "mark": None})
+        self.rest = True
+        self.take(sub, got)
+        self.assertEqual(self.said(got), was, "and the same again, with nothing added")
+
+    def test_a_row_the_bridge_named_and_the_disk_does_not_hold_yet_is_waited_for(self):
+        sub, got = self.begin()
+        row = self.t.prompt("two")
+        was, now = self.after(sub, got, lambda: self.fake.seen(row["uuid"]))
+        self.assertEqual(now, {"name": was["name"], "mark": None}, "not the mark before it: it is in the conversation")
+
+    def test_a_rewind_gives_a_new_name_at_once_and_after_the_rows_before_it(self):
+        sub, got = self.begin()
+        target = self.t.leaf
+        def rewind(leaf=target):
+            return lambda: self.line(type="last-prompt", rewound=True, explicit=True, leafUuid=leaf, sessionId=self.sid)
+        self.write(self.t.prompt("two"), self.t.answer("2", "m2"))
+        self.take(sub, got)
+        was, first = self.after(sub, got, rewind())
+        self.assertNotEqual(first["name"], was["name"], "before anything is sent after it")
+        self.write(self.t.prompt("again", parent=target))
+        self.take(sub, got)
+        self.assertEqual(self.said(got)["name"], first["name"])
+        _, second = self.after(sub, got, rewind())
+        self.assertNotIn(second["name"], (was["name"], first["name"]), "a second one to the same row is another")
+        fresh, again = self.open()
+        self.take(fresh, again)
+        self.assertEqual(self.said(again), second, "a new subscription reads the same from the file")
+
+    def test_a_move_is_told_from_the_transcript_until_the_session_goes_on_itself(self):
+        sub, got = self.begin()
+        was, now = self.after(sub, got, lambda: self.line(type="continued-in", sessionId=self.sid, continuedInSessionId=new_session()))
+        self.assertNotEqual(now["name"], was["name"])
+        self.write(self.t.prompt("resumed here"))
+        self.take(sub, got)
+        self.assertEqual(self.said(got)["name"], was["name"])
+
+    def test_another_launch_is_another_name_and_no_bridge_is_none(self):
+        sub, got = self.begin()
+        was, now = self.after(sub, got, lambda: setattr(self, "launch", "launch-2"))
+        self.assertNotEqual(now["name"], was["name"])
+        _, now = self.after(sub, got, lambda: setattr(self, "launch", None))
+        self.assertEqual(now, {"name": None, "mark": None})
+        alone, got = self.open(bridge=False)
+        self.assertEqual(self.said(got), {"name": None, "mark": None})
+
+    def test_a_saved_build_and_a_cold_one_say_the_same(self):
+        sub, got = self.begin()
+        self.line(type="last-prompt", rewound=True, explicit=True, leafUuid=None, sessionId=self.sid)
+        self.write(self.t.prompt("from the start", parent=None))
+        self.take(sub, got)
+        held = plane.Transcript(self.fake.path(None))
+        held.extended()
+        self.assertTrue(held.save())
+        loaded = plane.Transcript(self.fake.path(None))
+        loaded.extended()
+        self.assertEqual(loaded.how, "loaded")
+        self.assertEqual(vars(loaded.point), vars(held.point))
+        self.assertEqual(loaded.point.said(self.sid, self.launch, True), self.said(got))
+
+    def test_nothing_is_said_to_an_endpoint_that_does_not_take_it(self):
+        self.write(self.t.prompt("one"))
+        sub, _ = self.subscribe(bridge=False)
+        got = []
+        self.take(sub, got)
+        self.assertNotIn("conversation", next(m for m in got if m["kind"] == "snapshot")["body"])
+        p = plane.Plane("testhost", lambda: None)
+        self.addCleanup(p.close)
+        p.here[PROJECT] = {self.sid: ""}
+        for states in (False, True):
+            p.states = states
+            for agent in (None, "a1"):
+                p.subscribe(types.SimpleNamespace(id=PROJECT, name="p"), {"session": self.sid, "agentId": agent, "sub": "s"})
+                self.assertEqual(p.subs["s"].standing is not None, states and agent is None)
 
 
 class Held:

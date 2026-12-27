@@ -35,6 +35,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
+- `sminos_point.py` — where a conversation stands (`{name, mark}`), read from its transcript, for a device that compares it with what it was told before (MAWS's RW6); its docstring says what moves each and what is not said.
 - `sminos_projection.py` — `daemon run`'s projection of the machine kept from facts (the events spec, `docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md`): coverage and recovery, the session layer, the waiter thread, `daemon/waiter.json`, the nudge's writer pass.
 - `sminos_members.py` — the projection's member layer (the events spec's M2): per-writer cursors over every project's log, each session's `_projection` row kept from them, member rows through `sminos.view_parts` (view_of's own rule), the addressed index delivery reads (`Delivery`, `ProjectedLog`), addresses, bindings and departures.
 - `sminos_loop.py` — `daemon run`'s loop on the projection (the events spec's M3): facts, obligations and deadlines instead of the tick, delivery on worker threads, git and the slow passes on a side thread. The one-shot `daemon tick` runs the tick.
