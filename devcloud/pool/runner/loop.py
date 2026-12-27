@@ -560,7 +560,8 @@ class Runner:
     @contextlib.contextmanager
     def from_elsewhere(self, a, key):
         """Where an output of another machine is kept here, `key` naming it, for one job at a time: whoever else wants the same
-        waits and then has it."""
+        waits and then has it. A directory below the key's, so that what is still on its way (`outputs.scratch`) is below it too,
+        where `drop_fetched` leaves it alone."""
         with self.lock:
             turn = self.fetching.setdefault(key, [threading.Lock(), 0])
             turn[1] += 1
@@ -569,9 +570,10 @@ class Runner:
                 if a.stopped.is_set():
                     raise Stopped()
             try:
-                (self.fetched_at / key).mkdir(exist_ok=True)
-                os.utime(self.fetched_at / key)
-                yield self.fetched_at / key
+                kept = self.fetched_at / key / "out"
+                kept.mkdir(parents=True, exist_ok=True)
+                os.utime(kept.parent)
+                yield kept
             finally:
                 turn[0].release()
         finally:
@@ -1338,7 +1340,14 @@ class Runner:
                 wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
                 self.changed(a)
             if not there_until:
-                outputs.delete(a.at / "out")
+                self.take_away(a)
+
+    def take_away(self, a):
+        """The attempt's outputs, all at once: who is reading them then fails, and doesn't take what is left for all there was."""
+        gone = self.retired_at / f"{a.key}-out-{secrets.token_hex(4)}"
+        with contextlib.suppress(FileNotFoundError):
+            os.rename(a.at / "out", gone)
+            outputs.delete(gone)
 
     def clear_moved(self):
         """What the coordinator has now goes from here once nobody can still hold a ticket for it."""
@@ -1349,7 +1358,7 @@ class Runner:
             if time.monotonic() - a.moved > wire.TICKET_S + 60:
                 with a.kept_at:
                     if not a.outputs:
-                        outputs.delete(a.at / "out")
+                        self.take_away(a)
                         a.to_go = 0
 
     def housekeeping(self):

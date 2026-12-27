@@ -434,10 +434,14 @@ def fetch(url, ticket, root, path, stopped):
                 try:
                     with tarfile.open(fileobj=body, mode="r|", bufsize=CHUNK) as tar:
                         tar.extractall(new, **({"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}))
+                        came = tar.getmembers()
                 except tarfile.TarError as error:
                     raise OSError(f"the archive was cut short: {error}") from None
                 while body.read(CHUNK):      # to the last chunk, which says that it was whole
                     pass
+                for one in came:            # `extractall` makes anew a directory that somebody took away from under it, and says nothing
+                    if (there := os.lstat(new / one.name)) and one.isreg() and there.st_size != one.size:
+                        raise OSError(f"{one.name} has {there.st_size} of its {one.size} bytes")
             else:
                 with open(new, "wb") as f:
                     shutil.copyfileobj(body, f, CHUNK)
