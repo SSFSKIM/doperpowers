@@ -147,6 +147,29 @@ class Engine(Wakers):
         self.assertIsNone(engine.running(sid))
         engine.end(sid, was)   # and again, with none
 
+    def test_a_process_that_has_another_session_by_now_is_left_alone(self):
+        """In one process another conversation may follow: before the order, and while its end is waited for."""
+        for when in ("before", "meanwhile"):
+            with self.subTest(when):
+                tid, sid = self.stopped()
+                engine.start(sid, self.root, "")
+                was, told = engine.running(sid), []
+                path = os.path.join(sminos.session_config_dir(sid), "sessions", "%d.json" % was["pid"])
+
+                def other(*_, path=path):
+                    rec = sminos.json_at(path)
+                    with open(path, "w") as f:
+                        json.dump({**rec, "sessionId": str(uuidlib.uuid4())}, f)
+                    return True
+                if when == "before":
+                    other()
+                run = subprocess.run
+                with mock.patch.object(parts, "END_WAIT", 0.3), mock.patch.object(R.subprocess, "run", lambda argv, **kw: (
+                        told.append(argv), other(), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[2] if argv[:2] == ["claude", "stop"] else run(argv, **kw)):
+                    engine.end(sid, was)
+                self.assertEqual((len(told), P.runs(was)), (when == "meanwhile", True))
+                P.send(was, 9)
+
     def test_a_process_that_cannot_be_looked_at_is_not_ended(self):
         """Its pid may be another's by now, and its job: what is not surely the session's gets no signal, and the supervisor no order."""
         tid, sid = self.stopped()

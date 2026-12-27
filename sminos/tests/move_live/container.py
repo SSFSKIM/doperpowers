@@ -23,7 +23,7 @@ OUTSIDE = "host.docker.internal"     # this machine, its loopback included, as a
 
 def options(m):
     return {"docker": "docker", "engine": None, "image": "sminos-move-rig", "memory": "3g", "cpus": 4, "port": 2222,
-            "back_port": 2223, "fs": "ext4", "timezone": os.path.realpath("/etc/localtime").partition("zoneinfo/")[2] or "UTC",
+            "back_port": 2223, "back_timezone": "", "fs": "ext4", "timezone": os.path.realpath("/etc/localtime").partition("zoneinfo/")[2] or "UTC",
             **m.rec["container"]}
 
 
@@ -89,8 +89,9 @@ def sshd_here(m):
     path = os.path.join(KEYS, "sshd_config")
     public("back")
     put(path, "Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s.pub\nAuthenticationMethods publickey\n"
-              "AllowUsers %s\nUsePAM no\nPidFile none\nMaxSessions 100\nMaxStartups 100\n" % (
-                  options(m)["back_port"], key("host-here"), key("back"), USER))
+              "AllowUsers %s\nUsePAM no\nPidFile none\nMaxSessions 100\nMaxStartups 100\n%s" % (
+                  options(m)["back_port"], key("host-here"), key("back"), USER,
+                  "SetEnv TZ=%s\n" % options(m)["back_timezone"] if options(m)["back_timezone"] else ""))
     subprocess.run(["/usr/sbin/sshd", "-t", "-f", path], check=True)
     C.spawn(C.LIVE, "sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", path], dict(os.environ))
 
@@ -167,7 +168,7 @@ def down(m, wipe):
     """The container gone, and with it all that was in its memory. Its home, the rig's root in it, stays for the next `up`
     unless `wipe`. What did not go is said in `failed`."""
     said = {"sshd": C.stop(C.LIVE, "sshd")}
-    failed = ["the rig's sshd (%s)" % said["sshd"]] if said["sshd"] == "still there" else []
+    failed = ["the rig's sshd (%s)" % said["sshd"]] if said["sshd"] not in C.ENDED else []
     listed = lambda *what: name(m) in docker(m, *what).split()  # noqa: E731
     try:
         docker(m, "stop", "-t", "20", name(m), check=False)

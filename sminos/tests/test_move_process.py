@@ -55,9 +55,26 @@ class Real(unittest.TestCase):
         self.p.wait()
         self.assertEqual((P.state(self.name), P.name(self.p.pid)), ("", None))
 
-    def test_ps_says_the_same(self):
-        if not P.is_linux():
-            self.assertEqual(self.name["start"], wake_engine.ps_start(self.p.pid))
+    @unittest.skipIf(P.is_linux(), "a Mac's names")
+    def test_a_name_that_an_earlier_release_wrote(self):
+        """1.151.0 to 1.152.0: as ps prints it, in the zone in force. Journals, notes and orders of stand-ins hold such names."""
+        old = {"pid": self.p.pid, "start": wake_engine.ps_start(self.p.pid)}
+        self.assertNotEqual(old, self.name)
+        self.assertTrue(P.runs(old))
+        self.assertTrue(P.runs({**old, "start": time.asctime(time.localtime(P._seen(self.p.pid)[2]))}))   # a day of one digit has two spaces there
+        self.assertFalse(P.runs({**old, "start": "Mon Jan 1 00:00:00 2001"}))
+        self.assertTrue(P.send(old, signal.SIGKILL))
+        self.p.wait()
+        self.assertEqual((P.state(old), P.send(old, signal.SIGKILL)), ("", False))
+
+    def test_a_name_is_the_same_in_every_zone(self):
+        """A stand-in follows a command for days, and a laptop travels; and what reads the name by ssh may have a zone of its own."""
+        for zone in ("Pacific/Kiritimati", "America/Los_Angeles", "UTC"):
+            with self.subTest(zone):
+                said = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import sminos_move_process as P\n"
+                                       "print(P.runs({'pid': int(sys.argv[2]), 'start': sys.argv[3]}))", os.path.dirname(P.__file__), str(self.p.pid), self.name["start"]],
+                                      env={**os.environ, "TZ": zone}, capture_output=True, text=True, check=True).stdout
+                self.assertEqual(said, "True\n")
 
     def test_another_ones_pid_gets_no_signal(self):
         with mock.patch.object(os, "kill", side_effect=AssertionError("a signal")):

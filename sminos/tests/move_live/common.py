@@ -103,32 +103,43 @@ def as_engine(pid):
     """The process's start as the engine writes it in its record."""
     if LINUX:
         return started(pid).rpartition("-")[2]
-    return time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(time.mktime(time.strptime(started(pid), "%a %b %d %H:%M:%S %Y"))))
+    return time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(int(started(pid).partition(".")[0])))
 
 
 def spawn(root, name, argv, env, cwd=None):
-    """A process of the rig, outliving its starter, noted under run/ by pid and start."""
+    """A process of the rig, outliving its starter, noted under run/ by pid and start: one that could not be named would not be found again, and is
+    ended by whoever started it."""
     os.makedirs(os.path.join(root, "run"), exist_ok=True)
     with open(os.path.join(root, "run", name + ".log"), "ab") as log:
         p = subprocess.Popen(argv, env=env, cwd=cwd or root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              start_new_session=True)
-    write(os.path.join(root, "run", name + ".pid"), {"pid": p.pid, "start": started(p.pid), "argv": argv[:3]})
+    try:
+        start = started(p.pid)
+        if start:   # else it has ended already
+            write(os.path.join(root, "run", name + ".pid"), {"pid": p.pid, "start": start, "argv": argv[:3]})
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
     return p.pid
 
 
 def running(root, name):
     rec = read(os.path.join(root, "run", name + ".pid"))
-    return rec["pid"] if rec and rec["start"] and started(rec["pid"]) == rec["start"] else None
+    return rec["pid"] if rec and rec["start"] and P.runs(rec) else None
+
+
+ENDED = ("gone", "killed", "not up")     # stop's and end's words for what surely runs no more; any other is a failure of whoever takes the rig down
 
 
 def stop(root, name, wait=10):
-    """Ended if it still is the process noted, else left alone; its note removed."""
+    """Ended if it still is the process noted, else left alone; its note goes once it surely runs no more."""
     path = os.path.join(root, "run", name + ".pid")
     rec = read(path)
     if rec is None:
         return "not up"
     said = end(rec["pid"], rec["start"], wait)
-    if os.path.exists(path):
+    if said in ENDED and os.path.exists(path):
         os.unlink(path)
     return said
 
@@ -180,14 +191,14 @@ def config(root):
     return os.path.join(root, "h", ".claude")
 
 
-def sessions(root):
-    """[(engine record, alive)] of every process the rig's engine registered here."""
+def sessions(root, wait=P.WAIT_S):
+    """[(engine record, alive)] of every process the rig's engine registered here. P.Unknown where one cannot be told of for `wait`."""
     out, d = [], os.path.join(config(root), "sessions")
     for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         path = os.path.join(d, name)
         rec = read(path) if name.endswith(".json") else None
         if rec and rec.get("pid"):   # read again while it cannot be told: the engine may be writing it
-            out.append((rec, bool(P.asked(lambda: P.of_record(read(path) or rec)))))
+            out.append((rec, bool(P.asked(lambda: P.of_record(read(path) or rec), wait))))
     return out
 
 

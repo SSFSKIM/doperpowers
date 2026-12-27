@@ -10,9 +10,10 @@ name has three answers: it runs, it is gone, and it cannot be told, which is rai
     send(p, signal)    a signal, given only to a process that surely is that one: whether it was given
     same(now, was)     whether two of the engine's words (sminos_move_parts.engine.running) are of one process
 
-`start` is a text: on macOS when it began, as `ps -o lstart=` prints it in the C locale and the local zone; on Linux the boot and the ticks
-since, as ps's words change there when the clock is set. State and start come of one read of the kernel's, without running ps. What cannot be
-looked at is looked at again for WAIT_S.
+`start` is a text, and says the same to every reader for as long as the process lives: on macOS when it began, in the kernel's own seconds since
+1970, which no time zone changes; on Linux the boot and the ticks since. State and start come of one read of the kernel's, without running ps. What
+cannot be looked at is looked at again for WAIT_S. The releases 1.151.0 to 1.152.0 wrote a Mac's as `ps -o lstart=` prints it, in the zone it had
+then: what they left in a journal, a note or a stand-in's order is read in the zone it has now (_is_start).
 
 Standard library only, Python 3.9, nothing of sminos: a move's far end imports it, its stand-ins send its text to the machine a command runs on
 (sminos_move_follow), and the live rig's tests use it.
@@ -27,7 +28,7 @@ import time
 
 WAIT_S = 10.0      # the reads are of the kernel's memory: one that fails for longer than a moment goes on failing, at any load
 PROC = "/proc"
-KINFO = 648        # sizeof(struct kinfo_proc) on 64-bit macOS: the start at 0, the state at 36, the pid at 40
+KINFO = 648        # sizeof(struct kinfo_proc) on 64-bit macOS: the start at 0 (seconds, then microseconds), the state at 36, the pid at 40
 STATES = {1: "I", 2: "R", 3: "S", 4: "T", 5: "Z"}   # sys/proc.h, in ps's letters
 
 
@@ -81,10 +82,10 @@ def _on_macos(pid):
         raise Unknown("process %d could not be looked at (%s)" % (pid, e))
     if not failed and size.value == 0:
         return GONE
-    began, state = struct.unpack_from("=q", buf, 0)[0], STATES.get(buf.raw[36], "")
+    (began, micro), state = struct.unpack_from("=qi", buf, 0), STATES.get(buf.raw[36], "")
     if failed or size.value != KINFO or struct.unpack_from("=i", buf, 40)[0] != pid or began <= 0 or not state:
         raise Unknown("process %d could not be looked at (%s)" % (pid, os.strerror(failed) if failed else "the kernel's answer is of another form"))
-    return " ".join(time.asctime(time.localtime(began)).split()), state, began
+    return "%d.%06d" % (began, micro), state, began
 
 
 def asked(what, wait=WAIT_S):
@@ -100,6 +101,11 @@ def asked(what, wait=WAIT_S):
         pause = min(pause * 2, 0.5)
 
 
+def _is_start(start, seen):
+    """Whether a name's `start` is that of what _seen saw."""
+    return start == seen[0] or not is_linux() and " ".join(start.split()) == " ".join(time.asctime(time.localtime(seen[2])).split())
+
+
 def name(pid, wait=WAIT_S):
     seen = asked(lambda: _seen(int(pid)), wait)
     return {"pid": int(pid), "start": seen[0]} if seen else None
@@ -111,7 +117,7 @@ def state(p, wait=WAIT_S):
         return ""
     if not p.get("start"):   # noted by an earlier release, which could not look at it
         raise Unknown("whether process %s is the one that was noted cannot be told" % p["pid"])
-    return seen[1] if seen[0] == p["start"] else ""
+    return seen[1] if _is_start(p["start"], seen) else ""
 
 
 def runs(p, wait=WAIT_S):

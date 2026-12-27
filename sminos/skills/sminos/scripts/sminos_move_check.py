@@ -68,6 +68,7 @@ GB = 10 ** 9
 DISK_LEFT = 5 * GB       # what stays free there after the cargo, or a tenth of a disk smaller than 50 GB
 DISK_LEFT_AGAIN = 2 * GB
 RECENT_S = 7 * 86400     # a host or tool last used before that is no loss to name
+FIRST_S, GIT_S = 10.0, 70.0   # git asked for a word, again and twice as long each time, in all: a machine at load 500 may take longer than the first
 GIT = (2, 36)            # `worktree list -z`, which finding the session's worktrees rests on
 SYSTEMS_OWN = ("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/")
 LISTED = 8
@@ -80,15 +81,17 @@ NEEDED = {
     "home_there": "what sminos at the other machine is",
     "cargo": "what would come along",
     "gate": "the trial start at the other machine",
+    "git_there": "the git of the other machine",
 }
 # What the other machine is asked of itself, before the move and again at the cut. The questions are what its answer is held against
 # (judge_answers): one that has none refuses, but for ONLY_SAID's.
 ASKED_FIRST = ("identity", "move_v", "sminos", "claude", "signed_in", "settings", "config", "daemon", "ends_with_login", "policy", "disk", "memory",
-               "sessions", "plugins", "route", "models", "mcp", "system", "shell")   # and git, where a folder of the session's is in a repository
+               "sessions", "plugins", "route", "models", "mcp", "system", "shell")   # and git, where the session has a repository (run)
 ASKED_AT_THE_CUT = ("settings", "policy", "disk", "daemon", "route", "models")
 CALLED = {"identity": "its name", "move_v": "how its sminos moves sessions", "route": "its model route", "models": "whether a model answers there",
           "signed_in": "whether Claude Code is signed in", "ends_with_login": "whether its daemon outlives a login", "trust": "whether it trusts a folder", "disk": "how full a disk is",
-          "set_up": "whether a repository is set up", "exist": "what is there already", "gh": "whether `gh` is signed in"}
+          "set_up": "whether a repository is set up", "exist": "what is there already", "gh": "whether `gh` is signed in",
+          "git": "which git it has"}
 NONE_SAYS = ("signed_in", "ends_with_login", "gh")   # an answer: it cannot be told there, or there is no such thing
 ONLY_SAID = {
     **dict.fromkeys(("sminos", "claude", "signed_in"), "the trial start there needs a session that comes up, and `move_v` says whether the two sminos fit"),
@@ -231,20 +234,22 @@ def context_size(path, tail=4 << 20):
 
 
 def trust_places(dirs):
-    """[{path, top, main}] of the folders Claude Code must trust: a worktree
-    is trusted through its main checkout too, and nothing above its own top is."""
-    out = []
+    """([{path, top, main}] of the folders Claude Code must trust: a worktree
+    is trusted through its main checkout too, and nothing above its own top is;
+    whether one of them is in a repository, which is so too where git could not say that it is in none)."""
+    out, in_git = [], False
     for d in dirs:
         top = main = ""
-        if os.path.isdir(d) and not sminos.git_refused(d):
-            got = run_quiet(["git", "-C", d, "rev-parse", "--path-format=absolute", "--show-toplevel",
-                             "--git-common-dir"], 10)
-            lines = got[1].splitlines() if got[0] == 0 else []
+        if os.path.isdir(d):
+            code, text, err = (None, "", "") if sminos.git_refused(d) else run_longer(
+                ["git", "-C", d, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], GIT_S, env={**os.environ, "LC_ALL": "C"})
+            lines = text.splitlines() if code == 0 else []
             if len(lines) == 2:
                 top = lines[0]
                 main = os.path.dirname(lines[1]) if os.path.basename(lines[1]) == ".git" else ""
+            in_git = in_git or "not a git repository" not in err
         out.append({"path": d, "top": top, "main": main})
-    return out
+    return out, in_git
 
 
 # ------------------------------------------------------------------ what the session leaned on
@@ -719,6 +724,17 @@ def run_quiet(argv, timeout, cwd=None, env=None):
     return p.returncode, p.stdout, p.stderr
 
 
+def run_longer(argv, seconds, env=None):
+    """run_quiet, begun anew with twice the time while the command does not end, for `seconds` in all."""
+    ends, wait = time.monotonic() + seconds, FIRST_S
+    while True:
+        began, wait = time.monotonic(), max(0.1, min(wait, ends - time.monotonic()))
+        got = run_quiet(argv, wait, env=env)
+        if got[0] is not None or time.monotonic() - began < wait or time.monotonic() >= ends:
+            return got
+        wait *= 2
+
+
 def shell_path():
     """The PATH a session's Bash commands run with here: the newest shell
     snapshot's (the engine sources one before each command), this process's behind it."""
@@ -871,7 +887,14 @@ def system_here():
 
 
 def git_here():
-    return (re.search(r"\d[\d.]*", run_quiet(["git", "--version"], 10, env={**os.environ, "PATH": shell_path()})[1]) or [""])[0]
+    """The version of git here, "" where there is none."""
+    path = shell_path()
+    if not shutil.which("git", path=path):
+        return ""
+    code, text, _ = run_longer(["git", "--version"], GIT_S, env={**os.environ, "PATH": path})
+    if code is None:
+        raise RuntimeError("git there did not answer in time")
+    return (re.search(r"\d[\d.]*", text) or [""])[0]
 
 
 def gh_signed_in():
@@ -1266,14 +1289,18 @@ def judge_there(f, to, mine, there_, options, host=""):
             to, there_["claude"], mine["version"]))
     elif there_v and here_v and there_v > here_v:
         f.differ("Claude Code is %s here; the session ran under %s before." % (there_["claude"], mine["version"]))
-    git = numbers(there_.get("git"))
-    if "git" in there_ and git < GIT:
-        f.refuse("git", "%s: moving a session's folders takes %s or newer." % (
-            "git on %s is too old (%s)" % (to, there_["git"]) if git else "%s has no git" % to, ".".join(map(str, GIT))))
+    judge_git(f, to, there_)
     runs, ran = there_.get("shell") or {}, mine.get("shell") or {}
     if runs:
         judge_shell(f, to, runs, ran)
     judge_memory(f, to, there_, mine["rss"])
+
+
+def judge_git(f, to, there_):
+    git = numbers(there_.get("git"))
+    if "git" in there_ and git < GIT:
+        f.refuse("git", "%s: moving a session's folders takes %s or newer." % (
+            "git on %s is too old (%s)" % (to, there_["git"]) if git else "%s has no git" % to, ".".join(map(str, GIT))))
 
 
 def judge_shell(f, to, runs, ran):
@@ -1336,7 +1363,7 @@ def judge_models(f, to, there_, mine, model=None, used_=()):
     elif got["names"] is None and route_.get("gateway"):
         f.warn("model-route", "%s on %s answers, and does not say which models it has." % (at[0].upper() + at[1:], to))
     via, was = route_.get("via"), (mine.get("route") or {}).get("via")
-    if route_.get("gateway") and via not in ("this machine", was):
+    if route_.get("gateway") and (route_.get("is_here") or via not in ("this machine", was)):   # one name at both ends may still be this machine's
         f.warn("model-route", "Model requests of a session on %s go through %s: it stands still whenever %s." % (
             to, "this machine" if route_.get("is_here") else via, "this machine is off, asleep or cut off" if route_.get("is_here") else
             "that machine is off or cannot be reached"))
@@ -1533,13 +1560,13 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         config = claude_config()
     except Exception:  # noqa: BLE001 — only what it would have compared is lost
         config = {}
-    places = trust_places(mine["dirs"])
+    places, in_git = trust_places(mine["dirs"])
     mine.update(route=route(settings, config), plugins=plugins(settings), mcp=mcp_servers(config, mine["dirs"]),
-                system=system_here(), shell=machine.shell(settings), in_git=any(p["top"] for p in places),
+                system=system_here(), shell=machine.shell(settings),
                 mains={p["path"]: p["main"] or p["top"] or p["path"] for p in places})
     repos = [r for r in dict.fromkeys(p["main"] or p["top"] for p in places) if r and machine.needs_set_up(r)]
 
-    question = {"only": ASKED_FIRST + (("git",) if mine["in_git"] else ()), "paths": [mine["home"], mine["system"]["temp"], *mine["dirs"]],
+    question = {"only": ASKED_FIRST + (("git",) if in_git else ()), "paths": [mine["home"], mine["system"]["temp"], *mine["dirs"]],
                 "trust": places, "set_up": repos}
 
     def ask():
@@ -1548,6 +1575,12 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         ended, way = time.time(), got.get("route") or {}
         way["is_here"] = bool(way.get("gateway")) and way["via"] != "this machine" and is_here(way["via"])
         return began, ended, got
+
+    def git_there():
+        """Asked once the cargo is known, where the session's own folders are in no repository and it worked in one elsewhere."""
+        plan = {} if in_git else looks.value("cargo")
+        asked = {"only": ["git"]}
+        return (asked, link.call("facts", asked, looks.left())) if plan.get("worktrees") or plan.get("checkouts") else None
 
     def held():
         asked = {"only": [], "exist": [c["path"] for c in looks.value("cargo").get("compiled") or ()]}
@@ -1585,6 +1618,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
     looks.start("home_there", home_there)
     looks.start("cargo", lambda: part_of(parts, "cargo", "plan")(session, link, folders))
     looks.start("held", held)
+    looks.start("git_there", git_there)
     looks.start("own_models", lambda: machine.models(settings))
     looks.start("gate", gate)
     looks.start("running", lambda: part_of(parts, "rest", "running")(session))
@@ -1597,6 +1631,8 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         state = got[name]
         if name == "home_there" and got["home"][0] != "ok":
             continue   # it rests on that one, which is said
+        if name == "git_there" and got["cargo"][0] != "ok" and not in_git:
+            continue
         if state[0] == "missing":
             f.refuse("part", "This sminos cannot move sessions yet: %s." % state[1])
         elif state[0] == "failed":
@@ -1641,6 +1677,9 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
             f.warn("set-up", "`devenv up` has not run on %s for %s: what building and running it takes may be missing there." % (to, some(bare_)))
             f.differ("`devenv up` has not run here for: %s." % some(bare_))
         judge_answers(f, to, question, far)
+    if value.get("git_there"):
+        judge_git(f, to, value["git_there"][1])
+        judge_answers(f, to, *value["git_there"])
     if "held" in value:
         judge_answers(f, to, *value["held"])
     if "used" in value:

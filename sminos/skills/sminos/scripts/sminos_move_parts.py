@@ -522,15 +522,16 @@ class engine:
         supervisor, which starts a copy under another id while it still counts it. Any other that has the session by now
         is left alone."""
         r, short = _module("sminos_move_rest"), process["short"] or session[:8]
-        if not P.runs(process):
+        if not r.has(session, process):
             return
         with engine.at_work(session):
             r.tell_to_stop(session, process, short)
-        if not r._until(lambda: not P.runs(process), END_WAIT, 0.2):
-            P.send(process, signal.SIGKILL)
-            if not r._until(lambda: not P.runs(process), 5, 0.2):
+        if not r._until(lambda: not r.has(session, process), END_WAIT, 0.2):
+            P.send(process, signal.SIGKILL)   # seen just now to have the session
+            if not r._until(lambda: not r.has(session, process), 5, 0.2):
                 raise Refused("the session's process here does not end")
-        r._until(lambda: not r.is_listed(session, short), 10, 0.1)
+        if r.who(session) is None:   # else another has it, and its job
+            r._until(lambda: not P.runs(process) and not r.is_listed(session, short), 10, 0.1)
 
 
 if __name__ == "__main__":

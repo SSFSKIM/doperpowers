@@ -416,7 +416,7 @@ class Follow(Home):
         # reaped as it ends: the far ps would show a zombie of this test's
         threading.Thread(target=p.wait, daemon=True).start()
         return p, {"kind": "command", "task": "b1", "machine": "ay", "reach": ["/bin/bash", self.reach], "output": self.output, "copy": self.copy,
-                   "pid": p.pid, **P.name(p.pid), "description": "the build", "command": shell, "changed": None}
+                   **(P.name(p.pid) or {"pid": p.pid, "start": "1.0"}), "description": "the build", "command": shell, "changed": None}
 
     def follow(self, order, **more):
         got, said = [], []
@@ -458,6 +458,11 @@ class Follow(Home):
             with self.subTest(another), linux_proc(self.dir, pid=order["pid"], state="S", ticks=9):
                 ended, log, _, _ = self.follow({**order, "start": another})
                 self.assertEqual((ended, log), (True, "done\n"))
+
+    def test_a_reader_in_another_time_zone_follows_on(self):
+        _, order = self.command("echo one; sleep 3; echo two")
+        ended, log, _, _ = self.follow({**order, "reach": ["/usr/bin/env", "TZ=Pacific/Kiritimati", *order["reach"]]})
+        self.assertEqual((ended, log), (True, "one\ntwo\n"))
 
     def test_a_process_of_linux_is_told_by_its_boot_and_ticks(self):
         _, order = self.command("echo one")

@@ -24,6 +24,7 @@ BASE = os.path.realpath(tempfile.mkdtemp(prefix="sml", dir="/tmp"))
 os.environ.update(RIG_LIVE=BASE, RIG_ROOT=os.path.join(BASE, "r"))
 import common as C  # noqa: E402
 import container  # noqa: E402
+import judge  # noqa: E402
 import local  # noqa: E402
 import rig  # noqa: E402
 
@@ -104,6 +105,49 @@ class Processes(unittest.TestCase):
         _, child, start = self.tree()
         C.end(child, start, 5)
         self.assertEqual("", C.started(child))
+
+    def test_a_process_s_note_stays_until_it_surely_ended(self):
+        path = os.path.join(BASE, "run", "x.pid")
+        pid = C.spawn(BASE, "x", ["sleep", "60"], dict(os.environ))
+        with mock.patch.object(C.P, "asked", side_effect=C.P.Unknown("process %d could not be looked at" % pid)):
+            self.assertNotIn(C.stop(BASE, "x"), C.ENDED)
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(pid, C.running(BASE, "x"))
+        self.assertIn(C.stop(BASE, "x"), C.ENDED)
+        self.assertFalse(os.path.exists(path))
+        os.waitpid(pid, 0)
+        made, real = [], subprocess.Popen
+        with mock.patch.object(C.subprocess, "Popen", lambda *a, **k: made.append(real(*a, **k)) or made[0]), \
+                mock.patch.object(C.P, "asked", side_effect=C.P.Unknown("no")), self.assertRaises(C.P.Unknown):
+            C.spawn(BASE, "x", ["sleep", "60"], dict(os.environ))
+        self.assertIsNotNone(made[0].poll(), "nobody would find it again")
+        self.assertFalse(os.path.exists(path))
+
+    def test_the_sampler_goes_on_after_a_read_that_failed(self):
+        looks = iter([[({"sessionId": "s", "pid": os.getpid()}, True)], C.P.Unknown("no"), [], KeyboardInterrupt()])
+
+        def sessions(root, wait=0):
+            got = next(looks)
+            if isinstance(got, BaseException):
+                raise got
+            return got
+        with mock.patch.object(C, "sessions", sessions), mock.patch.object(local.time, "sleep"), self.assertRaises(KeyboardInterrupt):
+            local.sample()
+        rows = list(C.lines(os.path.join(local.ROOT, "run", "samples.jsonl")))
+        self.assertEqual([1, 0], [r["round"] for r in rows if "round" in r])
+        self.assertEqual([1, 0], [len(r["procs"]) for r in rows if r["session"] == "s"])
+
+    def test_a_gap_in_the_sampling_fails_the_run(self):
+        case = object.__new__(judge.Case)
+        case.d, case.acts, case.names = {"started": 1000, "moves": 0}, {}, {"main": "main"}
+        case.rows = {"main": [{"type": "assistant", "requestId": "r", "timestamp": "1970-01-01T00:17:40Z"}]}   # 1060
+        procs = [{"pid": 5, "start": "x"}]
+        for rounds, says in ((range(1000, 1060, 2), []), ([*range(1000, 1020), *range(1040, 1060)], ["rig-a was not sampled"]),
+                             (range(1000, 1030), ["rig-a was not sampled"]), ([], ["rig-a was not sampled"])):
+            case.got = {"rig-a": {"rounds": list(rounds), "samples": [{"at": 1001, "procs": procs}], "transcript": None}}
+            why, _ = case.copies()
+            self.assertEqual(len(says), len(why), why)
+            self.assertTrue(all(w.startswith(s) for w, s in zip(why, says)), why)
 
     @unittest.skipUnless(C.LINUX, "a disk image on macOS")
     def test_a_disk_is_filled_by_what_is_held_and_given_back(self):
@@ -190,6 +234,8 @@ class Container(unittest.TestCase):
             self.assertIn("no route", got["failed"][0])
             there.update(box=True, stuck=True)
             self.assertEqual("the container", down()["failed"][-1])
+            with mock.patch.object(C, "stop", lambda root, name, wait=10: "process 5 could not be looked at"):
+                self.assertIn("the rig's sshd (process 5 could not be looked at)", down()["failed"])
             there.update(deaf=True)
             got = down()
             self.assertEqual("gone", got["sshd"])

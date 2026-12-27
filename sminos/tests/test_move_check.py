@@ -379,6 +379,8 @@ class Check(Stands):
                 "os": sys.platform, "trust": {t["path"]: True for t in obj.get("trust") or ()}, "clock": [now, now],
                 "system": check.system_here(), "shell": check.machine.shell({}), "git": "2.36.1", "ends_with_login": None,
                 "models": self.models, "set_up": {r: True for r in obj.get("set_up") or ()}, "settings": True, "config": True, **self.far}
+        if "git" not in obj["only"]:
+            got.pop("git")
         got["disk"] = {**dict.fromkeys(obj.get("paths") or (), next(iter(got["disk"].values()))), **got["disk"]}
         return got
 
@@ -704,6 +706,37 @@ class Check(Stands):
             self.far = {"route": {"via": via, "gateway": True, "account": ""}, "models": {**self.models, "names": []}}
             with mock.patch.object(check, "is_here", lambda host: is_here):
                 self.assertIn(says, " ".join(w["text"] for w in self.run_check()["warnings"] if w["code"] == "model-route"))
+                if via != "this machine":   # and both ends' settings name it alike
+                    with mock.patch.object(check, "route", lambda *_, via=via: {"via": via, "gateway": True, "account": ""}):
+                        got = " ".join(w["text"] for w in self.run_check()["warnings"] if w["code"] == "model-route")
+                        self.assertIn(says, got) if is_here else self.assertEqual(got, "")
+
+    def test_git_is_asked_for_where_the_session_has_a_repository(self):
+        asked = lambda: [o for o in self.asked if "git" in (o.get("only") or ())]  # noqa: E731
+        self.far = {"git": "2.30.0"}
+        self.assertEqual(self.refused(), ["git"])
+        for words, holds in (("fatal: detected dubious ownership in repository", True), ("fatal: not a git repository (or any of the parent directories): .git", False)):
+            with self.subTest(words):
+                self.program("git", "#!/bin/sh\necho '%s' >&2; exit 128\n" % words)
+                self.asked, self.plan = [], {**self.plan, "worktrees": []}
+                self.assertEqual((self.refused(), len(asked())), (["git"], 1) if holds else ([], 0))
+        for key in ("worktrees", "checkouts"):   # one it worked in, elsewhere than in its own folder
+            self.asked, self.plan = [], {"items": [], key: [{"path": "/x"}]}
+            self.assertEqual((self.refused(), len(asked())), (["git"], 1))
+        self.far = {"unread": {"git": "git there did not answer in time"}}
+        self.assertEqual([r["text"] for r in self.run_check()["refusals"]], ["beta could not say which git it has: git there did not answer in time."])
+
+    def test_a_git_that_is_slow_is_asked_again_and_is_not_none(self):
+        once = os.path.join(self.root, "asked")
+        with mock.patch.object(check, "FIRST_S", 0.5, create=True), mock.patch.object(check, "GIT_S", 6, create=True):
+            self.program("git", "#!/bin/sh\n[ -e '%s' ] || { touch '%s'; exec sleep 60; }\necho git version 2.40.1\n" % (once, once))
+            self.assertEqual(check.there({"only": ["git"]})["git"], "2.40.1")
+        with mock.patch.object(check, "FIRST_S", 0.2, create=True), mock.patch.object(check, "GIT_S", 0.5, create=True):
+            self.program("git", "#!/bin/sh\nexec sleep 60\n")
+            got = check.there({"only": ["git"]})
+            self.assertEqual((got.get("git"), got["unread"]), (None, {"git": "git there did not answer in time"}))
+        with mock.patch.object(check, "shell_path", lambda: "/nowhere"):
+            self.assertEqual(check.there({"only": ["git"]})["git"], "")
 
     def test_the_shell(self):
         zsh = {"named": "", "runs": "/bin/zsh"}

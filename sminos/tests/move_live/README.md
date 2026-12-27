@@ -43,6 +43,8 @@ before every command, the name short because of the sockets below it, and `machi
 - The model route is this person's, with 127.0.0.1 named as `host.docker.internal`; it is put into the container's memory at
   each `up`, and is in no image, argument or file on a disk. A container started without `up` has none.
 - The clock's zone is this machine's (`timezone`), so that a prompt scheduled by the clock is due when it was meant.
+- `back_timezone` (say `Pacific/Kiritimati`) gives what runs on this machine by way of the container's ssh another zone than the
+  machine's: a command left here is then followed as on a laptop that has travelled.
 - Not shown by it: systemd, another CPU, a real hub, distance.
 
 ## Commands

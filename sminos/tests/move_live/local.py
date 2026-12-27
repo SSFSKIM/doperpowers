@@ -340,15 +340,17 @@ def stop():
             said["engine"] = (p.stdout or p.stderr).strip()[-200:]
         except subprocess.TimeoutExpired:
             said["engine"] = "no answer"
-    for pid, start_ in procs + below + left_over():
-        C.end(pid, start_, 5)
+    ends = {(pid, start_): C.end(pid, start_, 5) for pid, start_ in procs + below + left_over()}
     for name in ("sampler", "daemon", "endpoint"):
         said[name] = C.stop(ROOT, name)
     for f in os.listdir(os.path.join(ROOT, "run")) if os.path.isdir(os.path.join(ROOT, "run")) else []:
         if f.endswith(".pid"):
             said[f[:-4]] = C.stop(ROOT, f[:-4])
-    for pid, start_ in left_over():
-        C.end(pid, start_, 3)
+    ends.update({(pid, start_): C.end(pid, start_, 3) for pid, start_ in left_over()})
+    unsure = ["%s (%s)" % (n, x) for n, x in said.items() if n != "engine" and x not in C.ENDED] + \
+        ["process %d (%s)" % (pid, x) for (pid, _), x in ends.items() if x not in C.ENDED]
+    if unsure:
+        said["failed"] = unsure
     t = table()
     said["left"] = [t[p][2][:120] for p, _ in left_over() if p in t]
     return said
@@ -443,16 +445,18 @@ def sampler():
 def sample():
     import http.client
     import socket
-    path = os.path.join(ROOT, "run", "samples.jsonl")
-    starts, last = {}, {}
+    path, last = os.path.join(ROOT, "run", "samples.jsonl"), {}
     while True:
         now, held = time.time(), {}
-        for rec, alive in C.sessions(ROOT):
-            sid, pid = rec.get("sessionId"), rec["pid"]
-            if not alive or not sid:
-                continue
-            starts.setdefault(pid, C.started(pid))
-            held.setdefault(sid, []).append({"pid": pid, "start": starts[pid], "status": rec.get("status")})
+        try:
+            for rec, alive in C.sessions(ROOT, 2):
+                sid, pid = rec.get("sessionId"), rec["pid"]
+                if alive and sid and (start := C.started(pid)):
+                    held.setdefault(sid, []).append({"pid": pid, "start": start, "status": rec.get("status")})
+            C.append(path, {"at": now, "session": None, "round": len(held)})     # what was seen in it is all there was
+        except (C.P.Refused, OSError):
+            time.sleep(0.2)
+            continue     # the judge misses the round (judge.GAP_S)
         for sid, procs in held.items():
             said = {}
             try:

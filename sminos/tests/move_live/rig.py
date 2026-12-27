@@ -142,9 +142,10 @@ def relay_start():
 
 
 def down(ms, wipe):
+    left = {}
     if len(ms) == len(C.machines()):
-        for name in ["relay"] + ["tunnel-%s" % m.key for m in ms]:
-            C.stop(C.LIVE, name)
+        left = {name: C.stop(C.LIVE, name) for name in ["relay"] + ["tunnel-%s" % m.key for m in ms]}
+        left = {name: said for name, said in left.items() if said not in C.ENDED}
 
     def boxed(m):
         """However far its `up` came, and whatever it answers now: the container and this machine's sshd go."""
@@ -155,7 +156,9 @@ def down(ms, wipe):
         except Exception as e:  # noqa: BLE001 — said, and the rest is done
             why = "what runs in it did not stop by itself: %s" % (str(e).strip().splitlines() or [type(e).__name__])[-1][:300]
         gone = container.down(m, wipe)
-        return {**said, **gone, **({"failed": [why] + gone.get("failed", [])} if why else {})}
+        if gone.get("container") == "gone":
+            said.pop("failed", None)     # what ran in it ended with it
+        return {**said, **gone, **({"failed": failed} if (failed := [why] * bool(why) + said.get("failed", []) + gone.get("failed", [])) else {})}
 
     def one(m):
         if m.rec.get("container"):
@@ -181,7 +184,7 @@ def down(ms, wipe):
             if wipe and not m.rec.get("container"):
                 m.sh("rmdir %s 2>/dev/null || true" % shlex.quote(m.live))
             subprocess.run(m.argv("")[:-2] + ["-O", "exit", m.host], capture_output=True)     # the kept connection
-    return out
+    return {**out, "here": {"failed": ["%s (%s)" % x for x in left.items()]}} if left else out
 
 
 def status(ms):
@@ -227,7 +230,9 @@ def main():
         out = each(ms.values(), lambda m: (put_rig(m), m.local("init"))[1])
     elif verb == "sync-plugin":
         def one(m):
-            m.local("stop", timeout=300)
+            said = m.local("stop", timeout=300)
+            if said.get("failed"):
+                return said
             return {**put_plugin(m, rest[0]), **m.local("start")}
         out = each(ms.values(), one)
         C.stop(C.LIVE, "relay")

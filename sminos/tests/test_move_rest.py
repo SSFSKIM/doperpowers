@@ -309,6 +309,21 @@ class Stop(Rig):
                 mock.patch.object(R, "tell_to_stop", side_effect=AssertionError("told")), self.assertRaisesRegex(R.Refused, "could not be frozen"):
             R.stop(self.session, self.op)   # a signal that did not take
 
+    def test_a_process_that_has_another_conversation_by_now_is_let_run_on(self):
+        """The mover died after it had noted the process and before it froze it; meanwhile the person opened another in the same one."""
+        send = P.send
+
+        def dies(p, sig, wait=0):
+            if sig == signal.SIGSTOP:
+                raise KeyboardInterrupt
+            return send(p, sig)
+        with mock.patch.object(P, "send", dies), self.assertRaises(KeyboardInterrupt):
+            R.stop(self.session, self.op)
+        with mock.patch.object(S, "running_now", lambda s: None), mock.patch.object(S, "absent_now", lambda s: True), \
+                mock.patch.object(self, "during_stop", side_effect=AssertionError("told")), self.assertRaisesRegex(R.Refused, "have the session still"):
+            R.stop(self.session, self.op)
+        self.assertNotIn(P._seen(self.engine.pid)[1], ("T", "Z"))
+
     def test_the_supervisor_is_told_nothing_of_a_job_that_another_has(self):
         engine, told = R.who(self.session)[1], []
         with mock.patch.object(self, "during_stop", lambda: told.append(1) or 0):
@@ -576,6 +591,23 @@ class AnothersPid(unittest.TestCase):
                 mock.patch.object(R, "HELPERS_S", 0):
             R._after(note)
         self.assertEqual(sent, {7, 8})
+
+    def test_a_helper_that_cannot_be_looked_at_is_not_told_as_ended(self):
+        note = {"session": "s", "record": "/nowhere/1.json", "rest": {"helpers": [{"pid": 7, "start": "then"}]},
+                "tree": [{"pid": 7, "parent": 1, "start": "then", "command": "server"}]}
+        for blind, ended, left in ((True, [], ["server"]), (False, ["server"], [])):   # for good, and until after SIGTERM, which it does not mind
+            sent, looks = [], []
+
+            def runs(p, wait=0, blind=blind, sent=sent):
+                if blind or not sent:
+                    raise P.Unknown("process 7 could not be looked at")
+                return signal.SIGKILL not in sent
+            with self.subTest(blind), mock.patch.object(P, "runs", runs), mock.patch.object(R, "HELPERS_S", 0), \
+                    mock.patch.object(R, "_until", lambda is_so, s, step=0: any(is_so() for _ in range(3))), \
+                    mock.patch.object(P, "send", lambda p, sig, wait=0, sent=sent: sent.append(sig)):
+                got = R._after(note)
+                self.assertEqual(([p["command"] for p in got["ended"]], [p["command"] for p in got["left"]]), (ended, left))
+                self.assertEqual(sent, [signal.SIGTERM, signal.SIGKILL])
 
 
 class Told(Rig):

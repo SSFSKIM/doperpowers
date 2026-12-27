@@ -766,6 +766,14 @@ def stop(session, op):
                 _thaw(op, note)
             raise Refused("the session's process could not be frozen")
         if not note.get("told"):
+            if not note.get("telling"):   # frozen, its record stays as it is: that it reads and names the session holds for every order from here on
+                try:
+                    is_its = has(session, engine)
+                except P.Unknown:
+                    is_its = False
+                if not is_its:
+                    _thaw(op, note)
+                    raise Refused("the session's process could not be seen to have the session still")
             if not note.get("telling") and time.time() > note["until"]:
                 _thaw(op, note)
                 raise Refused("the session was not stopped while its hold was sealed")
@@ -812,13 +820,20 @@ def is_listed(session, short):
         return True
 
 
+def has(session, p):
+    """Whether `p` surely runs and is the session's: the engine's record of that pid names the session, now. The process alone does not say it,
+    as another conversation may be opened in the same one."""
+    got = who(session)
+    return got is not None and got[1]["pid"] == p["pid"] and P.runs(p)
+
+
 def tell_to_stop(session, p, short):
     """The supervisor told to end the job of `p`, the session's process: every order of a move's that goes by the session's id. It falls on
-    whoever has the job, so it is given while `p` surely runs; or where `p` is gone and it is established that nobody has the session, whose
-    job the supervisor may be about to start again. Whether it was told, by the command's own answer: the job's state says nothing of it, an idle
+    whoever has the job, so it is given while `p` surely `has` the session; or where `p` is gone and it is established that nobody has it: that
+    is for a job which this move started or whose process it has just ended, and which the supervisor may be about to start again. Whether it was told, by the command's own answer: the job's state says nothing of it, an idle
     session's being `done` while its process runs on. False where it surely was not told, None where that cannot be known:
     the order may be waiting for the process then, which is not to run again."""
-    if not P.runs(p) and who(session) is not None:
+    if not has(session, p) and (P.runs(p) or who(session) is not None):
         return False
     try:
         r = subprocess.run(["claude", "stop", short], capture_output=True, text=True, errors="replace", timeout=STOP_S,
@@ -876,18 +891,19 @@ def _after(note):
         more = {p["pid"] for p in note["tree"] if p["parent"] in end} - end
         end, grown = end | more, bool(more)
     helpers = [p for p in note["tree"] if p["pid"] in end]
-    _until(lambda: not any(_there(p) for p in helpers), HELPERS_S, 0.25)
-    ended = [p for p in helpers if _there(p) is not False]
+    _until(lambda: all(_there(p) is False for p in helpers), HELPERS_S, 0.25)
+    late = [p for p in helpers if _there(p) is not False]
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        for p in ended:
+        for p in late:
             with contextlib.suppress(P.Unknown):
-                P.send(p, sig, 0)
-        if _until(lambda: not any(_there(p) for p in ended), 3, 0.1):
+                P.send(p, sig, 0.5)
+        if _until(lambda: all(_there(p) is False for p in late), 3, 0.1):
             break
+    left = [p for p in late if _there(p) is not False]
     with contextlib.suppress(OSError, ValueError):   # the process's record and what is named after it (its inbox's key)
         if S.json_at(note["record"]).get("sessionId") == note["session"]:
             for path in glob.glob(glob.escape(note["record"][:-len("json")]) + "*"):
                 os.unlink(path)
-    show = [{k: p[k] for k in ("pid", "command")} for p in ended]
-    return {"commands": [c for c in note["rest"].get("commands") or [] if _there(c) is not False], "ended": show,
-            "left": [{k: p[k] for k in ("pid", "command")} for p in ended + (note["rest"].get("unknown") or []) if _there(p) is not False]}
+    show = lambda ps: [{k: p[k] for k in ("pid", "command")} for p in ps]  # noqa: E731
+    return {"commands": [c for c in note["rest"].get("commands") or [] if _there(c) is not False], "ended": show([p for p in late if p not in left]),
+            "left": show(left + [p for p in note["rest"].get("unknown") or [] if _there(p) is not False])}
