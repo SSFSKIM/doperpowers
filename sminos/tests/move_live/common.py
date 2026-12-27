@@ -101,6 +101,12 @@ def started(pid):
         return ""
 
 
+def as_engine(pid):
+    """The process's start as the engine writes it in its record."""
+    return started(pid).rpartition(":")[2] if LINUX else time.strftime(
+        "%a %b %d %H:%M:%S %Y", time.gmtime(time.mktime(time.strptime(began(pid), "%a %b %d %H:%M:%S %Y"))))
+
+
 def began(pid):
     """When the process began, in ps's words; "" for none, and for a zombie."""
     p = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, env=PLAIN)
@@ -110,8 +116,10 @@ def began(pid):
 
 def is_process(rec):
     """Whether the engine's record names a process that runs now: the pid alone may be another's by now, so the start the
-    engine wrote (`procStart`, ps's own words, in UTC) is held against the one ps gives. A record that says none names
-    nothing."""
+    engine wrote (`procStart`: ps's own words, in UTC; on Linux the ticks since the boot) is held against what it is. A
+    record that says none names nothing."""
+    if LINUX:
+        return bool(rec.get("procStart")) and started(rec["pid"]).rpartition(":")[2] == rec["procStart"]
     try:
         said = calendar.timegm(time.strptime(rec.get("procStart") or "", "%a %b %d %H:%M:%S %Y"))
         return abs(said - time.mktime(time.strptime(began(rec["pid"]), "%a %b %d %H:%M:%S %Y"))) <= 2

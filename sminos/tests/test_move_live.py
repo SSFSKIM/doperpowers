@@ -36,10 +36,9 @@ class Processes(unittest.TestCase):
             self.assertTrue(name)
             time.sleep(1.1)
             self.assertEqual(name, C.started(p.pid))
-            at = time.gmtime(time.mktime(time.strptime(C.began(p.pid), "%a %b %d %H:%M:%S %Y")))
-            rec = {"pid": p.pid, "procStart": time.strftime("%a %b %d %H:%M:%S %Y", at)}
+            rec = {"pid": p.pid, "procStart": C.as_engine(p.pid)}
             self.assertTrue(C.is_process(rec))
-            self.assertFalse(C.is_process({**rec, "procStart": "Sat Jan 01 00:00:00 2022"}))
+            self.assertFalse(C.is_process({**rec, "procStart": "11" if C.LINUX else "Sat Jan 01 00:00:00 2022"}))
         finally:
             p.kill()
         C.until(lambda: not C.started(p.pid), 5, 0.05)

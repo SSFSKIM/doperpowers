@@ -18077,33 +18077,24 @@ def same_process(rec, fresh=False):
     offset away) to slip through, and a wrong guess only costs a failed socket
     connect. When either side cannot be parsed the check is skipped and the
     pid + socket rule decides.
+
+    On Linux the harness writes the start's clock ticks since the boot instead
+    (seen on 2.1.358, as /proc/<pid>/stat has them), which no setting of the
+    clock changes: held against the same number.
     """
+    said = rec.get("procStart")
+    if isinstance(said, str) and said.isdigit():
+        try:
+            return _start_ticks(rec.get("pid")) == int(said)
+        except (OSError, ValueError, IndexError, TypeError):
+            return True
     live = _parse_lstart(read_proc_start(rec.get("pid")) if fresh else proc_start(rec.get("pid")))
     recorded = _parse_lstart(rec.get("procStart"))
     if not live or not recorded:
         return True
     live_epoch = time.mktime(live)
     return any(abs(reading - live_epoch) <= 2
-               for reading in (time.mktime(recorded), calendar.timegm(recorded))) or _held_since_boot(rec)
-
-
-def _held_since_boot(rec):
-    """On Linux ps reckons a start from the wall clock: one set since (a host
-    that was suspended, a late time sync) makes every running engine's start
-    another than its record's, and each would read as ended. There the pid is
-    still the record's process where the inbox the record names, which is
-    named by the pid, is held by that pid, and the record was written since
-    this boot, whose pids it can mean."""
-    boot, written = _BOOT.get(PROC), rec.get("updatedAt") or rec.get("startedAt")
-    if sys.platform == "darwin" or boot is None or not isinstance(written, (int, float)) or written / 1000 < boot:
-        return False
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(2)
-        try:
-            s.connect(socket_path_of(rec))
-            return struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0] == rec.get("pid")
-        except OSError:
-            return False
+               for reading in (time.mktime(recorded), calendar.timegm(recorded)))
 
 
 def peer_live(rec):
