@@ -46,13 +46,14 @@ def finished(d):
 
 
 def settled(d):
-    """Nothing was written in any of its conversations for a while: what was sent last has been read."""
+    """Nothing was written in any of its conversations for a while: what was sent last has been read. sminos lets a burst of
+    messages in by 25 a minute, so with writers a minute says nothing yet."""
     ms = C.machines()
 
     def ask():
         seen = [x for x in (ms[k].local("look", d["session"]) for k in ("a", "b")) if x["loops"]]
         last = max((y["to"] for x in seen for y in x["loops"].values() if y["to"]), default=None)
-        return last and time.time() - judge.epoch(last) > 25
+        return last and time.time() - judge.epoch(last) > (75 if d.get("writers") else 25)
     return ask
 
 
@@ -278,7 +279,7 @@ def whole(a, ms, say):
             d = subject.load(d["run"])
     say("then: %s" % (C.until(finished(d), a.wait, 5) or "still at work after %d s" % a.wait))
     if a.writers:
-        C.until(settled(d), 240, 5)     # the last messages on their way
+        C.until(settled(d), 420, 5)     # the last messages on their way
     out = judge.judge(d, at, cut=[c for c in a.cut.split(",") if c])
     judge.show(d, out)
     C.write(os.path.join(C.LIVE, "out", d["run"] + ".json"), out)
