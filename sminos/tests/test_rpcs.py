@@ -3472,6 +3472,22 @@ class ChecksOnRl10(unittest.TestCase):
             self.assertEqual(self.r.query(rpc["opId"]),
                              {"state": "done", "outcome": rpcs.failed(code, why), **self.binding(sid)})
 
+    def test_s_a_send_that_entered_and_was_then_refused_is_no_longer_answered_entered(self):
+        """The same of one answered `entered` at once: the ledger's answer is
+        not repeated once the session said its words are not in."""
+        self.remote_mode()
+        sid = self.bridged.sid
+        self.mod.can({"interrupt.turn": True})
+        self.mod.deliver_as = "entered"
+        rpc = self.remote_sent(sid, "rewound past")
+        entered = rpcs.done({"entered": True, "uuid": self.mod.entered[-1]})
+        op, seq = rpc["opId"], self.seq_of(rpc)
+        self.assertTrue(wait_for(lambda: (self.collect(), op not in self.r.flight)[1], 10), "its worker done")
+        self.assertEqual(self.r.query(op)["outcome"], entered)
+        self.says(seq, "refused", reason="no longer in")
+        self.assertTrue(wait_for(lambda: self.fate_kept(sid, "refused", seq), 10))
+        self.assertEqual(self.r.query(op)["outcome"], rpcs.failed("refused-delivery", "no longer in"))
+
     def test_s_only_the_sends_own_event_says_it_entered(self):
         """Another seq, a log's delivery, a project's key or a row with no
         uuid says nothing of a send; nor does a session that is gone. The

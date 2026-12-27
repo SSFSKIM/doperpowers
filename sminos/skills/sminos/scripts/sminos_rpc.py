@@ -208,8 +208,8 @@ a `duplicate` to its fresh key fails `duplicate`. A claim left by a stop is
 answered from the child's kept answer, as a steer's is. A send answered
 `{submitted: true}` is asked of again (`query`; `sends-entered` in the hello
 says so): the child keeps the bridge's later word on its key, so the query's
-outcome is `{entered, uuid}` or the refusal once there is one
-(delivery_fate). The ledger's own entry stays as it was answered, and no
+outcome is `{entered, uuid}` or the refusal once there is one, and one that
+had entered is answered refused if it no longer is in (send_since). The ledger's own entry stays as it was answered, and no
 second `rpc-result` goes up.
 
 Checks 1-6 and the ledger's lookup run on the uplink's main thread, which
@@ -1112,7 +1112,7 @@ class Rpcs:
 
     def query(self, op, op_created=None, peer=None):
         """What became of an op (RL4's `query`; `peer` scopes to `peer:<ref>:<opId>`):
-        of a send answered `submitted`, what its session said since (send_since)."""
+        of a send its session took, the session's last word on it (send_since)."""
         key = scope_op(op, peer)
         with self.op_lock:
             if not self.ledger.readable():
@@ -2469,10 +2469,13 @@ def delivery_fate(out, kept, seq):
 
 
 def send_since(op, e, view):
-    """A query's answer (`view`) of the ledger's entry `e`, with a send left
-    `submitted` answered by what its session said since; as it was where the
-    child kept nothing of it, or is not one's that keeps it (an older one)."""
-    if view.get("outcome") != done({"submitted": True}) or e.get("rpc") != "send" or type(e.get("send_seq")) is not int:
+    """A query's answer (`view`) of the ledger's entry `e`, with a send its
+    session took answered by the session's last word on it: one left
+    `submitted`, and one that had entered, whose row an Esc may have rewound
+    past (bridge._refused). As it was where the child kept nothing of it, or
+    is an older one, which keeps none that entered."""
+    if (view.get("outcome") or {}).get("state") != "done" or e.get("rpc") != "send" \
+            or type(e.get("send_seq")) is not int:
         return view
     kept = bridge.load_kept(e["session"])
     fate = delivery_fate((kept.get("rpcs") or {}).get(op) or {}, kept, e["send_seq"])
