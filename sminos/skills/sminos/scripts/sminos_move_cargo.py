@@ -57,6 +57,7 @@ FAR = '"${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}"/moves/far cargo'
 WINDOW = 64 << 20       # bytes read and not yet gone
 BATCH, BATCH_BYTES = 400, 4 << 20
 STALL = 120             # seconds without a word from the far end, which says it is alive every ten
+OPENING = 60            # more for its first word: a new connection to a slow machine
 STUCK = 60              # and with its words, while it waits for ours and what is written here does not go: seen once, half
                         # way through 2 GB, both ssh processes well and nothing under way between them
 OLD, AGED = 14 * 86400, 3 * 86400   # a transcript older than OLD arrives as AGED: gzip jobs take the old, the engine restarts the young
@@ -78,7 +79,7 @@ class Far:
         self.cancelled, self.progress = cancelled or (lambda: False), progress
         self.cond = threading.Condition()
         self.out, self.waiting, self.n, self.held = queue.SimpleQueue(), {}, 0, 0
-        self.exc, self.sent, self.heard, self.closing, self.busy = None, 0, time.monotonic(), False, 0
+        self.exc, self.sent, self.heard, self.closing, self.busy = None, 0, time.monotonic() + OPENING, False, 0
         self.stuck = False
         self.read, self.writing, self.waited = 0, None, 0   # read here for it; since when a write has not returned; how long it has waited
         self.pool, self.rate = ThreadPoolExecutor(3), rate

@@ -116,7 +116,7 @@ TIMES = {
     "later": 300.0,          # when that one comes
     "slow": 86400.0,         # the slowest pace at which a machine that is away is told that a move is off
     "hub_wait": 3600.0,      # the hub's silence worth a word
-    "far": 120.0,            # one far verb
+    "far": 200.0,            # one far verb, a new connection to a slow machine (sminos_move_link.CONNECT) included
     "silence": 5.0,          # B's, before it is said to who looks on
     "keep": 7 * 86400.0,     # an undone move's journal once B has heard; and a move at B never offered to be proven
 }
