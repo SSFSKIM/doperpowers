@@ -3410,17 +3410,123 @@ class ChecksOnRl10(unittest.TestCase):
         self.assertEqual(self.outcome(rpc)["state"], "done")
         return rpc
 
+    # -- a send answered `submitted`, asked of again once the session said more (`sends-entered`)
+
+    def fate_kept(self, sid, fate, seq):
+        """What the child keeps of the send's key under `entered` or `refused`, or None."""
+        return next((r for r in rpcs.bridge.load_kept(sid).get(fate) or []
+                     if r["key"] == {"writer": rpcs.SEND_WRITER, "seq": seq}), None)
+
+    def left_submitted(self, sid, text):
+        """A send whose fate did not come in SEND_WAIT_S: (its RPC, its seq)."""
+        self.mod.deliver_as = None
+        with mock.patch.object(rpcs, "SEND_WAIT_S", 0.2):
+            rpc = self.remote("send", {"session": sid, "text": text})
+            self.assertEqual(self.outcome(rpc), rpcs.done({"submitted": True}))
+        self.assertTrue(wait_for(lambda: (self.collect(), rpc["opId"] not in self.r.flight)[1], 10), "its worker done")
+        return rpc, self.seq_of(rpc)
+
+    def says(self, seq, outcome, **fields):
+        """The mod's later word on a send's key."""
+        self.mod.post({"type": "delivered", "key": {"writer": rpcs.SEND_WRITER, "seq": seq}, "outcome": outcome,
+                       **fields})
+
+    def test_s_a_query_of_a_submitted_send_answers_that_it_entered_since(self):
+        """The query a device asks later answers the mod's later word, after a
+        restart too; the ledger keeps the answer it gave, and nothing keeps
+        the text."""
+        self.remote_mode()
+        sid = self.bridged.sid
+        text = "words that are kept nowhere"
+        rpc, seq = self.left_submitted(sid, text)
+        before = {"state": "done", "outcome": rpcs.done({"submitted": True}), **self.binding(sid)}
+        self.assertEqual(self.r.query(rpc["opId"]), before, "nothing known yet")
+        self.says(seq, "entered", uuid="row-1")
+        self.assertTrue(wait_for(lambda: self.fate_kept(sid, "entered", seq), 10))
+        after = {**before, "outcome": rpcs.done({"entered": True, "uuid": "row-1"})}
+        self.assertEqual(self.r.query(rpc["opId"]), after)
+        self.remote_mode()
+        self.assertEqual(self.r.query(rpc["opId"]), after, "after a restart too")
+        self.assertEqual(self.ledger()[rpc["opId"]]["outcome"], rpcs.done({"submitted": True}))
+        for path in (rpcs.bridge.kept_path(sid), os.path.join(os.environ["SMINOS_HOME"], "daemon", rpcs.LEDGER_FILE)):
+            with open(path) as f:
+                self.assertNotIn(text, f.read())
+
+    def test_s_a_query_of_a_submitted_send_answers_the_sessions_last_word(self):
+        """A row an Esc rewound past is given again: its new uuid is the
+        answer. One that could not be given again is `unconfirmed`, whatever
+        the mod says of it: the session may have read it before the Esc."""
+        self.remote_mode()
+        sid = self.bridged.sid
+        why = "the prompt queue was cleared"
+        for controls in ({"interrupt.turn": True}, None):
+            self.mod.can(controls)
+            rpc, seq = self.left_submitted(sid, "dropped later")
+            self.says(seq, "entered", uuid="row-1")
+            self.says(seq, "entered", uuid="row-2")
+            self.assertTrue(wait_for(lambda: (self.fate_kept(sid, "entered", seq) or {}).get("uuid") == "row-2", 10))
+            self.assertEqual(self.r.query(rpc["opId"])["outcome"], rpcs.done({"entered": True, "uuid": "row-2"}))
+            self.says(seq, "refused", reason=why)
+            self.assertTrue(wait_for(lambda: self.fate_kept(sid, "refused", seq), 10))
+            self.assertIsNone(self.fate_kept(sid, "entered", seq), "no longer in")
+            self.assertEqual(self.r.query(rpc["opId"]),
+                             {"state": "done", "outcome": rpcs.failed("unconfirmed", why), **self.binding(sid)})
+
+    def test_s_a_send_that_entered_and_was_then_refused_is_no_longer_answered_entered(self):
+        """The same of one answered `entered` at once: the ledger's answer is
+        not repeated once the session said its words are not in, nor are they
+        said never to have entered."""
+        self.remote_mode()
+        sid = self.bridged.sid
+        self.mod.can({"interrupt.turn": True})
+        self.mod.deliver_as = "entered"
+        rpc = self.remote_sent(sid, "rewound past")
+        entered = rpcs.done({"entered": True, "uuid": self.mod.entered[-1]})
+        op, seq = rpc["opId"], self.seq_of(rpc)
+        self.assertTrue(wait_for(lambda: (self.collect(), op not in self.r.flight)[1], 10), "its worker done")
+        self.assertEqual(self.r.query(op)["outcome"], entered)
+        self.says(seq, "refused", reason="no longer in")
+        self.assertTrue(wait_for(lambda: self.fate_kept(sid, "refused", seq), 10))
+        self.assertEqual(self.r.query(op)["outcome"], rpcs.failed("unconfirmed", "no longer in"))
+
+    def test_s_only_the_sends_own_event_says_it_entered(self):
+        """Another seq, a log's delivery, a project's key or a row with no
+        uuid says nothing of a send; nor does a session that is gone. The
+        child keeps the last ENTERED_KEPT."""
+        self.remote_mode()
+        sid = self.bridged.sid
+        rpc, seq = self.left_submitted(sid, "still waiting")
+        submitted = rpcs.done({"submitted": True})
+        far = seq + 100000   # above every seq this session's other sends take
+        self.says(far, "entered", uuid="another's")
+        self.says(seq, "entered")
+        self.says(seq, "held", hold="a dialog")
+        for key in ({"writer": "m1/x", "seq": seq}, {"project": "p", "writer": rpcs.SEND_WRITER, "seq": seq}):
+            self.mod.post({"type": "delivered", "key": key, "outcome": "entered", "uuid": "a log's"})
+        self.assertTrue(wait_for(lambda: self.fate_kept(sid, "entered", far), 10))
+        self.says(far + 1, "entered", uuid="the last")
+        self.assertTrue(wait_for(lambda: self.fate_kept(sid, "entered", far + 1), 10))
+        self.assertEqual([r["uuid"] for r in rpcs.bridge.load_kept(sid)["entered"]][-2:], ["another's", "the last"],
+                         "a log's deliveries take no place")
+        self.assertEqual(self.r.query(rpc["opId"])["outcome"], submitted)
+        for i in range(rpcs.bridge.ENTERED_KEPT):
+            self.says(far + 2 + i, "entered", uuid="r%d" % i)
+        self.assertTrue(wait_for(lambda: self.fate_kept(sid, "entered", far + 1 + rpcs.bridge.ENTERED_KEPT), 10))
+        self.assertEqual(len(rpcs.bridge.load_kept(sid)["entered"]), rpcs.bridge.ENTERED_KEPT)
+        with mock.patch.object(rpcs.bridge, "kept_path", return_value="/nonexistent/kept.json"):
+            self.assertEqual(self.r.query(rpc["opId"])["outcome"], submitted, "the session is gone")
+
     def test_s_a_send_claimed_before_a_stop_is_answered_from_the_childs_kept_answer(self):
         """The daemon stopped between the post and its answer: the child kept
         the bridge's answer under the op, so a restart answers `submitted`,
-        or `refused-delivery` when the child kept the engine's refusal of
-        that key; a claim the bridge never saw is `interrupted` once its
+        or the key's fate when the child kept one (`entered`, or the engine's
+        refusal as `refused-delivery`); a claim the bridge never saw is `interrupted` once its
         trace can no longer come."""
         sid = self.bridged.sid
         path = rpcs.bridge.endpoint(sid)
         now = time.time()
         base = rpcs.bridge.load_kept(sid)["delivered"].get(rpcs.SEND_WRITER, 0) + 10
-        cases = (("SSSSSSSSSSSSSSSSSSSSSA", base, "entered", rpcs.done({"submitted": True})),
+        cases = (("SSSSSSSSSSSSSSSSSSSSSA", base, None, rpcs.done({"submitted": True})),
                  ("SSSSSSSSSSSSSSSSSSSSSB", base + 1, "refused",
                   rpcs.failed("refused-delivery", "the session was stopped and nobody has sent input since")))
         for op, seq, fate, _ in cases:
@@ -3432,6 +3538,13 @@ class ChecksOnRl10(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(wait_for(lambda: (rpcs.bridge.load_kept(sid).get("rpcs") or {}).get(op), 10))
         self.assertTrue(wait_for(lambda: rpcs.bridge.load_kept(sid).get("refused"), 10))
+        op = "SSSSSSSSSSSSSSSSSSSSSD"
+        self.mod.deliver_as = "entered"
+        self.claim(op, "send", sid, now, send_seq=base + 3)
+        rpcs.control.post_command(path, {"op": "deliver", "key": {"writer": rpcs.SEND_WRITER, "seq": base + 3},
+                                         "text": "kept", "rpc": op})
+        self.assertTrue(wait_for(lambda: self.fate_kept(sid, "entered", base + 3), 10))
+        cases += ((op, base + 3, "entered", rpcs.done({"entered": True, "uuid": self.mod.entered[-1]})),)
         self.claim("SSSSSSSSSSSSSSSSSSSSSC", "send", sid, now, send_seq=base + 2)
         self.remote_mode()   # the restart
         frames = self.r.due({self.pid})
