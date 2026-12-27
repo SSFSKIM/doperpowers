@@ -115,6 +115,8 @@ class Fleet:
             for figure in ("cores", "gb"):
                 if type(k[figure]) not in (int, float) or not k[figure] > 0:
                     raise ValueError(f"kind {k['name']}: expected {figure}")
+            if k.get("spot", False) not in (True, False, "only"):
+                raise ValueError(f"kind {k['name']}: spot is true, false or \"only\"")
             if not k["places"] or not k["type"] or k["projects"] != "all" and not isinstance(k["projects"], list):
                 raise ValueError(f"kind {k['name']}: expected places, a type and projects")
         with self._tx():
@@ -247,7 +249,7 @@ class Fleet:
         spec = (self._one("SELECT * FROM kinds WHERE name=?", kind) or fail(404, "not-known", f"There is no kind {kind}."))["spec"]
         change = self._next_id()
         name = f"dcp-{kind}-{change}"
-        offers = [[place, spot] for spot in ([True, False] if spec.get("spot") else [False]) for place in spec["places"]]
+        offers = [[place, spot] for spot in {"only": [True], True: [True, False]}.get(spec.get("spot"), [False]) for place in spec["places"]]
         cloud = dict(account=spec["account"], place=offers[0][0], spot=offers[0][1], name=name, kind=kind, type=spec["type"])
         self._enter(name, spec, cloud)
         self._power(self._machine(name), "starting")
@@ -769,7 +771,7 @@ class Fleet:
                 if power.get("found") and c.get("type") and power["is"] != "gone" and power.get("priced") != now and power.get("ask_price", 0) <= self.clock():
                     kind = self._one("SELECT spec FROM kinds WHERE name=?", c.get("kind"))
                     spec = kind["spec"] if kind else {}
-                    found.append((m["name"], dict(type=c["type"], place=c["place"], spot=c.get("spot"), disk_gb=spec.get("disk_gb") or c.get("disk_gb"),
+                    found.append((m["name"], dict(type=c["type"], place=c["place"], spot=c.get("spot"), disk_gb=spec.get("disk_gb") or c.get("disk_gb") or (m["facts"] or {}).get("disk_gb"),
                                                   own=spec.get("price"))))
             return found
 
