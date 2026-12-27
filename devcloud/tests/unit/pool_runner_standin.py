@@ -113,7 +113,7 @@ class Coordinator(http.server.ThreadingHTTPServer):
                 if time.monotonic() > end:
                     raise AssertionError(f"waited {seconds} s for {name}; last heard: "
                                          f"{json.dumps(self.reports[-1]['attempts'] if self.reports else None)[:2000]}, of all "
-                                         f"{ {key: a['state'] for key, a in self.attempts.items()} }")
+                                         f"{ {key: (a['state'], a.get('why')) for key, a in self.attempts.items()} }")
                 self.changed.wait(0.1)
             return value
 

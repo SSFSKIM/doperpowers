@@ -186,6 +186,9 @@ class Store(fleet.Fleet):
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 if column.startswith("asked_"):
                     self.db.execute(f"UPDATE use_history SET {column}=(SELECT json_extract(submission,'$.needs.{column[6:]}') FROM jobs WHERE id=job)")
+                elif column == "exit":
+                    self.db.execute("UPDATE use_history SET exit=(SELECT json_extract(a.end,'$.exit') FROM attempts a JOIN jobs j ON j.id=a.job "
+                                    "AND j.attempt=a.attempt WHERE a.job=use_history.job)")
         self.kept = self.path / "kept"
         self.kept.mkdir(exist_ok=True)
         self.url = None         # where the outputs kept here are served
@@ -670,8 +673,9 @@ class Store(fleet.Fleet):
         if end["why"] not in wire.ENDS or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
-            if end["why"] == "room" and row["state"] != "queued":
-                return self._again(row, "It outgrew what runs of its name used, and its machine had no more memory: it gets all it asked for")
+            if end["why"] == "room":
+                return self._again(row, "It outgrew what runs of its name used, and its machine had no more memory: it gets all it asked for") \
+                    if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
             if state == "lost" and rebooted:
                 return self._again(row, "The machine restarted under it") if row["state"] != "queued" else None
@@ -955,7 +959,9 @@ class Store(fleet.Fleet):
         ids = [r["id"] for r in active]
         if active and (needs.get("alone") or any(n.get("alone") for n in limits)):
             return reason("alone", "Exclusive use.", host, ids)
-        if needs["gb"] + sum(n["gb"] for n in limits) > facts["gb"] - facts["reserve_gb"]:
+        kept = [needs["gb"] if d.reserve_gb is None else d.reserve_gb, *(
+            n["gb"] if (g := (r["grant_body"] or {}).get("reserve_gb")) is None else g for r, n in zip(active, limits))]
+        if sum(kept) > facts["gb"] - facts["reserve_gb"]:
             return reason("memory", "Memory reserved.", host, ids)
         if needs.get("gpu"):
             card = next((g for g in facts["gpus"] if g["index"] == d.gpu), None)

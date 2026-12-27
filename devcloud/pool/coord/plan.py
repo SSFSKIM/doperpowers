@@ -31,6 +31,7 @@ class _Forecast:
                 shares[key].append(run.gpu)
         self.length = {k: max(1, median(v)) for k, v in lengths.items()}
         self.runs = {k: sorted(v) for k, v in lengths.items()}
+        self.mean = {k: mean(v) for k, v in lengths.items() if isinstance(k, str) and len(v) >= 3}
         # A single unusually busy run shouldn't make a job exclusive.
         # Give the prior the weight of three observations.
         self.used, self.usual = {}, {}
@@ -40,12 +41,12 @@ class _Forecast:
             if run.asked_gb and run.asked_cores and len(projects[run.project]) < 200:
                 projects[run.project].append((run.gb / run.asked_gb, run.cores / run.asked_cores))
         for key, runs in names.items():
-            if sum(r.exit in (0, None) for r in runs) >= KNOWN:
+            if sum(r.exit == 0 for r in runs) >= KNOWN:
                 self.used[key] = max(r.gb for r in runs[:LAST]) * 1.25 + .25, median(r.cores for r in runs[:LAST]) * 1.2
         for project, ratios in projects.items():
             if len(ratios) >= COMMON:
                 gb, cores = (sorted(x) for x in zip(*ratios))
-                self.usual[project] = gb[len(gb) * 9 // 10] * 1.1, cores[len(cores) * 3 // 4]
+                self.usual[project] = max(.05, gb[len(gb) * 9 // 10] * 1.1), cores[len(cores) * 3 // 4]
         self.gpu = {k: (median(v) * len(v) + 3 * GPU_PRIOR) / (len(v) + 3) for k, v in shares.items()}
 
     def estimate(self, job):
@@ -55,8 +56,7 @@ class _Forecast:
         if not seconds:
             # A limit is there for the worst case: Palladion's were some twenty times what the jobs took. And of what isn't known the
             # mean, not the median: a few long ones are what a slow machine would cost.
-            runs = self.runs.get(key[0], ())
-            usual = mean(runs) if len(runs) >= 3 else None
+            usual = self.mean.get(key[0])
             seconds = min(usual, limit) if usual and limit else usual or limit or self.length.get(key[0], 120)
         # Limit only the forecast: even a finite time limit can round to an empty
         # span or overflow on a busy host when multiplied by the slowdown.
@@ -69,8 +69,8 @@ class _Forecast:
         needs = job.submission["needs"]
         gb, cores = self.used.get(key) or [part * needs[k] for part, k in zip(self.usual.get(key[0], (1, 1)), ("gb", "cores"))]
         if job.state != "queued":
-            gb = job.reserve_gb or needs["gb"]
-        return needs["gb"] if job.full else min(needs["gb"], gb), min(needs["cores"], max(.25, cores))
+            gb = needs["gb"] if job.reserve_gb is None else job.reserve_gb
+        return needs["gb"] if job.full else min(needs["gb"], max(.25, gb)), min(needs["cores"], max(.25, cores))
 
     def left(self, q, machine, elapsed):
         """How much longer a job runs that has run for `elapsed`: as those did that ran longer than that. Lengths are spread so widely

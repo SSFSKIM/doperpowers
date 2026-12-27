@@ -372,11 +372,14 @@ class Life(Fleet):
         job = self.submit(name="hog", needs=dict(cores=1, gb=8), on=None)
         with mock.patch.dict(UP, reserves=True):
             self.go(80)
-            [g] = self.wait(self.machine()["name"])["grants"]
+            beside = self.submit(name="hog", needs=dict(cores=1, gb=8), on=None)        # 16 GB of limits where jobs have 14
+            self.assertEqual(self.states(beside), ["granted"])
+            self.store.cancel(beside)
+            g = next(g for g in self.wait(self.machine()["name"])["grants"] if g["job"] == job)
             self.assertEqual((g["reserve_gb"], g["submission"]["needs"]["gb"]), (2.75, 8))
             self.go(5, attempt(g))
             self.go(5, ended(g, why="room"))
-            [again] = self.wait(self.machine()["name"])["grants"]
+            again = next(g for g in self.wait(self.machine()["name"])["grants"] if g["job"] == job)
         self.assertEqual((again["job"], again["attempt"], again["reserve_gb"]), (job, 2, 8))
 
     def test_a_machine_that_comes_back_and_ends_its_job_as_interrupted_counts_once(self):

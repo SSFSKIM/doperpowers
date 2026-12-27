@@ -5,7 +5,6 @@ job left running. It needs neither the runner nor the network. The job is held b
 attempt has a systemd unit; elsewhere it is watched, and an overrun is ended when a look finds it."""
 
 import ctypes
-import math
 import os
 import pathlib
 import select
@@ -66,7 +65,7 @@ class Group:
         stat = self.table("memory.stat")
         return sum(stat.get(k, 0) for k in ("anon", "shmem", "slab_unreclaimable", "kernel_stack", "pagetables")) / procs.GB
 
-    def cap(self):
+    def bound(self):
         return int((self.at / "memory.max").read_text()) / procs.GB
 
     def over(self, limit):
@@ -132,9 +131,6 @@ class Watched:
         self.size = sum(procs.each(procs.gb, self.pids()).values())
         return self.size
 
-    def cap(self):
-        return math.inf
-
     def over(self, limit):
         return "memory" if self.size > limit and sum(procs.each(procs.exact_gb, self.family.known).values()) > limit else ""
 
@@ -163,8 +159,10 @@ class Supervisor:
         self.box = None
         if plan["unit"]:
             try:
-                self.box = Group(plan["gb"])
+                self.box = Group(plan.get("bound_gb") or plan["gb"])
             except OSError as error:
+                if plan.get("bound_gb"):    # it may have only a part of its limit here, and nothing would hold it to that
+                    self.told = "room"
                 print(f"no control group for the job, so it is watched: {error}", file=sys.stderr, flush=True)
         self.box = self.box or Watched(plan["mark"], at, self.start)
         record.replace(at / "box.json", {"group": str(self.box.at) if isinstance(self.box, Group) else None})
@@ -230,7 +228,7 @@ class Supervisor:
                     print(f"measuring: {error}", file=sys.stderr, flush=True)
                 sample_at = now + max(self.box.sample_s, 25 * (time.monotonic() - now))
             if not self.told:
-                if over := self.box.over(self.plan["gb"]):
+                if over := self.over():
                     self.told = over
                     self.box.kill()           # at once: it is others' memory
                     kill_at = now + 1
@@ -247,6 +245,17 @@ class Supervisor:
                 os.read(self.waker, 4096)
             except BlockingIOError:
                 pass
+
+    def over(self):
+        """Why its memory ended it, or nothing. `room`: not for its own limit, but for a lower bound, since the runner had no more to
+        give (loop.share_memory)."""
+        over = self.box.over(self.plan["gb"])
+        if over == "memory":
+            bound = self.box.bound() if isinstance(self.box, Group) else self.plan["gb"]
+            self.peak = max(self.peak, bound)
+            if int(bound * procs.GB) < int(self.plan["gb"] * procs.GB):
+                return "room"
+        return over
 
     def reap(self, main):
         found = None
@@ -307,12 +316,7 @@ class Supervisor:
         why = self.told or "exit"
         try:
             self.cpu = max(self.cpu, self.box.cpu_s())
-            over = self.box.over(self.plan["gb"])
-            if over == "memory":
-                cap = self.box.cap()
-                if cap < self.plan["gb"] * .99:     # not the job's own limit: the runner had no more to give (loop.share_memory)
-                    over = "room"
-                self.peak = max(self.peak, cap)
+            over = self.over()
             why = over if over and why == "exit" and status else why
         except OSError:
             pass

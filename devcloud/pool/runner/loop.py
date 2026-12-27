@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import queue
+import re
 import secrets
 import shutil
 import stat
@@ -76,7 +77,8 @@ class Attempt:
     @property
     def reserve_gb(self):
         """The memory kept for it, which its limit may be above."""
-        return self.grant.get("reserve_gb") or self.asked["needs"]["gb"]
+        kept = self.grant.get("reserve_gb")
+        return self.asked["needs"]["gb"] if kept is None else kept
 
     @property
     def use(self):
@@ -111,7 +113,7 @@ class Runner:
         self.alone = self.take_store()
         self.lock = threading.RLock()       # the attempts' states, the workspaces' holders, the generation
         self.news = threading.Event()       # something to report
-        self.room_lock, self.awake_lock, self.awake_on = threading.Lock(), threading.Lock(), None
+        self.room_lock, self.awake_lock, self.memory_lock, self.awake_on = threading.Lock(), threading.Lock(), threading.Lock(), None
         self.replays, self.due = set(), queue.SimpleQueue()       # attempts whose logs wait to be sent again, or are being sent
         self.strangers, self.strangers_told = {}, True            # outputs asked for of attempts that are forgotten here
         self.server, self.holder, self.sleepy = None, None, ""
@@ -385,7 +387,7 @@ class Runner:
                 self.input(a, given)
         self.changed(a, "")
         plan = self.plan(a)
-        self.check(a)
+        plan["bound_gb"] = self.check(a)
         with self.lock:
             if a.stopped.is_set():
                 raise Stopped()
@@ -507,7 +509,7 @@ class Runner:
                 "workspace": a.workspace.id, "origin": a.origin, "outputs": said["outputs"]}
 
     def check(self, a):
-        """The last word on whether it starts here now."""
+        """The last word on whether it starts here now. Answers with the memory it may have at first, where that is less than its limit."""
         closed = self.closed()
         if closed:
             raise Refused(closed)
@@ -520,6 +522,7 @@ class Runner:
             if refusal:
                 raise refusal
             a.placed = True
+            return self.share_memory(a)
 
     def no_room(self, a):
         needs, card = a.asked["needs"], a.grant.get("gpu")
@@ -531,6 +534,8 @@ class Runner:
         most = self.facts["gb"] - self.facts["reserve_gb"]
         if needs["gb"] > most:
             return Refused(f"it wants {needs['gb']:g} GB and this machine gives jobs {most:.0f}", job_fault=True)
+        if a.reserve_gb < needs["gb"] and not self.facts["reserves"]:
+            return Refused("it is to have less memory than it may use, and this machine can't hold it to that")
         mine, promised = a.reserve_gb, sum(x.reserve_gb for x in others)
         if promised + mine > most:
             return Refused(f"no memory: {promised:g} of the {most:.0f} GB for jobs are promised")
@@ -942,28 +947,37 @@ class Runner:
             looks += 1
             time.sleep(wire.REPORT_S / 3)
 
-    def share_memory(self):
+    def share_memory(self, new=None):
         """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. So a job may grow by its
         part of what is free now and kept for nobody, and one that wants more ends for it, not its neighbour: the coordinator runs
-        it again with its whole limit kept."""
-        jobs = [a for a in list(self.attempts.values()) if a.placed]
-        free = machine.free_gb() - self.facts["reserve_gb"] / 2 - sum(max(0.0, a.reserve_gb - a.use["gb"]) for a in jobs)
-        beyond = [a for a in jobs if a.state == "running" and a.reserve_gb < a.asked["needs"]["gb"]]
-        for a in beyond:
-            group = (record.read(a.at / "box.json") or {}).get("group")
-            if not group:
-                continue
-            cap = max(a.reserve_gb, a.use["gb"] * 1.02 + .1) + max(0.0, free) / len(beyond)
-            try:
-                at = pathlib.Path(group) / "memory.max"
-                old = int(at.read_text()) / procs.GB
-                if free > 2:        # the files it read count in the kernel's figure, and are thrown out only when there is need
-                    cap = max(cap, int(at.with_name("memory.current").read_text()) / procs.GB)
-                cap = min(a.asked["needs"]["gb"], cap)
-                if abs(cap - old) > .01 * old:
-                    at.write_text(str(int(cap * procs.GB)))
-            except (OSError, ValueError):
-                pass            # it has just ended
+        it again with its whole limit kept. Answers with the bound `new` starts under; the others give back first what it needs."""
+        with self.memory_lock:
+            jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new] + ([new] if new else [])
+            uses = {a: a.use["gb"] for a in jobs}
+            free = machine.free_gb() - self.facts["reserve_gb"] / 2 - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs)
+            beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < a.asked["needs"]["gb"]]
+            moves, bound = [], None
+            for a in beyond:
+                limit = int(a.asked["needs"]["gb"] * procs.GB)
+                cap = min(limit, int((max(a.reserve_gb, uses[a]) + max(0.0, free) / len(beyond)) * procs.GB))
+                if a is new:
+                    bound = cap / procs.GB
+                    continue
+                group = (record.read(a.at / "box.json") or {}).get("group")
+                try:
+                    at = pathlib.Path(group or "/nowhere") / "memory.max"
+                    old = int(at.read_text())
+                    killed = re.search(r"^oom_kill [1-9]", at.with_name("memory.events").read_text(), re.M)     # its end says under which bound
+                    if not killed and (abs(cap - old) > .01 * old or cap == limit != old):
+                        moves.append((cap - old, at, cap))
+                except (OSError, ValueError):
+                    pass            # it has just ended, or not begun
+            for _, at, cap in sorted(moves, key=lambda move: move[0]):
+                try:
+                    at.write_text(str(cap))
+                except OSError:
+                    pass
+            return bound
 
     def ballast(self):
         path, free = self.store / "ballast", machine.disk_free(self.base)
