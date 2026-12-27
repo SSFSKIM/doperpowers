@@ -416,6 +416,21 @@ class SubagentMessagingTests(unittest.TestCase):
         sminos.forget_caches()
         self.assertEqual([e["to"][0]["agent"] for e in sminos.log_read(self.proj) if e["kind"] == "say"], ["a_one"])
 
+    def test_a_subagent_message_a_moving_session_held_is_pending_when_the_send_runs_out_of_time(self):
+        """Its session stands still for a move: the bridge took nothing, the fence is gone and a later pass sends it."""
+        s_alice, s_bob = "11111111-1111-4111-8111-111111111115", "22222222-2222-4222-8222-222222222226"
+        self.add_live_session(self.proj, s_alice, "alice")
+        self.add_live_session(self.proj, s_bob, "bob")
+        self.add_bridge(s_alice, lambda _req: (200, {"ok": False, "code": "moving", "error": "it is being moved"}))
+        ev = sminos.log_append(self.proj, sminos.writer_id(s_bob), "say", **{
+            "from": "bob", "to": [{"session": s_alice, "alias": "alice", "agent": "a_one"}], "text": "hello"})
+        bound = sminos.SayBound([], sminos._SayTrack(), time.time() + 600)
+        with mock.patch.dict(sminos.SAY_TO, bound=bound), self.assertRaises(sminos.PushHeld):
+            control.deliver_agent(s_alice, "a_one", "hello", self.proj, ev)
+        bound.end()
+        self.assertEqual(bound.fenced, set())
+        sminos.delivered_handoff(self.proj, s_alice, sminos.position(ev), ev["seq"], "sent?")   # no fence stands in its way
+
     def test_crash_after_pre_handoff_fence_recovers_as_uncertain_without_resending(self):
         s_alice = "11111111-1111-4111-8111-111111111113"
         s_bob = "22222222-2222-4222-8222-222222222224"
