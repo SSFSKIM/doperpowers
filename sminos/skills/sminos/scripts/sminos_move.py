@@ -167,11 +167,7 @@ def move(a):
         raise Refused("%s does not reach this machine as %r" % (to, a.ssh_back))
     parts = W.load_parts()
     folders = {"with": [os.path.abspath(p) for p in a.include], "without": [os.path.abspath(p) for p in a.exclude]}
-    report = parts.check.run(who["session"], to, link, parts, say, folders=folders)
-    if not back:
-        report["warnings"].append({"code": "back", "text": (
-            "%s cannot reach this machine by ssh: files that stay here cannot be read from there, and the session can "
-            "only move while no background command of its own runs. `--ssh-back <host>` names a way." % to)})
+    report = parts.check.run(who["session"], to, link, parts, say, folders=folders, back=back)
     if a.check or report["refusals"]:
         print(json.dumps({**report, "back": back}) if a.json else parts.check.words(report))
         return 1 if report["refusals"] else 0
@@ -277,7 +273,7 @@ def cmd_moves(a):
         elif a.moves_op == "clean":
             print(clean(a.op))
         else:
-            rows = [shown(r) for r in J.records()]
+            rows = [shown(r) for r in J.records(lambda op, e: print("sminos: move %s: %s" % (op, e), file=sys.stderr))]
             if a.json:
                 print(json.dumps(rows))
             else:
@@ -330,8 +326,13 @@ def clean(op):
     if fd is None:
         raise Refused("a worker is at that move: try again in a moment")
     try:
-        got = W.load_parts().cargo.clean(op, kept=True) or {}
-        J.forget(op)
+        with J.admission(rec["session"]):   # a move that brings it back lays it down on the very files that are removed here
+            parts = W.load_parts()
+            mark = parts.home.marked(rec["session"])
+            if (mark.get("state"), mark.get("op")) != ("away", op):
+                raise Refused("%s is here again, or has moved since: what lies here is no copy that this move left" % rec["alias"])
+            got = parts.cargo.clean(op, kept=True) or {}
+            J.forget(op)
     finally:
         os.close(fd)
     stays = ["%s %s" % tuple(x) for x in got.get("stays") or ()]

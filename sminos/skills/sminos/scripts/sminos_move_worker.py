@@ -100,6 +100,8 @@ TIMES = {
     "proof_age": 30.0,       # the oldest proof a commit rests on
     "proof_every": 5.0,      # B's proof looked at again while it waits
     "start_wait": 180.0,     # from the engine's start to the gate's word
+    "torn_wait": 10.0,       # how long a record of the engine's that does not read is looked at again
+    "stall_left": 45.0,      # before the engine ends a held agent for standing still, what a stop or a letting go takes
     "launch_wait": 30.0,     # a start cut short with its worker: its process may come up this long after it began at least
     "launch_limit": 360.0,   # and this long at most, while the launcher that worker left behind still runs
     "ready_wait": 600.0,     # B gated without a word
@@ -131,12 +133,12 @@ SOURCE_CALLS = (
     "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send", "link.place",
     "link.committed", "home.transfer", "home.transferred", "cargo.settle", "rest.thaw", "rest.release", "home.release",
     "cargo.unfence", "home.retake", "tell", "link.undone")
-BRING_UP_CALLS = ("cargo.fresh", "engine.prepare", "gate.write", "gate.age", "engine.start", "gate.open")
+BRING_UP_CALLS = ("cargo.fresh", "engine.prepare", "gate.write", "gate.age", "engine.start", "gate.open", "gate.settle")
 DESTINATION_CALLS = ("cargo.place", "cargo.verify", "home.install", "home.arrived", "cargo.settle", "engine.end",
                      "gate.clear", "home.uninstall", "cargo.take_back")
 J.declare(*("a.call.%s" % c for c in SOURCE_CALLS + BRING_UP_CALLS),
           *("b.call.%s" % c for c in DESTINATION_CALLS + BRING_UP_CALLS))
-J.declare_writes(J.SOURCE, "asking", "launching", "launched", "opening", "did-back", "did-opened", "did-revived", "did-tell", "did-peer", "did-word",
+J.declare_writes(J.SOURCE, "asking", "launching", "launched", "opening", "did-back", "did-opened", "did-revived", "did-tell", "did-peer", "did-sure", "did-word",
                  "did-transfer", "did-live", "did-hub", "park")
 J.declare_writes(J.DESTINATION, "placing", "did-placed", "launching", "launched", "opening", "did-opened", "did-revived", "parked", "failure", "park")
 
@@ -307,7 +309,8 @@ class Worker:
     def here(self):
         """The session's process on this machine now, None for none, and whether this move started it: the one its last
         start left, the one a start came to whose worker did not live to note it (waited for while it may still come),
-        or the engine's own second start of that job. Only a background job is ever this move's."""
+        or the one the engine's supervisor put in its place, by the supervisor's own mark of the launch (`run`), which
+        a later resume of the same job does not have. Only a background job is ever this move's."""
         began = self.rec.get("launching")
         while True:
             now, mine = self.P.engine.running(self.s), self.rec.get("launched")
@@ -324,26 +327,40 @@ class Worker:
                 self.j.save("launched", launched=None, launching=None)
             return None, False
         if mine and (now["pid"], now["start"]) == (mine["pid"], mine["start"]):
+            if now.get("run") and not mine.get("run"):
+                self.j.save("launched", launched=now)
             return now, True
-        since = began and began["at"] - 1 or mine and now["short"] == mine["short"] and mine["at"]
-        if since and now["short"] and now["at"] >= since:
+        if now["short"] and (now["at"] >= began["at"] - 1 if began else mine and mine.get("run") and now.get("run") == mine["run"]):
             self.j.save("launched", launched=now, launching=None)
             return now, True
         return now, False
 
     def end(self):
-        """The process this move started ended; any other is left alone."""
+        """The process this move started ended; any other is left alone, whatever has the session from now on too."""
         now, ours = self.here()
         if ours:
             self.call("engine.end", self.s, now)
+            self.other()
+            self.j.save("launched", launched=None, launching=None)
+
+    def other(self):
+        """The process that has the session, None once it is established that none has (the engine's records are read whole).
+        A record that does not read is looked at again for a while, and is Refused then: it may be the session's."""
+        until = time.monotonic() + TIMES["torn_wait"]
+        while not self.P.engine.absent(self.s):
+            now = self.P.engine.running(self.s)
+            if now is not None:
+                return now
+            if time.monotonic() > until:
+                raise Refused("whether a process has the session open cannot be told yet")
+            time.sleep(min(TIMES["poll"], 0.5))
+        return None
 
     def nobody(self):
-        """Refused while a process has the session here, or while that cannot be told (the engine's records are read whole)."""
-        now, _ = self.here()
+        """Refused while a process has the session here. Asked right before what would pull the ground from under one."""
+        now = self.here()[0] or self.other()
         if now is not None:
             raise Refused(stranger(now))
-        if not self.P.engine.absent(self.s):
-            raise Refused("whether a process has the session open cannot be told yet")
 
     def went_on(self):
         """Whether the session may have gone on behind this move's gate: the gate's own state, not the intent to open it.
@@ -363,23 +380,24 @@ class Worker:
         s, op, opening = self.s, self.op, self.went_on()
         now, ours = self.here()
         if now is not None:
-            proof = self.P.gate.proof(s, op) or {}
-            if ours and proof.get("holds") or opening and proof.get("open"):
+            proof = self.answer(opening) if ours or opening else {}
+            if ours and proof.get("holds") or proof.get("open"):
                 return proof
             if not ours:
                 raise Refused(stranger(now))
             self.end()
+        self.nobody()
         if not opening:
             self.call("cargo.fresh", s, op)
             self.before_start(plan, options)
-        self.call("engine.prepare", s, options, None if opening else launch.get("wakeup"))
+        self.call("engine.prepare", s, None if opening else options, None if opening else launch.get("wakeup"))
         self.call("gate.write", s, op, plan)
         self.call("gate.age", s)
         self.j.save("launching", launching={"at": time.time()}, launched=None)
         try:
             got = self.call("engine.start", s, launch["cwd"], launch["settings"])
         except Refused:
-            if self.P.engine.running(s) is None:   # the start is over, and came to nothing
+            if self.P.engine.absent(s):   # the start is over, and came to nothing
                 self.j.save("launched", launched=None, launching=None)
             raise
         itself = got.get("session") == s
@@ -387,15 +405,25 @@ class Worker:
         if not itself:
             raise Refused("the engine started another session (%s) in place of this one"
                           % str(got.get("session") or got.get("short") or "?")[:8])
-        until = time.monotonic() + TIMES["start_wait"]
+        proof = self.answer(opening)
+        if proof.get("holds") or proof.get("open"):
+            print("%s it %s" % (time.strftime("%H:%M:%S"), "holds" if proof.get("holds") else "goes on"), flush=True)
+            return proof
+        self.end()
+        raise Refused(proof.get("why") or "the session came up and was not held back until the move is decided")
+
+    def answer(self, opening):
+        """The word of the process that runs now, that it is held or (`opening`) at work, or what it says instead. One that
+        is coming up is given its time, and one that says nothing as long again: silence is no answer."""
+        began = time.time()
         while True:
-            proof = self.P.gate.proof(s, op) or {}
-            if proof.get("holds") or opening and proof.get("open"):
-                print("%s it %s" % (time.strftime("%H:%M:%S"), "holds" if proof.get("holds") else "goes on"), flush=True)
+            proof, now = self.P.gate.proof(self.s, self.op) or {}, self.P.engine.running(self.s)
+            if not opening:
+                proof.pop("open", None)
+            if proof.get("holds") or proof.get("open") or now is None:
                 return proof
-            if time.monotonic() > until or not self.P.engine.running(s):
-                self.end()
-                raise Refused(proof.get("why") or "the session came up and was not held back until the move is decided")
+            if time.time() - (began if proof.get("silent") else now["at"]) > TIMES["start_wait"]:
+                return proof
             time.sleep(min(TIMES["poll"], 0.5))
 
     def before_start(self, plan, options):
@@ -421,13 +449,19 @@ class Worker:
                               "it does not show yet that each of its agents goes on")
             time.sleep(TIMES["poll"])
 
+    def all_revived(self):
+        """The word that every agent goes on, or is named missing, and the gate told that it was heard: until then a new
+        process of the session brings the agents back once more, and from then on it is any other."""
+        got = self.revival("done")
+        self.call("gate.settle", self.s, self.op)
+        return got
+
     def settled(self, remote):
         """What the move put or left here written down for a later one. Its failure costs that one a refusal, and holds
         nothing up."""
         try:
             self.call("cargo.settle", self.op, remote)
-        except (Exception, SystemExit) as e:  # noqa: BLE001
-            self.j.reload()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — it writes no journal, and what this step found is still to be noted
             self.j.problem("the record for a move back: %s" % words_of(e))
 
 
@@ -445,6 +479,10 @@ def judged(proof, session, last, options):
         return "it is not held back"
     if proof.get("last") != last:
         return "its conversation ends elsewhere"
+    return other_options(proof, options)
+
+
+def other_options(proof, options):
     for k, want in options.items():
         got = (proof.get("options") or {}).get(k)
         if got != want:
@@ -540,8 +578,7 @@ class Source(Worker):
         self.stopped()
         j.to("stopped")
         moved = self.call("cargo.fence", s, op)
-        if self.P.engine.running(s):
-            raise Refused("something started the session again while it was being moved")
+        self.nobody()
         tasks = (self.call("home.export", s, op, transcripts=moved) or {}).get("open_tasks") or []
         sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
         self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there())
@@ -602,11 +639,13 @@ class Source(Worker):
             if self.at_rest():
                 return
             # The engine keeps a last row to itself at times, until something later is written: nothing but a step of the
-            # session's brings it out, and a session held for it would stand still for as long as it is.
+            # session's brings it out, and a session held for it would stand still for as long as it is. And it ends an
+            # agent that has stood still for its time, which is lost then: a step starts that time anew.
             still = (still or time.monotonic()) if self.unwritten else None
-            if still and time.monotonic() - still > TIMES["write_wait"]:
+            if self.stalling or still and time.monotonic() - still > TIMES["write_wait"]:
                 if tries == HOLDS:
-                    raise Refused("the last rows of its conversation did not reach the disk")
+                    raise Refused("an agent of it had stood still for as long as the engine lets one" if self.stalling else
+                                  "the last rows of its conversation did not reach the disk")
                 self.lease.end()
                 self.call("rest.release", self.s, self.op)
                 time.sleep(TIMES["again"])
@@ -615,15 +654,16 @@ class Source(Worker):
             time.sleep(TIMES["poll"])
 
     def at_rest(self):
-        """The session as it stands at rest, or None while it does not."""
+        """The session as it stands at rest, or None while it does not, or no longer may."""
         self.lease.check()
         got = self.P.rest.state(self.s, self.op) or {}
         waits = got.get("waits_for") or ()
         self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
+        self.stalling = bool(got.get("stall_at")) and time.time() > got["stall_at"] / 1000 - TIMES["stall_left"]
         self.say_waits(got, waits)
         if got.get("cannot"):
             raise Refused(got["cannot"])
-        if not got.get("at_rest"):
+        if not got.get("at_rest") or self.stalling:
             return None
         standing, peer = got.get("commands") or [], self.rec["peer"]
         if standing and not peer.get("back"):
@@ -658,7 +698,8 @@ class Source(Worker):
                 self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
             got = self.at_rest()
             if got is None:
-                print("%s it moved again before the stop: waited for" % time.strftime("%H:%M:%S"), flush=True)
+                print("%s it %s before the stop: waited for" % (
+                    time.strftime("%H:%M:%S"), "has an agent that stood still for long" if self.stalling else "moved again"), flush=True)
                 self.come_to_rest()
                 continue
             J.put(J.files(op, "rest.json"), got)
@@ -681,14 +722,17 @@ class Source(Worker):
 
     def stopped(self):
         """What the stop found and left: how each loop stood, the commands still running, main's last row. The part
-        keeps it from before its first signal, so a worker that died in between has it too; a process that ended by
-        itself stands as it was last seen at rest."""
+        keeps it from before its first signal, so a worker that died in between has it too, and is asked until it reads: what
+        was seen before the stop lacks what came with it. Only a process that ended by itself, with no stop begun, stands
+        as it was last seen at rest."""
         p = J.files(self.op, "stopped.json")
         got = J.get(p)
         if got is None:
             try:
                 got = self.P.rest.stop(self.s, self.op)
             except Refused:
+                if self.P.rest.noted(self.s, self.op):
+                    raise
                 got = {"rest": J.get(J.files(self.op, "rest.json"))}
             J.put(p, got)
         return got
@@ -754,8 +798,11 @@ class Source(Worker):
     # -------------------------------------------- after the commit
 
     def finish(self):
-        """B is the home: tell it, tell the hub, wait for the session to be open there, tell the asker."""
-        all_done = self.steps([("transfer", self.transfer, (), False),
+        """B is the home: tell it, tell the hub, wait for the session to be open there, tell the asker. First the commit's
+        directory entry is synced: a worker that found it on the disk does not know whether a power cut would leave it
+        there, and nobody may act on one that can still go."""
+        all_done = self.steps([("sure", lambda: J.sync_dir(J.folder()), (), True),
+                               ("transfer", self.transfer, (), False),
                                ("word", self.word, ("peer",), True),
                                ("live", self.live, (), True),
                                ("tell", self.tell_done, ("asker",), True)])
@@ -775,6 +822,8 @@ class Source(Worker):
         until = time.monotonic() + TIMES["live_wait"]
         while time.monotonic() < until:
             got = self.far("status")
+            if not got.get("heard"):   # the word was lost there with its disk's last moment
+                self.word()
             if got.get("state") == "live":
                 self.j.rec.update({k: got.get(k) or {} for k in ("revival", "kept", "changed")})
                 self.settled({"name": self.rec["peer"]["machine"], "host": self.rec["peer"]["ssh"]})
@@ -889,7 +938,7 @@ class Source(Worker):
             return False
         self.unhold()
         time.sleep(TIMES["settle"])
-        now, was = self.P.engine.running(self.s), self.rec["process"]
+        now, was = self.other(), self.rec["process"]
         return bool(now) and (now.get("pid"), now.get("start")) == (was.get("pid"), was.get("start"))
 
     def start_again(self):
@@ -899,14 +948,18 @@ class Source(Worker):
         self.call("cargo.unfence", s, op)
         self.call("home.retake", s, op)
         if not self.is_open():
-            self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"])
+            proof = self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"], j.rec["options"])
+            wrong = "" if proof.get("open") else other_options(proof, j.rec["options"])
+            if wrong:
+                self.end()
+                raise Refused("what came up here is not the session as it stopped: %s" % wrong)
             self.let_go()
         j.did("opened")
         self.revival("tree")
 
     def revived(self):
         if "opened" in self.rec["did"]:
-            missing = missing_of(self.revival("done"))
+            missing = missing_of(self.all_revived())
             if missing:
                 self.j.problem("agents that did not go on: %s" % missing)
 
@@ -975,12 +1028,19 @@ class Destination(Worker):
             changed = plan["reach"] + ["%s changed %s" % (L.FAR, self.op)]
             plan["changed"] = {c["task"]: changed for c in (plan["rest"].get("commands") or ()) if c.get("task")}
             plan["files"] = "What stayed on %s is read with `ssh %s` (`scp`, `rsync` likewise), while that machine is awake." % (
-                self.rec["peer"]["machine"], host)
+                peer, host)
+        else:
+            plan["files"] = "What stayed on %s cannot be read from here: this machine has no way to it by ssh, so its clones are no git remotes here either." % peer
         if place.get("account"):
             plan["list"] = J.files(self.op, "account.md")
             with open(plan["list"], "w", encoding="utf-8") as f:
                 f.write(place["account"])
-        return self.bring_up(plan, place["launch"], place["options"])
+        proof = self.bring_up(plan, place["launch"], place["options"])
+        if proof.get("holds"):   # what it runs with, by its own word, and not only what it was started with
+            for text in self.P.check.may_run(proof.get("options")):
+                self.end()
+                raise Refused(text)
+        return proof
 
     def before_start(self, plan, options):
         """This machine's own limit on the mode, as it is now; and where an engine has been here since what came was
@@ -1001,11 +1061,10 @@ class Destination(Worker):
         its mark holds back whatever is started on what the cargo then puts down, until the move is decided."""
         with self.failure():
             if "placed" not in self.rec["did"]:
-                now, _ = self.here()
-                if now is not None:
-                    raise Refused(stranger(now))
+                self.nobody()
                 self.j.save("placing", placing=True)
                 self.call("home.install", self.s, self.op)
+                self.nobody()
                 self.call("cargo.place", self.op)
                 cargo = self.call("cargo.verify", self.op)   # before the job record is edited or anything runs on it
                 if not cargo["equal"]:
@@ -1054,8 +1113,11 @@ class Destination(Worker):
                 got = L.Link(rec["peer"]["ssh"]).call("ask", {"op": self.op}, 60, 1).get("decision") or ""
             except (L.NoRoute, L.NoFar, L.Broken, Refused) as e:
                 self.j.problem("asking %s: %s" % (rec["peer"]["machine"], words_of(e)))
-        if got not in J.DECIDED and self.j.state == "ready" and (self.P.home.moved_seen(self.s, self.op) or {}).get("seen"):
-            got = "committed"
+        if got not in J.DECIDED and self.j.state == "ready":
+            try:
+                got = "committed" if self.P.home.moved_seen(self.s, self.op)["seen"] else got
+            except Refused as e:
+                self.j.problem("looking for the move in the project's log: %s" % words_of(e))
         if got not in J.DECIDED and self.j.state == "receiving" and time.time() - rec["created"] > TIMES["keep"]:
             got = "undone"   # A commits on nothing but a proof, and none was given
         if got in J.DECIDED:
@@ -1082,9 +1144,10 @@ class Destination(Worker):
             if wrong:
                 self.end()
                 raise Refused("what came up here is not the session as it stopped: %s" % wrong)
-            was = self.rec.get("launched")
+            was = self.rec["launched"]
             self.call("home.arrived", self.s, self.op, mail=False)
-            if self.here() != (was, True):
+            now, ours = self.here()
+            if not ours or (now["pid"], now["start"]) != (was["pid"], was["start"]):
                 raise Refused("its process changed as it was about to be opened")
         self.let_go()
 
@@ -1095,8 +1158,9 @@ class Destination(Worker):
         if behind:
             self.j.problem("what is written to it in %s waits until this machine has all that the other one had of it"
                            % ", ".join(behind))
-        self.j.rec["revival"] = self.revival("done")
-        self.settled({"name": self.rec["peer"]["machine"], "host": self.rec["peer"].get("ssh") or ""})
+        self.j.rec["revival"] = self.all_revived()
+        host = self.rec["peer"].get("ssh")
+        self.settled({"name": self.rec["peer"]["machine"], "host": host} if host else None)
 
     def drop(self):
         """A undid the move: nothing of it stays here. What a process could be started on goes first, the home's mark and
@@ -1188,10 +1252,13 @@ def start(op, fd):
 
 
 _STARTED = set()   # the workers this process started, until they were waited for
+_OVER = {}         # journal's path -> its record, of each move this process has seen to be over and to owe nothing: that is never rewritten
+_SAID = set()      # what was said of a journal that does not read, once each
 
 
 def duty(say=None):
-    """`daemon run`'s look at the moves: each that has something to do now and no worker gets one. The pids started."""
+    """`daemon run`'s look at the moves, at every nudge: each that has something to do now and no worker gets one. The
+    pids started. Of the moves that are over it costs the listing alone."""
     started = []
     for pid in list(_STARTED):   # its own children: nothing else holds a handle on them
         with contextlib.suppress(ChildProcessError):
@@ -1199,14 +1266,21 @@ def duty(say=None):
                 continue
         _STARTED.discard(pid)
     now = time.time()
-    for rec in J.records():
-        op = rec["op"]
+    for op in J.ops():
+        if J.path(op) in _OVER:
+            continue
+        try:
+            rec = J.read(op)
+        except Refused as e:   # nobody carries it on: that is to be seen
+            if say and str(e) not in _SAID:
+                _SAID.add(str(e))
+                say("move %s: %s" % (op, e))
+            continue
+        if rec is None:
+            continue
+        if J.final(rec) and not J.owes(rec):
+            _OVER[J.path(op)] = rec
         if not J.due(rec, now):
-            if rec["state"] in J.UNDONE.values() and not J.owes(rec) and now - max(rec["at"].values()) > TIMES["keep"]:
-                fd = J.lock(op)
-                if fd is not None:
-                    J.forget(op)
-                    os.close(fd)
             continue
         fd = J.lock(op)
         if fd is None:
@@ -1222,6 +1296,20 @@ def duty(say=None):
             os.close(fd)
     _STARTED.update(started)
     return started
+
+
+def tidy(say=None):
+    """`daemon run`'s slow pass over the moves: the journal of one long undone goes, and what sminos still holds back for a
+    move that is no more is let go."""
+    for path, rec in list(_OVER.items()):
+        op = rec["op"]
+        if path == J.path(op) and rec["state"] in J.UNDONE.values() and time.time() - max(rec["at"].values()) > TIMES["keep"]:
+            fd = J.lock(op)
+            if fd is not None:
+                J.forget(op)
+                os.close(fd)
+                _OVER.pop(path, None)
+    strays(say)
 
 
 def strays(say=None):

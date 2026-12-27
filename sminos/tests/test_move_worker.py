@@ -28,7 +28,7 @@ import unittest
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
 TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
-         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
+         "offer_wait": 6, "link_wait": 1.5, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "torn_wait": 0.3, "stall_left": 0.1, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2,
          "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "far": 10}
 os.environ.update(SMINOS_MOVE_TIMES=json.dumps(TIMES), SMINOS_MOVE_NO_SYNC="1", PYTHONDONTWRITEBYTECODE="",
@@ -68,6 +68,12 @@ MORE = {
     "something stays unread": ({"unread": True}, None, "undone"),
     "its last row reaches the disk only once it goes on": ({"unwritten": 1}, None, "done"),
     "its last row never reaches the disk": ({"unwritten": 9}, None, "undone"),
+    "an agent of it stands still for long": ({"stalls": 2}, None, "done"),
+    "its agents stand still for long each time": ({"stalls": 9}, None, "undone"),
+    "what the stop found does not read at first": ({"stop_unread": 2}, None, "undone"),
+    "the word that it is over does not hold at once": ({"settle_refuses": 2}, None, "done"),
+    "B has no way back": ({"no_way_back": True}, None, "done"),
+    "A brings it back with other options": ({"start": True, "odd_at_home": 1}, None, "undone"),
     "it moves once more before the stop": ({"moves_on": 1}, None, "done"),
     "it moves whenever it is to be stopped": ({"moves_on": True}, None, "undone"),
     "the stop is refused twice": ({"stop": 1, "seal_over": 1}, None, "done"),
@@ -156,7 +162,7 @@ class Case:
         self.at("a")
         self.op = os.urandom(8).hex()
         J.create(self.op, J.SOURCE, session=S, thread="t", alias="worker", project="p", limit=0.5, asker=None,
-                 self={"machine": "a", "ref": "ref-a"}, peer={"machine": "b", "ref": "ref-b", "ssh": "b", "back": "a"})
+                 self={"machine": "a", "ref": "ref-a"}, peer={"machine": "b", "ref": "ref-b", "ssh": "b", "back": "" if self.scenario.get("no_way_back") else "a"})
         os.environ.update(SMINOS_MOVE_FAULT=self.fault and self.fault + (str(PAUSE * self.scale) if self.fault[-1] == "=" else ""),
                           SMINOS_MOVE_FAULT_TRACE=os.path.join(self.root, "trace") if self.trace else "")
         self.pids, cut, until, last = set(), None, time.time() + LIMIT * self.scale, 0
@@ -182,7 +188,7 @@ class Case:
             for m in "ab":
                 self.at(m)
                 self.pids.update(W.duty(print))
-                W.strays(print)
+                W.tidy(print)
             self.at("a")
             if time.time() - last > 0.05:
                 last = time.time()
@@ -275,6 +281,8 @@ class Case:
                 open_.discard(m)
         must(not w["sins"], "; ".join(sorted(set(w["sins"]))))
         must(w["b"]["guard"] == done, "the home's mark at B")
+        must(w.get("over") == ("b" if done else "a" if "opened" in a["did"] else None), "its next process would bring the agents back again")
+        must(not here["proc"] or not here["proc"].get("odd"), "it runs with other options than it stopped with")
         must(w["a"]["held"] is None or done, "sminos still holds it back at A")
         if "differs_again" in w["scenario"]:
             must("Changed there" in w["told"][-1][2], "nobody was told of the files")

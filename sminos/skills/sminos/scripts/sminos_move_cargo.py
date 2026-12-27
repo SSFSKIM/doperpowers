@@ -1026,7 +1026,7 @@ def plan(session, link, config=None, options=None):
                             % (n / 1e9, said["free"][device] / 1e9, landing.FREE_KEEP >> 30)})
     checkouts = [{"path": p, "here": landing.main_state(p), "there": (said.get("checkouts") or {}).get(p)} for p in found["checkouts"]]
     return {"session": session, "items": items, "worktrees": worktrees, "refused": refused, "left": left, "checkouts": checkouts,
-            "notes": found["notes"], "hosts": found["hosts"], "bytes": sum(i["bytes"] for i in items), "new": sum(i["new"] for i in items),
+            "need": {str(d): n for d, n in need.items()}, "notes": found["notes"], "hosts": found["hosts"], "bytes": sum(i["bytes"] for i in items), "new": sum(i["new"] for i in items),
             "free": min([said["free"][d] for d in need] or [0]), "fetch": "rsync -a {host}:{path} {folder}"}
 
 

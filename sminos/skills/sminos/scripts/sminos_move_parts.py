@@ -77,23 +77,34 @@ def options_of(who, flags):
     return {k: v for k, v in got.items() if isinstance(v, str) and v}
 
 
+NO_MODE = ("Which permission mode the session is in could not be told: neither its bridge nor its launch names one. Switch its "
+           "mode once, or send it a message, then try again.")
+
+
 class rest(metaclass=_Part):
     module = "sminos_move_rest"
 
     @staticmethod
     def facts(session):
         got = _module("sminos_move_rest").facts(session)
-        got["options"] = options_of(got.get("who") or {}, (got.get("job") or {}).get("flags"))
+        flags = (got.get("job") or {}).get("flags") or []
+        got["options"] = options_of(got.get("who") or {}, flags)
+        # The bridge hears of a mode with the first prompt or switch: where it has heard of none, the launch's still holds.
+        mode = got["options"].get("permission_mode") or flag_of([f for f in flags if isinstance(f, str)], "--permission-mode")
+        if mode:
+            got["options"]["permission_mode"] = mode
         if not got["can_rest"]:
             why = got["why"] or "the session cannot be brought to rest"
             got["refusals"] = [{"code": "rest", "text": why[:1].upper() + why[1:] + "."}]
+        elif not mode:
+            got["refusals"] = [{"code": "mode", "text": NO_MODE}]
         return got
 
     @staticmethod
     def options(session):
         got = rest.facts(session)
-        if not got["can_rest"]:
-            raise Refused(got["why"] or "the session cannot be brought to rest")
+        for r in got.get("refusals") or ():
+            raise Refused(r["text"][:1].lower() + r["text"][1:].rstrip("."))
         return got["options"]
 
     @staticmethod
@@ -115,6 +126,11 @@ class rest(metaclass=_Part):
         return {**got, "last": main.get("disk_row") or main.get("last_row")}
 
     @staticmethod
+    def noted(session, op):
+        """Whether a stop was begun, by the part's own note of it; Refused where one is there that does not read."""
+        return bool(_module("sminos_move_rest")._note(session, op))
+
+    @staticmethod
     def thaw(session, op):
         with engine.at_work(session):
             return _module("sminos_move_rest").thaw(session, op)["process"]
@@ -128,7 +144,7 @@ class gate(metaclass=_Part):
 
     @staticmethod
     def write(session, op, plan):
-        plan = {**plan, "rest": gate._not_sminos(plan["rest"]), "main": [*(plan.get("main") or ()), *gate._unanswered(session)]}
+        plan = {**plan, "rest": gate._not_sminos(session, op, plan["rest"]), "main": [*(plan.get("main") or ()), *gate._unanswered(session)]}
         reach = plan.get("reach") or (["/bin/bash", "-c"] if plan.get("undone") else None)
         return _module("sminos_move_gate").write(session, op, {**plan, "undone": bool(plan.get("undone")), "reach": reach})
 
@@ -156,15 +172,21 @@ class gate(metaclass=_Part):
         return []
 
     @staticmethod
-    def _not_sminos(rest):
-        """`rest` without the messages of sminos's that reached the engine and no conversation holds: those are owed
-        again by the delivery records (home.export, home.retake), and would be read twice."""
-        ours = _module("sminos_landing").is_frame
+    def _not_sminos(session, op, rest):
+        """`rest` without the messages of sminos's that reached the engine and that sminos hands over again, since no
+        conversation holds them: they would be read twice. Which those are its delivery records say, by the event's name
+        and the loop it was for (main also holds what a subagent could not be given); a text that only begins like one of
+        them, as a report that quotes one does, is given."""
+        name, again = _module("sminos_landing").frame_name, {}
+        for o in home.owed_again(session, op):
+            for loop in {o.get("agent") or "main", "main"}:
+                again.setdefault(loop, set()).add(o["name"])
 
-        def left(items):
-            return [i for i in items or () if not ours(i.get("text") or "")]
-        return {**rest, "caught": left(rest.get("caught")), "unread": left(rest.get("unread")),
-                "loops": [{**x, "unread": left(x.get("unread"))} for x in rest["loops"]]}
+        def left(items, loop):
+            return [i for i in items or () if name(i.get("text") or "") not in again.get(i.get(loop) or "main", ())]
+        return {**rest, "caught": left(rest.get("caught"), "to"), "unread": left(rest.get("unread"), "loop"),
+                "loops": [{**x, "unread": [i for i in x.get("unread") or () if name(i.get("text") or "") not in again.get(x["id"], ())]}
+                          for x in rest["loops"]]}
 
     @staticmethod
     def prove(cwd, options):
@@ -177,15 +199,23 @@ class gate(metaclass=_Part):
 
     @staticmethod
     def proof(session, op):
-        """{holds, session, last, options}; {open: true} once this move's gate was opened; {why} while it says neither."""
+        """The word of the process that runs now: {holds, session, last, options}; {open: true} once it goes on behind this
+        move's gate; {holds: false, why} otherwise, `silent` where it gave no word at all."""
         g = _module("sminos_move_gate")
         try:
-            got = g.proof(session, op)
+            who = _module("sminos_move_rest").ask(session, "move-who", {})
         except Exception as e:  # noqa: BLE001 — a bridge that is not up yet is no error here: asked again
-            state = {}
-            with contextlib.suppress(Exception):
-                state = g.revival(session, op)
-            return {"open": True} if state.get("open") and state.get("running") else {"holds": False, "why": str(e)}
+            return {"holds": False, "silent": True, "why": str(e)}
+        view = who.get("gate") or {}
+        if view.get("kind") == "unread":
+            return {"holds": False, "silent": True, "why": "the session has not read its gate yet"}
+        if who.get("session") == session and view.get("kind") == "gated" and view.get("op") == op and \
+                view.get("phase") in ("reviving", "live"):
+            return {"open": True}
+        try:
+            got = g.proof(session, op)
+        except Exception as e:  # noqa: BLE001
+            return {"holds": False, "why": str(e)}
         row = _S().sibling_module("sminos_wake").row_of(session) or {}
         last = J.get(os.path.join(g.folder(session), "last.json")) or {}
         return {"holds": True, "session": got["who"].get("session"), "last": last.get("main"),
@@ -271,7 +301,10 @@ class cargo(metaclass=_Part):
         source, last = c.departed(op)
         top = _git((J.read(op).get("launch") or {}).get("cwd") or "/", "rev-parse", "--show-toplevel").strip()
         if top and not any(top == u["path"] or top.startswith(u["path"] + "/") for u in source.kept["units"].values()):
-            for rel in _git(top, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all").split("\0"):
+            changed = _git(top, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", unknown=None)
+            if changed is None:
+                out.append("%s (what changed in it could not be told: git gave no answer)" % top)
+            for rel in (changed or "").split("\0"):
                 path = os.path.join(top, rel[3:])
                 with contextlib.suppress(OSError):
                     if rel and os.lstat(path).st_mtime > last["when"] and path not in out:
@@ -301,10 +334,10 @@ KINDS = {"transcript": "the conversation", "record": "its job record", "folder":
 SHOWN = ("worktree", "outside", "launch")
 
 
-def _git(cwd, *args):
-    """What git says there, "" where it says nothing or is asked in vain."""
+def _git(cwd, *args, unknown=""):
+    """What git says there, `unknown` where it is asked in vain."""
     p = subprocess.run(["git", "-C", cwd, "--no-optional-locks", *args], capture_output=True, stdin=subprocess.DEVNULL)
-    return p.stdout.decode("utf-8", "surrogateescape") if p.returncode == 0 else ""
+    return p.stdout.decode("utf-8", "surrogateescape") if p.returncode == 0 else unknown
 
 
 def _clone(src, dst):
@@ -377,16 +410,29 @@ class engine:
     @staticmethod
     def running(session):
         """The process that has the session, or None: {pid, start: what names it beside its pid, at: when it began, short: its
-        job's id where it is a background job}."""
-        rec = _S().running_now(session)
+        job's id where it is a background job, run: the supervisor's mark of the launch it came from, "" where that is
+        not known}. The supervisor's own second start of a job that died keeps the mark, and any other start has a new one
+        (measured on 2.1.358: roster.json's `dispatch.nonce`)."""
+        s = _S()
+        rec = s.running_now(session)
+        if not rec:
+            return None
+        short, run = str(rec.get("jobId") or session[:8]) if rec.get("kind") == "bg" else "", ""
+        if short:
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                worker = (s.json_at(os.path.join(s.session_config_dir(session), "daemon", "roster.json")).get("workers") or {}).get(short) or {}
+                run = str((worker.get("dispatch") or {}).get("nonce") or "") if worker.get("sessionId") == session else ""
         return {"pid": rec.get("pid"), "start": rec.get("procStart") or rec.get("startedAt"), "at": (rec.get("startedAt") or 0) / 1000.0,
-                "short": str(rec.get("jobId") or session[:8]) if rec.get("kind") == "bg" else ""} if rec else None
+                "short": short, "run": run}
 
     @staticmethod
     def starting(session):
-        """Whether a launcher of the session still runs: one outlives the worker that called it."""
-        table = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace").stdout
-        return any("--bg --resume " + session in line for line in table.splitlines())
+        """Whether a launcher of the session still runs: one outlives the worker that called it. Refused where the
+        machine's processes could not be listed."""
+        p = subprocess.run(["ps", "-axww", "-o", "command="], capture_output=True, text=True, errors="replace")
+        if p.returncode or not p.stdout.strip():
+            raise Refused("the processes of this machine could not be listed")
+        return any("--bg --resume " + session in line for line in p.stdout.splitlines())
 
     @staticmethod
     def absent(session):
@@ -405,9 +451,13 @@ class engine:
         """How the engine starts it again: the folder, the settings file its flags name, and the wakeup it is waiting for,
         whose file `claude stop` deletes."""
         row, wakeup = engine._row(session), None
-        with contextlib.suppress(OSError):
+        try:
             with open(engine._job(session, ".pending-wakeup"), encoding="utf-8") as f:
                 wakeup = f.read()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            raise Refused("the wakeup the session waits for could not be read (%s)" % e)
         return {"cwd": row.get("cwd") or "", "settings": flag_of(row.get("respawnFlags") or [], "--settings"),
                 "wakeup": wakeup}
 

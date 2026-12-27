@@ -111,7 +111,7 @@ class check:
 
     @staticmethod
     def may_run(options):
-        assert options == OPTIONS, options
+        assert options["permission_mode"] == OPTIONS["permission_mode"], options
         with world() as w:
             return ["b allows at most default mode"] if goes_wrong(w, "ceiling") else []
 
@@ -128,7 +128,9 @@ class cargo:
 
     @staticmethod
     def settle(op, remote):
-        assert remote["name"] and remote["host"], remote
+        with world(False) as w:
+            no_way = me() == "b" and w["scenario"].get("no_way_back")
+        assert remote is None if no_way else remote["name"] and remote["host"], remote
 
     @staticmethod
     def changed_since(op):
@@ -286,15 +288,18 @@ class rest:
             if goes_wrong(w, "unread"):
                 return {"cannot": "a message was not read"}
             if hold and w["scenario"].get("unwritten"):   # held, and its last row not on the disk until it goes on
-                hold["late"] = True
+                hold["late"] = "unwritten"
                 return {"at_rest": False, "waits_for": [{"id": "main", "state": "writing"}]}
+            if hold and w["scenario"].get("stalls"):   # an agent of it has stood still for almost as long as the engine lets one
+                hold["late"] = "stalls"
+                return {"at_rest": w["looks"] % 2 == 0, "stall_at": time.time() * 1000}
             if w["scenario"].get("until_cancelled") and J.word(op, "cancel") is None:   # however slow the verb's process is
                 return {"at_rest": False}
             rests = bool(hold) and hold["until"] > time.time() and w["looks"] > 1
             if rests and w.get("rested") and goes_wrong(w, "moves_on"):   # at rest, and then given something to read
                 rests = False
             w["rested"] = w.get("rested") or rests
-            return {"at_rest": rests, "commands": [{"task": "one"}]}
+            return {"at_rest": rests, "commands": [] if w["scenario"].get("no_way_back") else [{"task": "one"}]}
 
     @staticmethod
     def release(session, op):
@@ -304,7 +309,7 @@ class rest:
             if w["scenario"].get("mute"):
                 raise Refused("the session's bridge gave no answer")
             if (w["a"]["hold"] or {}).get("late"):
-                w["scenario"]["unwritten"] -= 1
+                w["scenario"][w["a"]["hold"]["late"]] -= 1
             w["a"]["hold"] = None
 
     @staticmethod
@@ -312,6 +317,8 @@ class rest:
         with world() as w:
             a = w["a"]
             if w.get("stopped"):
+                if goes_wrong(w, "stop_unread"):
+                    raise Refused("the note of the stop cannot be read")
                 return w["stopped"]
             if goes_wrong(w, "stop") or not a["proc"]:
                 raise Refused("the session would not stop")
@@ -322,8 +329,13 @@ class rest:
                 raise Refused("the session went on again")
             a["proc"] = a["hold"] = None
             event(w, "a", "closed")
-            w["stopped"] = {"last": len(a["disk"]), "rest": {"loops": ["main"], "commands": [{"task": "one"}]}}
+            w["stopped"] = {"last": len(a["disk"]), "rest": {"loops": ["main"], "commands": [] if w["scenario"].get("no_way_back") else [{"task": "one"}]}}
             return w["stopped"]
+
+    @staticmethod
+    def noted(session, op):
+        with world(False) as w:
+            return bool(w.get("stopped"))
 
     @staticmethod
     def thaw(session, op):
@@ -335,7 +347,11 @@ class gate:
     @staticmethod
     def write(session, op, plan):
         assert plan["rest"]["loops"] and plan["at"] and bool(plan["undone"]) == (me() == "a"), plan
-        assert me() == "a" or plan["reach"] and plan["changed"]["one"] and plan["files"] and os.path.exists(plan["list"]), plan
+        with world(False) as w:
+            no_way = w["scenario"].get("no_way_back")
+        assert me() == "a" or os.path.exists(plan["list"]) and (
+            not plan["reach"] and "cannot be read from here" in plan["files"] if no_way else
+            plan["reach"] and plan["changed"]["one"] and "is read with" in plan["files"]), plan
         with world() as w:
             if w[me()]["plan"] != "opened " + op:
                 w[me()]["plan"] = op
@@ -383,6 +399,14 @@ class gate:
             if runs:
                 p["looks"] = p.get("looks", 0) + 1     # its own word, not at once, and none of an earlier process's
             return {"open": w[me()]["plan"] == "opened " + op, "running": runs, "tree": runs and p["looks"] > 1, "done": runs and p["looks"] > 2, "agents": []}
+
+    @staticmethod
+    def settle(session, op):
+        with world() as w:
+            p = w[me()]["proc"]
+            if not (p and p["open"] and p.get("looks", 0) > 2) or goes_wrong(w, "settle_refuses"):
+                raise Refused("the process does not say that its agents go on")
+            w["over"] = me()
 
     @staticmethod
     def clear(session, op):
@@ -435,9 +459,8 @@ class engine:
 
     @staticmethod
     def prepare(session, options, wakeup):
-        assert options == (OPTIONS if me() == "b" else None), options
-        with world(False) as w:
-            assert wakeup == (None if str(w[me()]["plan"]).startswith("opened") else "soon"), wakeup
+        with world(False) as w:   # what somebody changed since it went on is not taken back
+            assert (options, wakeup) == ((None, None) if str(w[me()]["plan"]).startswith("opened") else (OPTIONS, "soon")), (options, wakeup)
 
     @staticmethod
     def start(session, cwd, settings):
@@ -472,7 +495,7 @@ class engine:
             gated = bool(x["plan"]) and not (me() == "b" and goes_wrong(w, "no_plugin"))
             x["proc"] = {"pid": w["ids"], "start": "", "at": time.time(), "short": session[:8], "gated": gated and x["plan"] != "opened " + op_here(),
                          "open": x["plan"] == "opened " + op_here()}
-            if me() == "b" and goes_wrong(w, "odd_options"):
+            if me() == "b" and goes_wrong(w, "odd_options") or me() == "a" and goes_wrong(w, "odd_at_home"):
                 x["proc"]["odd"] = {"model": "haiku"}
             event(w, me(), "open" if x["proc"]["open"] else "up")
         return {"session": session, "short": session[:8]}

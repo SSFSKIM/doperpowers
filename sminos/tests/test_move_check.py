@@ -315,10 +315,10 @@ class Check(Stands):
                                {"what": "a worktree", "bytes": 2 * 10 ** 9, "files": 9}], "left": ["~/big, 40 GB"]}
         self.parts = types.SimpleNamespace(
             home=types.SimpleNamespace(check=lambda s, to, op=None: {"facts": {"session": s}}),
-            rest=types.SimpleNamespace(facts=lambda s: {"options": {"permission_mode": "auto"}, "commands": []}),
+            rest=types.SimpleNamespace(facts=lambda s: {"options": {"permission_mode": "auto"}, "can_rest": True}, running=lambda s: self.running),
             cargo=types.SimpleNamespace(plan=lambda s, link, folders=None: self.plan))
         self.far, self.leaned, self.proved, self.takes = {}, {}, lambda asked: {"holds": True}, lambda facts: {}
-        self.asked = []
+        self.asked, self.running = [], {"commands": []}
 
     def answers(self, obj):
         self.asked.append(obj)
@@ -337,8 +337,8 @@ class Check(Stands):
                 "plugins": {}, "route": check.route({}, {}), "mcp": [], "home": sminos.home_dir(), "uid": os.getuid(),
                 "os": sys.platform, "trust": {t["path"]: True for t in obj.get("trust") or ()}, "clock": [now, now], **self.far}
 
-    def run_check(self, limit=20):
-        return check.run(self.sid, "beta", Link(self.answers), self.parts, limit=limit)
+    def run_check(self, limit=20, back="alpha"):
+        return check.run(self.sid, "beta", Link(self.answers), self.parts, limit=limit, back=back)
 
     def refused(self, **kw):
         return sorted({f["code"] for f in self.run_check(**kw)["refusals"]})
@@ -389,15 +389,50 @@ class Check(Stands):
                 ({"signed_in": False}, "signed-in"), ({"trust": {"/x": False}}, "trust"),
                 ({"policy": {"read_only": True, "ceiling": "auto"}}, "read-only"),
                 ({"policy": {"read_only": False, "ceiling": "default"}}, "ceiling"),
-                ({"disk": {"/": {"free": 6 * check.GB, "size": 500 * check.GB, "device": 1}}}, "disk"),
+                ({"policy": {"read_only": False}}, "ceiling"), ({"policy": None}, "policy"),
+                ({"disk": {"/": {"free": 4 * check.GB, "size": 500 * check.GB, "device": 1}}}, "disk"),
                 ({"clock": [now + 300, now + 300]}, "clock"), ({"unread": {"policy": "ValueError"}}, "there")):
             with self.subTest(code):
                 self.far = far
                 self.assertEqual(self.refused(), [code])
         self.far = {"disk": {"/": {"free": 3 * check.GB, "size": 8 * check.GB, "device": 1}}}
         self.assertEqual(self.refused(), [])   # a tenth of a small disk stays free
+        self.far = {"unread": {"plugins": "ValueError"}}
+        report = self.run_check()
+        self.assertEqual((report["refusals"], [w["text"] for w in report["warnings"]]), ([], ["beta could not say its plugins: ValueError."]))
         with mock.patch.object(self, "answers", lambda obj: check.sminos.sibling_module("sminos_move_link").NoRoute("no way")):
             self.assertEqual(self.refused(), ["gate", "home_there", "there"])
+
+    def test_each_disk_is_asked_for_what_comes_to_it(self):
+        self.far = {"disk": {"/home": {"free": 40 * check.GB, "size": 500 * check.GB, "device": 7},
+                             "/tmp": {"free": 6 * check.GB, "size": 100 * check.GB, "device": 9}}}
+        self.plan["need"] = {"7": 30 * check.GB}
+        self.assertEqual(self.refused(), [], "all of it comes to the home folder's disk")
+        self.plan["need"]["9"] = 2 * check.GB
+        [r] = self.run_check()["refusals"]
+        self.assertEqual(r["text"], "beta has 6.0 GB free on the disk of /tmp, and the session needs 2.0 GB there with 5.0 GB to spare.")
+        self.plan["need"]["7"] = 38 * check.GB
+        self.assertEqual(len(self.run_check()["refusals"]), 2)
+
+    def test_what_runs_on_here_needs_a_way_back(self):
+        self.running = {"commands": [{"task": "b1", "loop": "main", "description": "watch the build", "command": "sleep 9"}]}
+        report = self.run_check()
+        self.assertEqual((report["refusals"], report["warnings"]), ([], []))
+        self.assertIn("a running command, followed from there: watch the build", check.words(report))
+        [r] = self.run_check(back="")["refusals"]
+        self.assertIn("1 background command of the session runs here and would go on, and beta cannot reach this machine by ssh to "
+                      "follow it: \u201cwatch the build\u201d.", r["text"])
+        self.running = {"commands": []}
+        report = self.run_check(back="")
+        self.assertEqual((report["refusals"], [w["code"] for w in report["warnings"]]), ([], ["back"]))
+
+        def fails(s):
+            raise check.sminos.sibling_module("sminos_move_journal").Refused("the process table did not read")
+        self.parts.rest.running = fails
+        [r] = self.run_check(back="")["refusals"]
+        self.assertIn("could not be told (the process table did not read)", r["text"])
+        report = self.run_check()
+        self.assertEqual((report["refusals"], [w["code"] for w in report["warnings"]]), ([], ["running"]))
 
     def test_the_trial_start(self):
         self.proved = lambda asked: {"missing": "gate.prove"}
@@ -419,10 +454,18 @@ class Check(Stands):
         def start(argv, **_):   # the process daemon run starts for it
             started.append(argv[2])
             check.main(argv[2:])
+        policy = {"read_only": False, "ceiling": "default"}
         with mock.patch.object(check, "parts_here", lambda: parts), mock.patch.object(journal, "nudge", check.trials_due), \
-                mock.patch.object(check.subprocess, "Popen", start):
-            got = check.there({"only": [], "prove": {"cwds": ["/not/there", self.root], "options": {"a": 1}}})
-            self.assertEqual((got["prove"], seen), ({"holds": True}, [(self.root, {"a": 1})]))
+                mock.patch.object(check.subprocess, "Popen", start), \
+                mock.patch.object(check.sminos.sibling_module("sminos_policy"), "machine_policy", lambda: policy):
+            for mode, held in (("auto", policy), ("plan", {**policy, "read_only": True}), (None, policy)):
+                policy = held
+                got = check.there({"only": [], "prove": {"cwds": [self.root], "options": {"permission_mode": mode} if mode else {}}})
+                self.assertEqual((got["prove"]["holds"], len(got["prove"]["refusals"]), seen), (None, 1, []), "nothing is started there")
+            del started[:]
+            policy = {"read_only": False, "ceiling": "default"}
+            got = check.there({"only": [], "prove": {"cwds": ["/not/there", self.root], "options": {"permission_mode": "plan"}}})
+            self.assertEqual((got["prove"], seen), ({"holds": True}, [(self.root, {"permission_mode": "plan"})]))
             self.assertIsNone(check.there({"only": [], "prove": {"cwds": []}})["prove"]["holds"])
             self.assertEqual(check.there({"only": [], "takes": {"a": 1}})["takes"], {"missing": "home.check_there"})
             del parts.gate.prove
@@ -491,7 +534,7 @@ class Check(Stands):
     def test_again(self):
         self.assertEqual(check.again(self.sid, "0" * 16, Link(self.answers), self.parts), [])
         self.assertEqual(self.asked[-1]["only"], ["policy", "disk", "daemon"])
-        self.far = {"policy": {"read_only": True}, "disk": {"/": {"free": check.GB, "size": 500 * check.GB, "device": 1}}}
+        self.far = {"policy": {"read_only": True, "ceiling": "auto"}, "disk": {"/": {"free": check.GB, "size": 500 * check.GB, "device": 1}}}
         self.parts.home.check = lambda s, to, op: {"refusals": ["Its owners changed."], "warnings": ["Not said now."]}
         self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],
                          ["home", "read-only", "disk"])
@@ -528,7 +571,8 @@ class Check(Stands):
     def test_what_this_machine_lets_run_right_before_the_start(self):
         policy = check.sminos.sibling_module("sminos_policy")
         for held, mode, says in (({"ceiling": "default"}, "auto", "at most default"), ({"ceiling": "auto"}, "auto", ""),
-                                 ({"ceiling": "auto", "read_only": True}, "default", "read-only"), ({"ceiling": "default"}, "", "")):
+                                 ({"ceiling": "auto", "read_only": True}, "default", "read-only"), ({"ceiling": "bypassPermissions"}, "", "(unknown) is none"),
+                                 ({"ceiling": "bypassPermissions"}, "new", "(new) is none"), ({"ceiling": None}, "default", "could not be told")):
             with mock.patch.object(policy, "machine_policy", lambda: {"read_only": False, **held}):
                 got = " ".join(check.may_run({"permission_mode": mode} if mode else None))
                 self.assertTrue(says in got if says else got == "", (held, mode, got))

@@ -219,14 +219,18 @@ def ops():
     return sorted(n[:-5] for n in names if n.endswith(".json") and OP_RE.fullmatch(n[:-5]))
 
 
-def records():
-    """Every readable journal here, oldest first."""
+def records(unread=None):
+    """Every journal here, oldest first; of one that does not read, `unread` hears: (op, why)."""
     out = []
     for op in ops():
-        with contextlib.suppress(Refused):
+        try:
             rec = read(op)
-            if rec is not None:
-                out.append(rec)
+        except Refused as e:
+            if unread:
+                unread(op, e)
+            continue
+        if rec is not None:
+            out.append(rec)
     return sorted(out, key=lambda r: r.get("created") or 0)
 
 
@@ -235,8 +239,13 @@ def final(rec):
 
 
 def active_for(session):
-    """The journal of the move the session is in on this machine now (its state not final), or None."""
-    return next((r for r in records() if r.get("session") == session and not final(r)), None)
+    """The journal of the move the session is in on this machine now (its state not final), or None. One of another
+    version of sminos counts too; one that cannot be read is Refused, since it may be the session's."""
+    for op in ops():
+        rec = get(path(op))
+        if rec is not None and rec.get("session") == session and not final(rec):
+            return rec
+    return None
 
 
 def nudge():
@@ -289,6 +298,7 @@ def say_word(op, name, data=None):
     with open(files(op, ".words.lock"), "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         if word(op, name) is not None:
+            sync_dir(files(op, ""))   # who asks again may be told so by one whose write was cut short
             return False
         if name in DECIDED and decision(op):
             raise Refused("move %s was already %s" % (op, decision(op)))
@@ -321,29 +331,40 @@ def lock(op, wait=0.0):
             time.sleep(0.01)
 
 
+@contextlib.contextmanager
+def admission(session):
+    """No move of the session is under way on this machine, and none begins while this is held: of two begun at once the
+    second sees the first's journal, and what is done to its files here on the strength of that is done alone."""
+    os.makedirs(folder(), mode=0o700, exist_ok=True)
+    fd = os.open(os.path.join(folder(), ".admit.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        other = active_for(session)
+        if other is not None:
+            raise Refused("the session is in another move here (%s, %s)" % (other["op"], other["state"]))
+        yield
+    finally:
+        os.close(fd)
+
+
 def create(op, side, **fields):
     """The journal of a new move, in its first state. Refused when the op is known here, or the session is in
     another move."""
     fd = lock(op, wait=5)
     if fd is None:
         raise Refused("move %s is in hand here already" % op)
-    admits = os.open(os.path.join(folder(), ".admit.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
-        fcntl.flock(admits, fcntl.LOCK_EX)   # two moves of one session begun at once: the second sees the first's journal
         if read(op) is not None:
             raise Refused("move %s is known here already" % op)
-        other = active_for(fields["session"])
-        if other is not None:
-            raise Refused("the session is in another move here (%s, %s)" % (other["op"], other["state"]))
-        now = time.time()
-        files(op)
-        j = Journal({"v": MOVE_V, "op": op, "side": side, "state": FIRST[side], "at": {FIRST[side]: now}, "created": now,
-                     "begun": None, "undo": None, "heard": None, "owed": {}, "wait_until": None, "words_seen": [],
-                     "did": [], "problems": [], **fields}, fd)
-        j.save("create")
-        return j.rec
+        with admission(fields["session"]):
+            now = time.time()
+            files(op)
+            j = Journal({"v": MOVE_V, "op": op, "side": side, "state": FIRST[side], "at": {FIRST[side]: now}, "created": now,
+                         "begun": None, "undo": None, "heard": None, "owed": {}, "wait_until": None, "words_seen": [],
+                         "did": [], "problems": [], **fields}, fd)
+            j.save("create")
+            return j.rec
     finally:
-        os.close(admits)
         os.close(fd)
 
 

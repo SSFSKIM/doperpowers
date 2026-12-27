@@ -89,6 +89,11 @@ established about owners, policy, lane and openness is established again at the 
 two steps. A process of the session that the move did not start is never ended by it: it is named, and the move waits or is undone. At B the home's mark (X2), behind which
 nothing works, is up before anything lands that a process could be started on, and on the way back goes only once all of that is gone. Whatever is opened at B, the process
 A had the proof of or one started since, is held to what A stopped at; files that differ by then undo the move before the commit, and are named to the session and the asker after it.
+An undone move starts the session at A with the same options it stopped with, its permission mode included.
+
+[binding] What cannot be told is not taken for nothing: a record that does not read, a process that does not answer, a mode nobody names are waited for, refused, or kept, never read as "none", since what follows
+would pull the ground from under a session. A session whose permission mode is not known does not move, and B holds what comes up to its own policy by the process's word for its mode, not by the flags it was started with.
+Nothing is told to the other end that a power cut could still take back: a state it acts on is on the disk, its directory entry included, before it hears of it.
 
 A does not wait for B before it starts the session again: a B without A's `committed` never opens. B's hearing that the move is off is owed until it has heard, however long it is
 away, and A's journal stays for as long: a B that is `ready` and finds no decision has no other end.
@@ -241,7 +246,7 @@ stay. The wake lock is held over the whole time. The subagents' folder, the job'
 [binding] Beside the files, `moved/<session>.json` says where the session lives. A session that starts on a machine whose marker says it
 lives elsewhere does nothing and says where to find it: the last defence for a transcript somebody put back.
 
-[binding] Nothing on A is deleted by a move. `sminos moves clean <op>` removes a kept copy once its session has lived elsewhere for a week.
+[binding] Nothing on A is deleted by a move. `sminos moves clean <op>` removes a kept copy once its session has lived elsewhere for a week, and only while it lives there by that very move and no other move of it is under way.
 
 ### D9 · Going on: gate, notice, revival
 

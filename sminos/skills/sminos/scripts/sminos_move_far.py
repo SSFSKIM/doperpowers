@@ -63,10 +63,13 @@ def place(req):
 
 
 def status(req):
+    """How far it is here. `ready` and `live` are what A acts on: the state's directory entry is synced before either is told."""
     op = req["op"]
     rec = J.read(op)
     if rec is None:
         return {"state": None}
+    if rec["state"] != "receiving":
+        J.sync_dir(J.folder())
     proof = None
     with contextlib.suppress(Refused):
         proof = J.get(J.files(op, "proof.json"))

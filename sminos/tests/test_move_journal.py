@@ -4,6 +4,7 @@ the way between the two ends (sminos_move_link, sminos_move_far) with a shell in
 Run: python3 -B sminos/tests/test_move_journal.py"""
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
 import json
 import os
 import shutil
@@ -180,12 +181,122 @@ class Journal(Home):
                 then = {k: t - 3 * week for k, t in j.rec["at"].items()}
                 j.save("park", at=then, owed=owed, wait_until=time.time() + 100)
                 j.close()
+                W._OVER.clear()
                 self.assertEqual(W.duty(), [])
+                self.assertIsNotNone(J.read(OP), "a nudge removes nothing")
+                W.tidy()
                 self.assertEqual(J.read(OP) is not None, stays)
                 self.assertTrue(os.path.isdir(kept))
         with mock.patch.object(J, "sync_dir", lambda d: None):   # and it answers a B that asks, however late
             import sminos_move_far
             self.assertEqual(sminos_move_far.ask({"op": OP}), {"decision": "undone", "known": True})
+
+    def test_a_move_that_is_over_costs_a_nudge_nothing(self):
+        W._OVER.clear()
+        self.new()
+        j = self.held()
+        while j.state != "done":
+            j.to(J.NEXT[J.SOURCE][j.state])
+        j.close()
+        self.new(op=OP[::-1], session="other", wait_until=time.time() + 100)
+        with open(J.path("e" * 16), "w") as f:
+            f.write("{")
+        said, read, real = [], [], J.get
+
+        def get(p):
+            read.append(os.path.basename(p)[:16])
+            return real(p)
+        with mock.patch.object(J, "get", get):
+            for _ in range(3):
+                self.assertEqual(W.duty(said.append), [])
+        self.assertEqual({op: read.count(op) for op in (OP, OP[::-1])}, {OP: 1, OP[::-1]: 3})
+        self.assertEqual(len(said), 1, "a journal that does not read is said, once")
+
+    def test_who_acts_on_a_state_has_it_from_the_disk(self):
+        """What the other end does cannot be taken back by a power cut that takes the state it rested on."""
+        import sminos_move_far
+        order = []
+        self.new(side=J.DESTINATION)
+        j = self.held()
+        with mock.patch.object(J, "sync_dir", lambda d: order.append(os.path.basename(d.rstrip("/")))):
+            self.assertEqual((sminos_move_far.status({"op": OP})["state"], order), ("receiving", []))
+            j.to("ready")
+            order.clear()
+            self.assertEqual((sminos_move_far.status({"op": OP})["state"], order), ("ready", ["moves"]))
+            J.say_word(OP, "committed")
+            order.clear()
+            J.say_word(OP, "committed")
+            self.assertEqual(order, [OP], "a word said twice may lie there by a write that was cut short")
+        j.close()
+        with mock.patch.object(J, "sync_dir", side_effect=OSError("the disk")), self.assertRaises(OSError):
+            sminos_move_far.status({"op": OP})
+        J.forget(OP)
+        self.new(peer={"machine": "b", "ref": "r", "ssh": "b"})
+        j = self.held()
+        while j.state != "committed":
+            j.to(J.NEXT[J.SOURCE][j.state])
+        a = W.Source(j, types.SimpleNamespace(home=types.SimpleNamespace(transfer=lambda s, op: order.append("transfer"))))
+        real = J.sync_dir
+        with mock.patch.dict(W.TIMES, {"worker_life": 0.05, "again": 0.01}), mock.patch.object(W.traceback, "print_exc"):
+            with mock.patch.object(a, "far", side_effect=AssertionError("told before it was sure")), \
+                    mock.patch.object(J, "sync_dir", side_effect=OSError("the disk")), contextlib.suppress(OSError):
+                a.run()
+            self.assertNotIn("transfer", order)
+            heard = []
+
+            def far(verb, obj=None, timeout=None):
+                order.append(verb)
+                heard.extend([verb] * (verb == "committed" and order.count("committed") > 1))   # the first is lost with B's power
+                return {"state": "live" if heard else "ready", "heard": "committed" if heard else ""}
+            with mock.patch.object(a, "far", far), mock.patch.object(a, "settled"), mock.patch.object(a, "tell_done"), \
+                    mock.patch.object(J, "sync_dir", lambda d: order.append("sure") or real(d)):
+                order.clear()
+                a.run()
+        self.assertEqual((order[0], J.read(OP)["state"]), ("sure", "done"))
+        self.assertEqual([x for x in order if x in ("transfer", "committed")], ["transfer", "committed", "committed"])
+
+    def test_what_a_step_found_outlives_a_part_that_fails(self):
+        self.new(side=J.DESTINATION, peer={"machine": "a", "ref": "r", "ssh": "a"})
+        j = self.held()
+        lost = {"agents": [{"id": "x", "state": "missing"}]}
+
+        def settle(op, remote):
+            raise J.Refused("the clone is locked")
+        b = W.Destination(j, types.SimpleNamespace(home=types.SimpleNamespace(arrived=lambda s, op: {}), cargo=types.SimpleNamespace(settle=settle),
+                                                   gate=types.SimpleNamespace(settle=lambda s, op: None)))
+        with mock.patch.object(b, "revival", lambda far: lost):
+            b.revived()
+        j.did("revived")
+        rec = J.read(OP)
+        self.assertEqual((rec["revival"], rec["problems"]), (lost, ["the record for a move back: the clone is locked"]))
+
+    def test_a_process_that_goes_on_and_says_nothing_for_a_moment_is_not_ended(self):
+        self.new(side=J.DESTINATION)
+        j = self.held()
+        j.save("opening", opening=True, launched={"pid": 7, "start": "x", "short": "s", "at": 1.0, "run": "r"})
+        said, ended = [{"silent": True, "why": "no answer"}] * 3 + [{"open": True}], []
+        engine = types.SimpleNamespace(running=lambda s: {"pid": 7, "start": "x", "short": "s", "at": 1.0, "run": "r"}, end=lambda s, p: ended.append(p), absent=lambda s: bool(ended))
+        gate = types.SimpleNamespace(proof=lambda s, op: said.pop(0) if len(said) > 1 else said[0], revival=lambda s, op: {"open": True, "running": True})
+        b = W.Destination(j, types.SimpleNamespace(engine=engine, gate=gate))
+        with mock.patch.dict(W.TIMES, {"start_wait": 2, "poll": 0.01}):
+            self.assertEqual((b.bring_up({}, {}), ended), ({"open": True}, []))
+            said[:] = [{"silent": True, "why": "no answer"}]
+            W.TIMES["start_wait"] = 0.1
+            with mock.patch.object(b, "nobody", side_effect=J.Refused("ended")), self.assertRaisesRegex(J.Refused, "ended"):
+                b.bring_up({}, {})   # its time is over: it is started again
+            self.assertEqual(len(ended), 1)
+
+    def test_what_comes_up_is_held_to_this_machine_s_policy(self):
+        """By the word of what runs, not only by what it was started with."""
+        self.new(side=J.DESTINATION, peer={"machine": "a", "ref": "r"})
+        J.say_word(OP, "place", {"plan": {"rest": {}}, "launch": {}, "options": {"model": "m"}, "account": ""})
+        asked, ended = [], []
+        check = types.SimpleNamespace(may_run=lambda options: asked.append(options) or ["not this mode"])
+        b = W.Destination(self.held(), types.SimpleNamespace(check=check))
+        with mock.patch.object(b, "bring_up", lambda *a: {"holds": True, "options": {"model": "m"}}), \
+                mock.patch.object(b, "end", lambda: ended.append(1)), self.assertRaisesRegex(J.Refused, "not this mode"):
+            b.up()
+        self.assertEqual((asked, ended), ([{"model": "m"}], [1]))
 
     def test_a_machine_that_is_away_is_told_that_the_move_is_off_for_as_long_as_it_takes(self):
         self.new(owed={"peer": True}, peer={"machine": "b", "ref": "r", "ssh": "b"})
@@ -251,6 +362,18 @@ class Journal(Home):
         self.assertTrue(J.due(J.read(OP)), "B has not heard")
         j.did("peer", ("peer",))
         self.assertFalse(J.due(J.read(OP)))
+
+    def test_a_session_is_in_a_move_as_long_as_that_cannot_be_ruled_out(self):
+        self.new(op=OP[::-1])
+        p = J.path(OP[::-1])
+        J.put(p, {**J.get(p), "v": 1})   # begun by the sminos before this one
+        with self.assertRaisesRegex(J.Refused, "in another move here"):
+            self.new()
+        with open(p, "w") as f:
+            f.write("{")
+        with self.assertRaisesRegex(J.Refused, "cannot be read"):
+            self.new()
+        self.assertIsNone(J.read(OP))
 
     def test_what_cannot_be_read_is_no_absence(self):
         self.new()
