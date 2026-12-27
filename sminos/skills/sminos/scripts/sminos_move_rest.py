@@ -111,6 +111,8 @@ def _table():
         f = line.split(None, 2)
         if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
             table[int(f[0])] = (int(f[1]), f[2] if len(f) > 2 else "")
+    if os.getpid() not in table:
+        raise Refused("the machine's processes could not be listed")
     return table
 
 
@@ -163,6 +165,8 @@ def _stdio(pids):
             kind = line[1:]
         elif line[:1] == "n" and fd is not None:
             found.setdefault(pid, {})[fd] = (kind == "unix", line[1:])
+    if not found and any(S.pid_alive(p) for p in pids):
+        raise Refused("what the session's processes write to could not be looked at")
     return found
 
 
@@ -202,6 +206,42 @@ def _job(session, rec):
     if not isinstance(state, dict) or session not in (state.get("sessionId"), state.get("resumeSessionId")):
         return None, None, {}
     return short or session[:8], path, state
+
+
+class Unreadable(Refused):
+    """Something is there and says nothing: to be asked for again, and never answered with what was known before."""
+
+
+def _read(path):
+    """A file of JSON; None where there is none. One that is there and cannot be read is asked for again, then
+    Unreadable: it is no word that there was nothing."""
+    for pause in (0.2, 1, 0):
+        try:
+            return S.json_at(path)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            why = e
+        time.sleep(pause)
+    raise Unreadable("%s cannot be read: %s" % (path, why))
+
+
+def running(session):
+    """What a stop now would leave running, and end, looked at while the session works, nothing held: {commands: [{task, loop,
+    description, command, since (epoch seconds), pid}], monitors: [{task, loop, description, command}] (which end with the process), unknown:
+    [{pid, command}] (which stay, followed by nothing)}. A call under way is in none. Refused where it cannot be told."""
+    if _record(session) is None:
+        raise Refused("the session does not run")
+    who, transcript = ask(session, "move-who", {}), _transcript(session)
+    agents, seen = Agents(transcript), who.get("loops") or []
+    loops = [{"id": v["id"], "transcript": transcript if v["id"] == MAIN else agents.paths.get(v["id"])} for v in seen]
+    got = _work(session, transcript, loops, agents, calls=[c.get("what") for v in seen for c in v.get("calls") or () if c.get("begun") and c.get("tool") == "Bash"])
+
+    def since(start):
+        at = S._parse_lstart(start)
+        return time.mktime(at) if at else None
+    return {"commands": [{**{k: c[k] for k in ("task", "loop", "description", "command", "pid")}, "since": since(c["start"])} for c in got["commands"]],
+            "monitors": got["monitors"], "unknown": [{k: p[k] for k in ("pid", "command")} for p in got["unknown"]]}
 
 
 def facts(session):
@@ -380,14 +420,14 @@ def _shown(session, op, answer):
     if late:
         out["waits_for"] = out["waits_for"] + [{"id": i, "state": "writing", "calls": []} for i in late]
     if at_rest:
-        out.update(_work(session, transcript, out["loops"], agents))
+        out.update(_work(session, transcript, out["loops"], agents, since=answer.get("since")))
         told = {(u["loop"], u.get("from")) for u in out["unread"] if u["kind"] == "notice"}
         out["unread"] += [u for u in out.pop("queued") if (u["loop"], u["from"]) not in told]
         out["finished"] = sorted(set(agents.paths) - {x["id"] for x in loops if x["state"] != "idle"})
     return out
 
 
-def _work(session, transcript, loops, agents):
+def _work(session, transcript, loops, agents, since=None, calls=()):
     """What the loops started that runs beside them: `commands` (left to run at the stop), `monitors` and `workflows`
     (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read. And, of the
     engine's own children, `helpers`: those that are surely a monitor's or the engine's, ended at the stop; and `unknown`,
@@ -395,7 +435,8 @@ def _work(session, transcript, loops, agents):
 
     A command that stands for one an earlier move left on another machine goes by that one's task, and carries its order as
     `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
-    names is known by its text, and one that not even that tells is left to run as main's."""
+    names is known by its text, and one that not even that tells is left to run as main's. `since` (ms): a command that ended after it
+    and whose end no row of its loop shows is `queued` too. `calls`: how the commands of the calls under way begin, which are none of these."""
     rec = _record(session)
     table = _table()
     kids = [p for p in _under(table, rec["pid"]) if table[p][0] == rec["pid"]] if rec else []
@@ -451,7 +492,8 @@ def _work(session, transcript, loops, agents):
                 owned.add(task)
                 pid, output = running[task]
                 commands.append({**about, "output": output, "pid": pid, "start": start[pid]})
-            elif j["status"] == "running" and task not in owned and (said := _ended_unread(transcript, task)):
+            elif task not in owned and (j["status"] == "running" or since is not None and (A._epoch(j.get("endedAt")) or 0) * 1000 >= since) \
+                    and (said := _ended_unread(transcript, task, path)):
                 owned.add(task)
                 queued.append({"loop": agent, "kind": "notice", "text": said, "from": task})
             elif j["status"] == "running" and task not in owned and (pid := shell_of(about["command"])):
@@ -464,24 +506,27 @@ def _work(session, transcript, loops, agents):
     for agent, path in alive.items():
         look(agent, path)
     if set(running) - owned:   # one a finished agent left running
-        since = S.process_started(rec) or 0
+        born = S.process_started(rec) or 0
         for agent, path in agents.paths.items():
             with contextlib.suppress(OSError):
-                if agent not in alive and os.stat(path).st_mtime >= since:
+                if agent not in alive and os.stat(path).st_mtime >= born:
                     look(agent, path)
+    called = {p for p in told | set(shells) if any(_runs_text(table[p][1], c, True) for c in calls)}
     for task in set(running) - owned:
         pid, output = running[task]
+        if pid in called:
+            continue
         if REPORT_WAIT.search(table[pid][1]):
             helpers.append(pid)
             continue
         commands.append({"task": task, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
                          "output": output, "pid": pid, "start": start[pid]})
-    for pid in shells:
+    for pid in set(shells) - called:
         commands.append({"task": "pid-%d" % pid, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
                          "output": "", "pid": pid, "start": start[pid]})
     def brief(pids):
         return [{"pid": p, "start": start[p], "command": _name(table[p][1])} for p in sorted(p for p in pids if p)]
-    known = {c["pid"] for c in commands} | set(helpers)
+    known = {c["pid"] for c in commands} | set(helpers) | called
     unknown = brief(set(kids) - known)
     runs_ = {}
     for x in loops:
@@ -496,15 +541,10 @@ def _stand_ins(session):
     """{the engine's id: (loop, order)} of what an earlier move of the session started for its loops here (sminos_move_gate); the order's
     `end` is where its stand-in leaves how the command ended."""
     folder, out = os.path.join(S.root(), "gate", session), {}
-    try:
-        made = S.json_at(os.path.join(folder, "revival.json")).get("commands") or {}
-    except (OSError, ValueError, AttributeError):
-        return out
-    for task, c in made.items():
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            if c.get("id"):
-                out[c["id"]] = (c.get("loop") or MAIN, {**S.json_at(os.path.join(folder, "commands", task + ".json")),
-                                                        "end": os.path.join(folder, "ends", task + ".json")})
+    for task, c in ((_read(os.path.join(folder, "revival.json")) or {}).get("commands") or {}).items():
+        order = _read(os.path.join(folder, "commands", task + ".json")) if c.get("id") else None
+        if order:
+            out[c["id"]] = (c.get("loop") or MAIN, {**order, "end": os.path.join(folder, "ends", task + ".json")})
     return out
 
 
@@ -513,26 +553,37 @@ def _plain(text):
     return re.sub(r"\\01[12]|[\\'\"\s]+", "", text or "")
 
 
-def _runs_text(shell, command):
-    """Whether a shell of the engine's runs this command and no other, told by the text it was given (2.1.358): what readies
+def _runs_text(shell, command, is_part=False):
+    """Whether a shell of the engine's runs this command and no other (`is_part`: one that begins so), told by the text it was given (2.1.358): what readies
     the shell, `eval` and the command quoted, and where the shell stands then written to a file."""
     _, found, rest = shell.partition(" && eval ")
     text = rest.rpartition(" && pwd -P >| ")[0]
+    if is_part:
+        return bool(found and _plain(command)) and _plain(text).startswith(_plain(command))
     return bool(found and _plain(command)) and _plain(command) in (_plain(text), _plain(text.removesuffix(" < /dev/null")))
 
 
-def _ended_unread(transcript, task):
-    """The engine's queued word that a task ended, for one whose loop's own rows do not say so; "" for none."""
-    mm = A._open_map(transcript)
-    said = ""
-    if mm is None:
-        return said
-    try:
-        for span in A._lines_holding(mm, b"<task-id>%s</task-id>" % task.encode()):
-            said = jobs.queued_notice(S._record(mm[span[0]:span[1]]) or {}) or said
-        return said
-    finally:
-        mm.close()
+def _ended_unread(transcript, task, own):
+    """The engine's queued word that a task ended (main's transcript has it) where no row of its loop's transcript, `own`,
+    brought it to the loop; "" for none."""
+    said, needle = "", b"<task-id>%s</task-id>" % task.encode()
+    for path in dict.fromkeys((transcript, own)):
+        mm = A._open_map(path)
+        if mm is None:
+            continue
+        with contextlib.closing(mm):
+            for span in A._lines_holding(mm, needle):
+                row = S._record(mm[span[0]:span[1]]) or {}
+                if path == own and row.get("type") in ("user", "attachment") and _is_end(json.dumps(row), task):
+                    return ""
+                queued = jobs.queued_notice(row)
+                said = queued if queued and _is_end(queued, task) else said
+    return said
+
+
+def _is_end(text, task):
+    """Whether a notice in the text says that the task ended, and not only what a monitor saw."""
+    return any("<task-id>%s</task-id>" % task in n and "<status>" in n for n in re.findall(r"<task-notification>.*?</task-notification>", text, re.S))
 
 
 # ------------------------------------------------------------------ the stop
@@ -545,17 +596,13 @@ def _note_path(op):
 def _caught(op, known, answered):
     """What reached the engine during the hold: what the last answer, at `answered`, named, and what the module kept on disk
     since. Older words on disk that it did not name were given before."""
-    try:
-        kept = S.json_at(os.path.join(os.path.dirname(_note_path(op)), "caught.json"))
-    except (OSError, ValueError):
-        return known
+    kept = _read(os.path.join(os.path.dirname(_note_path(op)), "caught.json"))
     return known + [c for c in kept if isinstance(c, dict) and c not in known and (c.get("at") or 0) >= answered] if isinstance(kept, list) else known
 
 
 def _note(session, op):
-    try:
-        note = S.json_at(_note_path(op))
-    except (OSError, ValueError):
+    note = _read(_note_path(op))
+    if note is None:
         return {}
     if note.get("session") != session:
         raise Refused("move %s is another session's" % op)
@@ -685,8 +732,10 @@ def _is_listed(note):
     """Whether the engine's supervisor has the session's process among those it runs."""
     try:
         return note["short"] in (S.json_at(os.path.join(note["config"], "daemon", "roster.json")).get("workers") or {})
-    except (OSError, ValueError, AttributeError):
+    except FileNotFoundError:
         return False
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def _claude_stop(note):
@@ -722,10 +771,15 @@ def thaw(session, op):
     seal ends or release()), {process: "gone"} where the supervisor had been told, or was being told, and the stop is finished now.
     Refused where neither could be seen to: call it again."""
     note = _note(session, op)
-    if note.get("done") or not note and _record(session) is None:
+    if note.get("done"):
         return {"process": "gone"}
     if not note:
-        return {"process": "running"}
+        rec = _record(session)
+        if rec is None and not S.absent_now(session):
+            raise Refused("whether the session's process runs cannot be told")
+        if rec is not None and _stat(rec["pid"])[:1] in ("T", ""):
+            raise Refused("the session's process stands frozen, or could not be looked at")
+        return {"process": "gone" if rec is None else "running"}
     if note.get("telling"):
         stop(session, op)
         return {"process": "gone"}

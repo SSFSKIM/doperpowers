@@ -180,13 +180,16 @@ export async function writeWhole($: EngineInterface, path: string, text: string)
   await $.fs.rename(tmp, path)
 }
 
-/** A list that only grows, kept in a file: written again where it grew meanwhile, so that of two at once the longer stands. */
-export async function writeList($: EngineInterface, path: string, list: readonly unknown[]) {
-  let n: number
-  do {
-    n = list.length
-    await writeWhole($, path, JSON.stringify(list))
-  } while (list.length !== n)
+const writing = new Map<string, Promise<void>>()
+/** A list kept in a file: one writer of a file at a time, each writing what the list holds as its turn comes, so that no older one lands last. */
+export function writeList($: EngineInterface, path: string, list: readonly unknown[]): Promise<void> {
+  const mine = (writing.get(path) ?? Promise.resolve()).catch(() => undefined).then(() => writeWhole($, path, JSON.stringify(list)))
+  writing.set(path, mine)
+  return mine.finally(() => {
+    if (writing.get(path) === mine) {
+      writing.delete(path)
+    }
+  })
 }
 
 /** A list writeList kept; empty where there is none. One that is there and cannot be read throws: it is not to be written over. */
