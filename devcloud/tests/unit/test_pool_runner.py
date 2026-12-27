@@ -263,7 +263,10 @@ class Jobs(standin.Case):
         c.reached(1, "running")
         c.until(lambda: list(m.home.rglob("box.json")), "the job's control group")
         group = json.loads(next(m.home.rglob("box.json")).read_text())["group"]
+        m.kill()                # which would draw it anew
         (pathlib.Path(group) / "memory.max").write_text(str(150 << 20))
+        time.sleep(4)
+        m.start()
         over = c.over(1)["end"]
         self.assertEqual((over["why"], over["peak_gb"] < 1), ("room", True), over)
 

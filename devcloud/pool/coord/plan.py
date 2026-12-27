@@ -111,7 +111,7 @@ class _Request:
         if aside:       # it is to have idle processors, not to share them with others that wait for them too: that is slower for all
             cores = n["cores"]
         if j.state == "running" and j.use.get("gb"):
-            gb = max(gb, j.use["gb"] * 1.1)       # also beyond its claim, which it may be while there is room
+            gb = max(gb, min(n["gb"], j.use["gb"] * 1.1), j.use["gb"])      # beyond its claim too: it may be while there is room
         if j.state == "running" and j.began is not None and now - j.began >= 20:
             if j.use.get("cores") is not None:
                 # It needs no more than it uses, unless it stands in line for processors: many at once would each seem to need little.
