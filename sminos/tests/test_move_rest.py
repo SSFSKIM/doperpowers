@@ -53,7 +53,8 @@ class Rig(unittest.TestCase):
                   mock.patch.object(S, "session_config_dir", lambda s: self.dir),
                   mock.patch.object(R, "HELPERS_S", 0.3),
                   mock.patch.object(R, "_transcript", lambda s: self.transcript),
-                  mock.patch.object(R, "_record", lambda s: self.record()),
+                  mock.patch.object(S, "running_now", lambda s: self.record()),
+                  mock.patch.object(S, "absent_now", lambda s: self.engine.poll() is not None),
                   mock.patch.object(R, "ask", self.ask),
                   mock.patch.object(R.subprocess, "run", self.run_)):
             p.start()
@@ -163,18 +164,27 @@ class Stop(Rig):
         self.assertEqual([(w["id"], w["state"]) for w in got["waits_for"]], [("a1", "writing")])
 
     def test_a_row_written_after_the_answer_refuses_the_stop(self):
-        answered = R.state
+        """The answer is true of what lies on disk, or it is asked for again; what the engine only adds on the way changes nothing."""
+        ask, late = self.ask, []
 
-        def late(*a, **k):
-            rest = answered(*a, **k)
-            for x in rest["loops"]:
-                x["disk_row"] = None
-            return rest
-        with mock.patch.object(R, "state", late), mock.patch.object(R, "_last", side_effect=["r1", "r2", "r1", "r3"]):
-            with self.assertRaisesRegex(R.Refused, "loop .* wrote after"):
-                R.stop(self.session, self.op)
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
-        self.assertFalse(os.path.exists(R._note_path(self.op)))
+        def asked(session, op, body, wait_ms=0):
+            got = ask(session, op, body)
+            if "sealMs" in body:
+                for r in late:
+                    self.write(self.agent, r)
+            return got
+        with mock.patch.object(R, "ask", asked):
+            for r in (row("user"), {"type": "attachment", "uuid": "u1", "attachment": {"type": "queued_command", "prompt": "yes"}},
+                      {"type": "system", "uuid": "u2", "subtype": "compact_boundary"}):
+                late[:] = [r]
+                with self.assertRaisesRegex(R.Refused, "loop a1 wrote after"):
+                    R.stop(self.session, self.op)
+                self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+                self.assertFalse(os.path.exists(R._note_path(self.op)))
+                R._SEEN.clear()
+                self.assertTrue(R.state(self.session, self.op)["at_rest"])    # seen now, though the module does not name it
+            late[:] = [{"type": "attachment", "uuid": "u3", "attachment": {"type": "output_style"}}]
+            self.assertTrue(R.stop(self.session, self.op)["stopped"])
 
     def test_a_supervisor_that_does_not_stop_the_job_leaves_the_session_running(self):
         self.during_stop = lambda: 1
@@ -284,6 +294,26 @@ class Stop(Rig):
         self.write(path, [{"text": "given before", "at": 500}, {"text": "late", "at": 1500}])
         self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
 
+    def test_a_transcript_that_cannot_be_read_any_more_refuses_the_stop(self):
+        real = R._talk
+        with mock.patch.object(R, "_talk", lambda path, kinds: iter(()) if R._stat(self.engine.pid)[:1] == "T" else real(path, kinds)):
+            with self.assertRaisesRegex(R.Refused, "wrote after"):
+                R.stop(self.session, self.op)
+
+    def test_a_row_written_as_the_answer_came_is_none_it_names(self):
+        """The module names no row of a loop it has not seen write: what was there before the question counts, not what came with the answer."""
+        ask = self.ask
+
+        def asked(session, op, body, wait_ms=0):
+            got = ask(session, op, body)
+            for x in got["loops"]:
+                x.pop("lastRow")
+            if "sealMs" in body:
+                self.write(self.agent, row("user"))
+            return got
+        with mock.patch.object(R, "ask", asked), self.assertRaisesRegex(R.Refused, "loop a1 wrote after"):
+            R.stop(self.session, self.op)
+
     def test_a_pid_taken_by_another_process_gets_no_signal(self):
         with mock.patch.object(os, "kill") as kill:
             self.assertFalse(R._signal({"pid": self.engine.pid, "start": "Mon Jan  1 00:00:00 2001"}, signal.SIGKILL))
@@ -318,6 +348,31 @@ class Stop(Rig):
         with mock.patch.object(R, "started", lambda pid: ""), self.assertRaisesRegex(R.Refused, "could not be looked at"):
             R.stop(self.session, self.op)
         self.assertTrue(os.path.exists(self.record_path))
+
+    def test_a_record_that_cannot_be_read_for_a_moment_is_no_word_that_nothing_runs(self):
+        torn, record = [], self.record
+        self.record = lambda: record() if not torn or torn.pop() else None
+        with mock.patch.object(R.time, "sleep"):
+            torn[:] = [False]   # the next look finds none, the one after it does
+            self.assertEqual([c["task"] for c in R.state(self.session, self.op)["commands"]], ["b1"])
+            torn[:] = [False] * 9
+            with self.assertRaisesRegex(R.Refused, "cannot be read"):
+                R.state(self.session, self.op)
+            torn[:] = [False] * 9
+            with mock.patch.object(R, "ask", side_effect=R.Refused("no answer")), self.assertRaisesRegex(R.Refused, "cannot be read"):
+                R.release(self.session, self.op)
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+
+    def test_one_that_could_not_be_looked_at_is_not_frozen(self):
+        """Its start unread for a while, so that it gets no signal: the supervisor is told nothing before it stands."""
+        real, keep, blind = R.started, R._keep, []
+
+        def kept(op, note):
+            keep(op, note)
+            blind[:] = [] if note.get("telling") else [True] * 3 + [False]   # seen once, and then not for three looks
+        with mock.patch.object(R, "started", lambda pid: "" if pid == self.engine.pid and blind and blind.pop() else real(pid)), \
+                mock.patch.object(R, "_keep", kept):
+            self.assertTrue(R.stop(self.session, self.op)["stopped"])   # run_ asserts that who is told of is frozen
 
     def test_a_queued_end_the_session_named_itself_is_named_once(self):
         ledger = mock.Mock(jobs_body=lambda _: [{"taskId": "b9", "kind": "shell", "status": "running", "description": "x", "command": "y"}])

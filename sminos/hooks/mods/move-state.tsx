@@ -31,9 +31,10 @@ export type MoveCall = {
 
 /**
  * Something the engine was given for a loop and no row of that loop shows yet: a child's report, a message to an agent, the
- * end of a command. `mark` is what its row will hold. A held request was made up before it came, so the loop needs one more.
+ * end of a command. `mark` is what its row will hold: the engine takes it out of its queue well before that row, so only the row
+ * says that the loop has it.
  */
-export type Owed = { kind: 'report' | 'message' | 'notice' | 'event' | 'prompt'; mark: string; text: string; from?: string; steps: number }
+export type Owed = { kind: 'report' | 'message' | 'notice' | 'event' | 'prompt'; mark: string; text: string; from?: string }
 
 export type Loop = {
   id: string
@@ -41,6 +42,14 @@ export type Loop = {
   phase: 'idle' | 'turn' | 'request' | 'held'
   turnId?: string
   calls: Set<MoveCall>
+  /** The calls of its last response whose results no row holds yet, by id. */
+  open: Set<string>
+  /** In a turn, with nothing out: what its next request answers is all in rows, and the engine makes that request up (viewLoops). */
+  isReady: boolean
+  /** Its turn ends with the results of this response: it handed its report over. */
+  isEnding: boolean
+  /** An agent whose turn is over: `due` until the engine takes its report up, `sent` until that is with whoever it is for. */
+  report?: 'due' | 'sent'
   compacting: number
   /** The last row of its conversation this module saw kept, which must be on disk before the process is stopped. */
   lastRow?: string
@@ -145,7 +154,7 @@ export function loopOf(agentId: string | undefined | null): Loop {
   const id = loopName(agentId)
   let loop = moving.loops.get(id)
   if (loop === undefined) {
-    loop = { id, phase: 'idle', calls: new Set(), compacting: 0, owed: [], responses: 0 }
+    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, isEnding: false, compacting: 0, owed: [], responses: 0 }
     moving.loops.set(id, loop)
   }
   return loop
@@ -224,6 +233,26 @@ export async function waitForWord($: EngineInterface, loop: Loop, signal: AbortS
 
 /** How often words that were not taken in are given again, two seconds after the first time, then each time twice as long after, 30 at most. */
 export const GIVE_TRIES = 8
+
+/** The origin of a prompt the engine's scheduler runs. */
+export const SCHEDULED = 'scheduled-trigger'
+
+/** What was kept for the session while it could not take it in. */
+export type Kept = { text: string; origin: string }
+
+/**
+ * What was kept, as it is given: the engine shows it as the plugin's words, so whose they are is said before them. An auto-mode
+ * session was denied the command of its own schedule where that was not. Others' messages say themselves who sent them.
+ */
+export function wordsOf({ text, origin }: Kept): string {
+  const from =
+    origin === SCHEDULED
+      ? "a prompt this session had scheduled, whose time came while the session was being moved. It runs now"
+      : origin === 'composer' || origin === 'bridge'
+        ? 'your human partner sent this to the session while it was being moved'
+        : undefined
+  return from === undefined ? text : `sminos: ${from}:\n\n${text}`
+}
 
 /** Words given to a loop as a prompt, or a message, until it takes them in, while `isStill` holds: whether it did. */
 export async function given($: EngineInterface, to: string, text: string, isStill: () => boolean): Promise<boolean> {

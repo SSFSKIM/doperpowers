@@ -257,7 +257,7 @@ def back(link, ref, machine, given="", timeout=300):
     """The ssh name by which the other end reaches this machine, "" when none does: it tries the name given, then
     those this machine offers. Asked once: it comes to an end by itself within that time, and one asked again after it
     begins with the first name again."""
-    got = link.call("back", {"ref": ref, "candidates": [given] * bool(given) + own_names(machine)}, timeout=timeout, tries=1)
+    got = link.call("back", {"ref": ref, "candidates": [given, *own_names(machine)]}, timeout=timeout, tries=1)   # "": the one that worked last comes first
     return str(got.get("host") or "")
 
 

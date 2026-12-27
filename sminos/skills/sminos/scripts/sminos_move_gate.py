@@ -38,7 +38,8 @@ from sminos_move_rest import MAIN, Refused
 
 OLD = 60 * 3600          # how old a transcript is made: the engine starts again no agent untouched for 48 hours (2.1.358)
 YOUNG = 48 * 3600
-PROVE_S = 60
+PROVE_S = 300            # a trial's coming up: with all of a person's plugins 148 s were measured at a machine at load 500
+PROMPT = "Reply with the one word: unheld"
 OVER_S = 60              # how long a trial session gets to be gone
 LATE_S = 15              # how long one whose launcher gave no word may still come up
 
@@ -240,6 +241,37 @@ def _response(row):
     return row.get("type") == "assistant" and (A._message(row) or {}).get("model") != "<synthetic>"
 
 
+def _took(path, row):
+    """Whether a trial's prompt stands in the conversation after `row`: a gate lets none in, so no sminos hook runs there."""
+    mm = A._open_map(path)
+    if mm is None:
+        return False
+    try:
+        for r, _ in A._rows_back(mm):
+            if r.get("uuid") == row:
+                return False
+            if r.get("type") == "user" and PROMPT in json.dumps(r.get("message")):
+                return True
+        return False
+    finally:
+        mm.close()
+
+
+def asks(session):
+    """What the engine asks a person before it brings the session up, "" where it asks nothing: its record of the job says so.
+    A session in the background meets one such question (2.1.358): whether the servers a project's .mcp.json names may run.
+    "stuck on a startup dialog" is none: the engine writes that of any that is not up after 45 s, by a clock."""
+    row = S.wake_module().row_of(session)
+    if not isinstance(row, dict) or row.get("tempo") != "blocked":
+        return ""
+    said = str(row.get("detail") or row.get("needs") or "")
+    return "" if said.startswith("stuck on a startup dialog") else said
+
+
+def asked(question, cwd):
+    return "the engine there waits for a person's answer first (%s): open `claude` once in %s there and give it" % (question, cwd)
+
+
 def _wrote(path, row):
     """Whether a transcript holds a model's response after the row, or not the row at all."""
     mm = A._open_map(path)
@@ -371,9 +403,10 @@ def prove(cwd, flags=(), config=None):
 def _tried(trial, flags):
     """prove()'s answer; what it started is its caller's to end."""
     session, cwd, config, path, why, who = trial["session"], trial["cwd"], trial["config"], trial["path"], "", None
+    end, seen = time.monotonic() + PROVE_S, False
     try:
         _conversation(session, cwd, path)
-        r = _claude(["--bg", "--resume", session, *flags, "Reply with the one word: unheld"], cwd, config)
+        r = _claude(["--bg", "--resume", session, *flags, PROMPT], cwd, config, PROVE_S)
         started = re.search(r"backgrounded \S+ ([0-9a-f]{8})\b", r.stdout)
         short = started.group(1) if started else ""
         trial["heard"] = True
@@ -384,13 +417,25 @@ def _tried(trial, flags):
             for verb in ("stop", "rm"):   # started by this call all the same
                 _claude([verb, short], cwd, config)
             return {"holds": False, "why": "the engine gave the resumed session another id"}
-        end = time.monotonic() + PROVE_S
-        while who is None and time.monotonic() < end:
+        while time.monotonic() < end:
             time.sleep(0.5)
             try:
                 who = R.ask(session, "move-who", {})
+                break
             except Refused as e:
                 why = str(e)
+            # It comes up still, for minutes at a machine short of memory, or what it is waited for will not come.
+            if _took(path, _row(session, 2)):
+                return {"holds": False, "why": "it took its first prompt, which the gate lets nobody in with: the sminos plugin "
+                                               "or its function hooks are not loaded in a session there"}
+            question = asks(session) if S.running_now(session) is None else ""
+            if question:
+                return {"holds": False, "why": asked(question, cwd)}
+            seen = seen or S.running_now(session) is not None
+            if seen and S.absent_now(session):
+                return {"holds": False, "why": "its process ended before it had come up"}
+        else:
+            why = "it had not come up within %d min (%s)" % (PROVE_S // 60, why)
         gate = (who or {}).get("gate") or {}
         if who is None:
             return {"holds": False, "why": why}

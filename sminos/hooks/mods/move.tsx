@@ -1,4 +1,4 @@
-import type { EngineInterface, On, TurnStepInput } from 'claude-code'
+import type { AgentReportInput, AgentReportResult, EngineInterface, On, TurnStepInput } from 'claude-code'
 
 import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
@@ -6,8 +6,8 @@ import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
 import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
-import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
-import { ORPHAN, gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
+import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, clearCalls, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, notRun, owe, rowReadies, rowShows, viewLoops } from './move-rest'
+import { GATED, ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isToCome, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, mainShut, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
 
 /**
  * The session's move to another machine, on this side of the engine (docs/doperpowers/specs/2026-12-26-session-move-design.md,
@@ -125,8 +125,10 @@ export async function beforeRequest($: EngineInterface, e: Pick<TurnStepInput, '
       loop.phase = 'turn'
       return stand
     }
-    if (stand.kind === 'go' && (moving.rest === undefined || mustRead(loop))) {
+    if (stand.kind === 'go' && moving.rest === undefined) {
+      goesOn(loop.id)
       loop.phase = 'request'
+      clearCalls(loop)
       loop.heldAt = undefined
       return stand
     }
@@ -190,7 +192,7 @@ export function registerMoveCalls(on: On) {
         if (moving.rest !== undefined) {
           return { deny: notRun(moving.rest.to) }
         }
-        const why = shutReason()
+        const why = shutReason(loopName(e.agentId))
         if (why !== undefined) {
           return { deny: `[sminos] This call was not run: ${why}. Make it again later.` }
         }
@@ -214,7 +216,7 @@ export function registerMoveCalls(on: On) {
       } finally {
         loop.calls.delete(call)
       }
-    }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { deny: '[sminos] This call was not run: the session is being moved. Make it again.' }))
+    }).catch((_, e, next) => (next.called || !isHeld(loopName(e.agentId)) ? next(e) : { deny: '[sminos] This call was not run: the session is being moved. Make it again.' }))
 
     on('tool.run', { tool }, async (_$, e, next) => {
       if (isOwn(e, next.origin)) {
@@ -230,7 +232,11 @@ export function registerMoveCalls(on: On) {
           call.since = Date.now()
         }
       }
-      return next(e)
+      const result = await next(e)
+      if ('isEnd' in result && result.isEnd === true) {
+        loopOf(e.agentId).isEnding = true
+      }
+      return result
     }).catch((_, e, next) => next(e))
   }
 
@@ -299,8 +305,12 @@ export function registerMove(on: On) {
     if (resumed !== undefined && e.prompt === '' && (gate === undefined || gate.kind === 'away' || (gate.kind === 'gated' && (gate.phase !== 'live' || !gate.revival.done)))) {
       return { deny: shutReason() ?? 'sminos starts this agent again itself' }
     }
-    if (resumed === undefined && isHeld()) {
-      return { deny: moving.rest !== undefined ? notRun(moving.rest.to) : (shutReason() ?? GATE_UNREAD) }
+    if (resumed !== undefined && isToCome(resumed, e.prompt)) {
+      return { deny: COMING }
+    }
+    const starter = loopName(e.parentAgentId)
+    if (resumed === undefined && isHeld(starter)) {
+      return { deny: moving.rest !== undefined ? notRun(moving.rest.to) : (shutReason(starter) ?? GATE_UNREAD) }
     }
     const result = await next(e)
     const id = resumed ?? result.agentId
@@ -316,12 +326,14 @@ export function registerMove(on: On) {
       }
     }
     return result
-  }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { deny: GATE_UNREAD }))
+  }).catch((_, e, next) => (next.called || !isHeld(loopName(e.parentAgentId)) ? next(e) : { deny: GATE_UNREAD }))
 
   on('turn.start', { turnId: /./ }, async ($, e, next) => {
     const loop = inTurn(e.agentId, e.turnId)
     if (loop.phase === 'idle') {
       loop.phase = 'turn'
+      loop.report = undefined
+      clearCalls(loop)
     }
     if (e.agentId !== undefined) {
       await tellFinished($, e.agentId)
@@ -337,6 +349,11 @@ export function registerMove(on: On) {
       if (loop.turnId === e.turnId) {
         loop.phase = 'idle'
         loop.heldAt = undefined
+        if (e.agentId !== undefined && loop.workflow === undefined) {
+          loop.report = 'due'
+          // Some runs report to nobody. A later turn of it has a wait of its own.
+          $.clock.after(REPORT_DUE_MS, () => (loop.report === 'due' && loop.turnId === e.turnId ? (loop.report = undefined) : undefined))
+        }
       }
       if (e.agentId === undefined) {
         void mainOver($)
@@ -346,8 +363,8 @@ export function registerMove(on: On) {
 
   on('session.compact', { trigger: /^/ }, async ($, e, next) => {
     await known($)
-    if (isHeld()) {
-      return { skip: moving.rest !== undefined ? `the session is being moved to ${moving.rest.to}` : (shutReason() ?? GATE_UNREAD) }
+    if (isHeld(loopName(e.agentId))) {
+      return { skip: moving.rest !== undefined ? `the session is being moved to ${moving.rest.to}` : (shutReason(loopName(e.agentId)) ?? GATE_UNREAD) }
     }
     const loop = loopOf(e.agentId)
     loop.compacting++
@@ -355,11 +372,14 @@ export function registerMove(on: On) {
       return await next(e)
     } finally {
       loop.compacting--
+      // Its summary may not be on disk yet: only its next request says that the loop stands.
+      loop.open.add('compaction')
+      loop.isReady = false
     }
   }).catch((_, e, next) => next(e))
 
   // What reaches the engine for the session without sminos: dropped with words the person reads, and kept, to be given once
-  // the session goes on. The engine's own notices pass: they are what a held loop is let read.
+  // the session goes on. The engine's own notices pass: they are owed to their loop, and named with what it has not read.
   on('prompt.submit', { text: /^/ }, async ($, e, next) => {
     await known($)
     const origin = e.origin.kind
@@ -373,7 +393,7 @@ export function registerMove(on: On) {
       }
       return { drop: `This session is being moved to ${rest.to}. What you sent did not reach it here.` }
     }
-    const why = shutReason()
+    const why = mainShut(origin, e.text)
     if (why !== undefined) {
       if (gateNow()?.kind === 'gated' && !KEPT_BY_SENDER.has(origin) && origin !== 'plugin' && e.command === undefined) {
         await keepCaught($, { text: e.text, origin })
@@ -393,29 +413,37 @@ export function registerMove(on: On) {
       return entered
     }
     return next(e)
-  }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { drop: 'This session is being moved.' }))
+  }).catch((_, e, next) => (next.called || !isHeld(MAIN) ? next(e) : { drop: 'This session is being moved.' }))
 
   on('session.receive', { text: /^/ }, async ($, e, next) => {
     await known($)
-    // One agent's words to another of this session come with the receiver's own turn: they are what it is let read. Whether the
-    // session may act not being known yet keeps the request back, not the words.
-    if (e.agentId !== undefined || (moving.rest === undefined && shutReason() === undefined)) {
+    // One agent's words to another of this session are owed to that one. Whether the session may act not being known yet keeps
+    // the request back, not the words.
+    if (e.agentId !== undefined || (moving.rest === undefined && mainShut(e.origin.kind, e.text) === undefined)) {
       return next(e)
     }
     const { rest } = moving
     if (rest !== undefined) {
-      // A subagent's hand-back is main's to read before it rests: it is let make the request that carries it.
+      // A subagent's hand-back is owed to main already, and named with what it has not read.
       if (loopOf(undefined).owed.some((o) => o.kind === 'report' && e.text.includes(`from="${o.mark}"`))) {
         return next(e)
       }
       await caught($, rest, MAIN, e.text, e.origin.kind)
     } else {
       await keepCaught($, { text: e.text, origin: e.origin.kind })
+      // A hand-back is filed for the process after this one too: it is given from here alone.
+      const main = loopOf(undefined)
+      const reports = main.owed.filter((o) => o.kind === 'report' && e.text.includes(`from="${o.mark}"`))
+      main.owed = main.owed.filter((o) => !reports.includes(o))
+      await tookIn($, reports.map((o) => o.mark))
     }
     return { consumed: 'the session is being moved' }
   }).catch((_, e, next) => next(e))
 
   on('session.send', { text: /^/ }, async ($, e, next) => {
+    if (isToCome(e.to, e.text)) {
+      return { isDelivered: false as const, reason: COMING }
+    }
     const sent = await next(e)
     if (sent.isDelivered && !gating.rerouted.has(e.text) && /^a[0-9a-f]{16}$/.test(e.to)) {
       owe(loopOf(e.to), { kind: 'message', mark: markOf(e.text), text: e.text, ...(e.agentId !== undefined && { from: e.agentId }) })
@@ -424,21 +452,13 @@ export function registerMove(on: On) {
   }).catch((_, e, next) => next(e))
 
   on('agent.report', { agentId: /./ }, async ($, e, next) => {
-    const result = await next(e)
-    if (result.consumed !== undefined) {
-      return result
+    const loop = loopOf(e.agentId)
+    loop.report = 'sent'
+    try {
+      return await passReport($, e, next)
+    } finally {
+      loop.report = undefined
     }
-    if (isWaitWord(e.agentId, result.text)) {
-      return { consumed: 'that agent waits, as before the move' }
-    }
-    if (await takeReport($, e.agentId, e.parentAgentId, e.status, result.text).catch(() => false)) {
-      return { consumed: 'given to the agent that waits for it' }
-    }
-    if (!result.text.startsWith(NOT_REPORTED)) {
-      // The row names the agent, as a notification's task or a hand-back's sender.
-      owe(loopOf(e.parentAgentId), { kind: 'report', mark: e.agentId, text: result.text, from: e.agentId })
-    }
-    return result
   }).catch((_, e, next) => next(e))
 
   on('session.append', { door: /^/ }, async ($, e, next) => {
@@ -465,7 +485,13 @@ export function registerMove(on: On) {
       if (e.door === 'response') {
         loop.responses++
       }
+      rowReadies(loop, e.door, e.message.content)
+      const owed = loop.owed.length
       const shown = rowShows(loop, e.door, text, e.door === 'tool-result' && loop.owed.length > 0 ? textOf(e.message.content, true) : '')
+      if (loop.owed.length < owed) {
+        // Whatever it came by, it is read only once it is on disk.
+        loop.lastRow = stored.uuid
+      }
       if (e.door !== 'response') {
         const ends = (text.match(NOTIFICATION) ?? []).filter((n) => !ORPHAN.test(n))
         await tookIn($, [...shown, ...ends.flatMap((n) => /<task-id>([^<]+)<\/task-id>/.exec(n)?.[1] ?? [])])
@@ -475,9 +501,31 @@ export function registerMove(on: On) {
   }).catch((_, e, next) => next(e))
 
   // An update installed meanwhile: a module loaded now would know none of the loops, and the move would wait for nothing.
-  on('command.run', { command: 'reload-plugins' }, (_, e, next) => (moving.rest === undefined ? next(e) : { text: `The plugins are not reloaded now: the session is being moved to ${moving.rest.to}.` }))
+  on('command.run', { command: 'reload-plugins' }, (_, e, next) => (moving.rest === undefined ? (gating.gate?.kind === 'gated' && isShut() ? { text: `The plugins are not reloaded now: ${GATED}, or its agents are only just being started again.` } : next(e)) : { text: `The plugins are not reloaded now: the session is being moved to ${moving.rest.to}.` }))
 }
 
+/** An agent's report, given to whoever waits for it, and owed to that one until a row brings it. */
+async function passReport($: EngineInterface, e: AgentReportInput, next: (e: AgentReportInput) => Promise<AgentReportResult>): Promise<AgentReportResult> {
+  const result = await next(e)
+  if (result.consumed !== undefined) {
+    return result
+  }
+  if (isWaitWord(e.agentId, result.text)) {
+    return { consumed: 'that agent waits, as before the move' }
+  }
+  if (await takeReport($, e.agentId, e.parentAgentId, e.status, result.text).catch(() => false)) {
+    return { consumed: 'given to the agent that waits for it' }
+  }
+  if (!result.text.startsWith(NOT_REPORTED)) {
+    // The row names the agent, as a notification's task or a hand-back's sender.
+    owe(loopOf(e.parentAgentId), { kind: 'report', mark: e.agentId, text: result.text, from: e.agentId })
+  }
+  return result
+}
+
+/** How long the engine may take from the end of an agent's turn to its report. */
+const REPORT_DUE_MS = 60_000
+const COMING = 'that agent is being started again after this session was moved, and nothing was sent to it: send it once more in a minute'
 const GATE_UNREAD = 'whether this session may act here is not known yet'
 const markOf = (text: string) => (text.trim().split('\n')[0] ?? '').slice(0, 200)
 

@@ -344,6 +344,16 @@ class Human(Wakers):
         waking = self.waking(tid, sid)
         self.assertEqual((waking["failed"], "line" in waking), (1, False))
 
+    def test_a_process_that_goes_by_its_first_id_at_first_is_no_copy(self):
+        _, sid = self.human_thread()
+        self.switch("taken-spare", "0.6")
+        got = self.wake(sid)
+        self.assertEqual((got.live, self.removals()), (True, []), got)
+        code, out = self.cli("spawn", "fresh", "the task")   # and one spawned is registered by its own id
+        self.assertEqual(code, 0, out)
+        s = next(x for x in sminos.seats() if x["alias"] == "fresh")
+        self.assertEqual((s["current"][:8], self.job(s["short"])["sessionId"]), (s["short"], s["current"]))
+
     def test_an_unreadable_row_answered_with_a_copy_is_woken_again_with_no_flag_and_the_next_passes_none(self):
         tid, sid = self.human_thread()
         self.switch("row-elsewhere")   # the engine's rows where sminos does not look: no `jobs` directory here

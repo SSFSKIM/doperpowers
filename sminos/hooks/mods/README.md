@@ -1194,9 +1194,11 @@ mover does.
 model request, which waits inside the hook with no budget running; a call
 not begun is answered as not run (one put to the person has not; one of an MCP tool else has, since a hook may
 do its work before the engine runs anything) and one that runs goes on until the limit,
-then is answered as ended, so that no transcript holds an open call. An answer
-the loop must have read before it counts as at rest (a hand-back, a queued end)
-lets one more request through; a monitor's event does not, and is given after the move. The hold is a lease: a mover that goes silent
+then is answered as ended, so that no transcript holds an open call. A loop is at
+rest once every call of its last answer has its result in a row: it need not have come to
+its next request, which the engine makes up for a minute and more on a busy machine with a
+person's plugins, and makes up again after the move. What it was given and no row holds yet
+(a message, a hand-back, a queued end) is named to the mover and given after the move. The hold is a lease: a mover that goes silent
 loses it and everything goes on. Prompts, messages and compactions that come
 meanwhile are refused to a sender that reads the refusal (the bridge answers
 `moving`) and kept on disk where none does, each until it is taken in. The engine
@@ -1207,10 +1209,10 @@ put a line in the log, which brings them out.
 **The gate.** A session started again by a move does nothing while
 `$SMINOS_HOME/gate/<session>/closed` exists: no request, call, agent, compaction,
 bridge delivery, sheet start or shell hook. Opened, the module starts the agents that were at
-work or waiting, from the top down and each by its own parent so that its
-report goes where it would have gone, starts a stand-in where a background
+work or waiting, siblings side by side and each by its own parent so that its
+report goes where it would have gone, lets main go on as soon as each has begun a turn, starts a stand-in where a background
 command still runs on the machine left, puts an agent that only waited back
-to waiting without a model request, and tells each what changed. A prompt the session had scheduled whose time came while
+to waiting without a model request, lets one that worked go on once those above it wait, and tells each what changed. A prompt the session had scheduled whose time came while
 no process of it ran is given once, with what was caught: the engine drops it without a word. An agent that shows no
 response is tried again, once by another way, and is otherwise named missing to
 main. Main's own word to go on is given again for some ten minutes where it is not taken in; the

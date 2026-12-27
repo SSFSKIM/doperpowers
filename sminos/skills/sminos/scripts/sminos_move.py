@@ -73,6 +73,24 @@ def seconds(text):
 # ------------------------------------------------------------ who, and where to
 
 
+def by_alias(s, name):
+    """A name the caller's own project does not know, among all sessions of this machine: a move is asked for from anywhere,
+    and is of what is here."""
+    hits = {}
+    for p in s.known_projects() if "/" not in name and "#" not in name else ():
+        for m in s.members(p):
+            if m.local and m.session and m.alias == name:
+                hits.setdefault(m.session, (p, m))
+    if len(hits) == 1:
+        p, m = next(iter(hits.values()))
+        return ("seat", m.seat, m.session) if m.seat else ("member", p, m)
+    if hits:
+        raise Refused("%d sessions of this machine are named %s: %s" % (
+            len(hits), name, ", ".join(sorted("@%s/%s (%s)" % (p.name, m.alias, m.short) for p, m in hits.values()))))
+    raise Refused("no session of this machine is named %r, in any project: name it by its alias, "
+                  "its short id or @<project>/<alias> (`sminos list --org` shows them)" % name)
+
+
 def subject(name):
     """The session a name means, on this machine: {session, thread, alias, project}."""
     s = S()
@@ -89,7 +107,7 @@ def subject(name):
     else:
         found = s.find_target(name)
     if found[0] == "none":
-        raise Refused("no session is named %r here" % name)
+        found = by_alias(s, name)
     if found[0] == "seat":
         seat, member = found[1], None
         session = found[2] or seat["current"]
@@ -171,8 +189,13 @@ def move(a):
         raise Refused("%s does not reach this machine as %r" % (to, a.ssh_back))
     parts = W.load_parts()
     folders = {"with": [os.path.abspath(p) for p in a.include], "without": [os.path.abspath(p) for p in a.exclude]}
-    with patience(a.json, "both machines are looked at"):
-        report = parts.check.run(who["session"], to, link, parts, say, folders=folders, back=back)
+    looks = []
+
+    def looked_at():
+        left = looks[0].under_way() if looks else []
+        return "both machines are looked at" + (", still %s" % ", ".join(left) if 0 < len(left) < 4 else "")
+    with patience(a.json, looked_at):
+        report = parts.check.run(who["session"], to, link, parts, say, folders=folders, back=back, began=looks.append)
     if a.check or report["refusals"]:
         print(json.dumps({**report, "back": back}) if a.json else parts.check.words(report))
         return 1 if report["refusals"] else 0
@@ -194,13 +217,13 @@ def move(a):
 @contextlib.contextmanager
 def patience(quiet, what):
     """Said while something before the move takes long, by a machine short of memory: it may take minutes, and who waits
-    must not take it for a move that hangs."""
+    must not take it for a move that hangs. `what`: a text, or what gives it as it is by then."""
     over, began = threading.Event(), time.monotonic()
 
     def say():
         while not over.wait(SILENCE):
             print("  %s: %s so far. A busy machine can take minutes; nothing has been moved yet." % (
-                what, span(time.monotonic() - began)), file=sys.stderr, flush=True)
+                what() if callable(what) else what, span(time.monotonic() - began)), file=sys.stderr, flush=True)
     if not quiet:
         threading.Thread(target=say, daemon=True).start()
     try:
@@ -242,8 +265,8 @@ def span(seconds):
 
 
 def waits(rec):
-    """What a move waits for, a sentence each: the calls that still run in a session that comes to rest, and the other
-    machine's answer."""
+    """What a move waits for, a sentence each: the calls that still run in a session that comes to rest, or what else keeps
+    it from there, and the other machine's answer."""
     if rec["side"] != J.SOURCE or J.final(rec):
         return []
     lost = (J.get(J.files(rec["op"], "lost.json")) or {}).get("since")
@@ -271,14 +294,18 @@ def size(n):
     return "%.1f GB" % (n / 1e9) if n >= 1e9 else "%d MB" % (n / 1e6)
 
 
+STATES = {"request": "the model's answer to %s", "compacting": "%s to have its conversation summarised",
+          "writing": "the last words of %s to be on disk"}
+
+
 def calls(rec):
     if rec["state"] not in ("resting", "stopping"):
         return []
     got = J.get(J.files(rec["op"], "waits.json")) or {}
     until = time.strftime(", and is ended at %H:%M:%S if it still runs", time.localtime(got["limit_at"] / 1000)) if got.get("limit_at") else ""
-    return ["waits for %s of %s%s%s" % (
-        "`%s`" % " ".join((w.get("what") or w.get("tool") or "a call").split())[:80],
-        "its agent \u201c%s\u201d" % (w.get("description") or w["loop"]) if w["loop"] != "main" else "its main agent",
+    whose = lambda w: "its agent \u201c%s\u201d" % (w.get("description") or w["loop"]) if w["loop"] != "main" else "its main agent"  # noqa: E731
+    return ["waits for " + STATES.get(w["state"], "%s to end its step") % whose(w) if w.get("state") else "waits for %s of %s%s%s" % (
+        "`%s`" % " ".join((w.get("what") or w.get("tool") or "a call").split())[:80], whose(w),
         ", which began %s ago" % span(max(0, time.time() - w["since"] / 1000)) if w.get("since") else "", until)
         for w in got.get("for") or ()]
 

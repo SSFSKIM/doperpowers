@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
-import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
-import type { Scheduled } from './move-state'
+import { MAIN, SCHEDULED, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, wordsOf, writeList, writeWhole } from './move-state'
+import type { Kept, Scheduled } from './move-state'
 import { NOT_REPORTED, NO_REPORT, owe } from './move-rest'
 import { runCli } from './run'
 
@@ -18,12 +18,14 @@ import { runCli } from './run'
  *
  * Opened, the tree comes first (`revive`): the engine restarts only main's direct children, and only some, and a message
  * to a nested agent makes its report go to main. So its own restarts are refused, and every agent that was at work is
- * started here, from the top down, each by a message from its own parent, which must be alive then: its report goes to that
- * parent. All are held at their first request meanwhile. Each command still running on the other machine gets a stand-in,
- * a background Bash of the agent that owns it (sminos_move_follow.py). Then each agent that had only been waiting has its
- * turn ended without a request, which leaves it waiting on its child or its stand-in as before; then `live` is written,
- * and those that were working are let go, main last. What became of each is told by its own responses, in
- * `revival.json`, which the mover reads.
+ * started here, siblings side by side, each by a message from its own parent, which must be alive then: its report goes to that
+ * parent. Alive is in a turn, and no more: with a person's plugins on a busy machine it is a minute and longer until a turn
+ * comes to its first request, and one agent's way there holds up no other. All are held at that request. Each command still
+ * running on the other machine gets a stand-in, a background Bash of the agent that owns it (sminos_move_follow.py). Main goes on
+ * as soon as every agent's turn has begun and its own stand-ins run. Then each agent that had only been waiting has its
+ * turn ended without a request, which leaves it waiting on its child or its stand-in as before, and each that was working is
+ * let go once those above it wait so. After the last of them `live` is written, and messages may flow. What became of each is
+ * told by its own responses, in `revival.json`, which the mover reads.
  *
  * A parent whose type has no SendMessage cannot be the sender (the engine: "that agent has no tool named"): its child goes
  * on under main, its report is taken on the way (`agent.report`) and reaches the parent through a stand-in that waits
@@ -77,8 +79,8 @@ export type Revival = {
   pid?: number
   /** The agents and commands whose report, or end, the one that waited for it has read: the next process gives it none of these again. */
   read?: string[]
-  /** The scheduled prompts whose time passed while no process of the session ran are among what was caught. */
-  isDueKept?: boolean
+  /** The scheduled prompts whose time passed up to this moment, while no process of the session ran, are among what was caught. */
+  dueThrough?: number
   /** How many of what was caught, the plan's first, then the gate's, are given. */
   caughtGiven?: number
 }
@@ -93,8 +95,18 @@ type GateState = {
   /** The session whose gate is read, or was. */
   session?: string
   reading?: Promise<void>
+  /** The agents this revival starts, once it is known which. */
+  due?: Set<string>
+  /** The loops let go on while the rest of the tree is still brought back, main among them. */
+  on: Set<string>
+  /** Main has its word of the move, or did not take it in three times: what others say comes after it. */
+  isMainTold: boolean
+  /** That word, as it is submitted. */
+  word?: string
   /** The agents parked now: their requests are answered by the module, with no model. */
   parked: Set<string>
+  /** Those parked in this revival: what is said as their turn ends for it is nobody's to read. */
+  wereParked: Set<string>
   /** The agents this process started again. */
   revived: Set<string>
   /** The Bash commands this module runs as an agent: allowed without a dialog, being its own. */
@@ -113,7 +125,7 @@ type GateState = {
   pid?: number
   failures: number
 }
-const fresh = (): GateState => ({ parked: new Set(), revived: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), rerouted: new Set(), isReviving: false, isGiving: false, failures: 0 })
+const fresh = (): GateState => ({ on: new Set(), isMainTold: false, parked: new Set(), wereParked: new Set(), revived: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), rerouted: new Set(), isReviving: false, isGiving: false, failures: 0 })
 export let gating: GateState = fresh()
 export function resetGate() {
   gating = fresh()
@@ -122,8 +134,11 @@ export function resetGate() {
 /** What stands in an agent's transcript for the turn that was ended for it. */
 export const PARKED = 'Still waiting, as before the move.'
 export const GATED = 'the session is being moved here and is held until the move is decided'
-export const START_WAIT_MS = 30_000
-export const PARK_WAIT_MS = 10_000
+/** How long an agent sent the word to go on may take to begin a turn, and one in a turn to come to its first request: only what is dead takes that. */
+export const START_WAIT_MS = 180_000
+export const PARK_WAIT_MS = 900_000
+/** How long main waits for its agents to have begun. */
+export const MAIN_WAIT_MS = 30_000
 const LOOKED_MS = 3_000
 const NOTE_WAIT_MS = 5_000
 /** How often main is given its word to go on: the first three at once, then twice a minute. */
@@ -134,12 +149,15 @@ export const QUIET_MS = 60_000
 /** What the gate says of a loop's request now. */
 export type Stand = { kind: 'go' } | { kind: 'wait' } | { kind: 'end'; text: string }
 
+/** Whether a loop is let go on before the tree is live: it was let go, or it is no agent of the move's at all, but one started since. */
+const isOn = (id: string) => gating.on.has(id) || (gating.due !== undefined && id !== MAIN && !gating.due.has(id))
+
 export function gateStand(id: string): Stand {
   const gate = gating.gate
   if (gate === undefined) {
     return { kind: 'wait' }
   }
-  if (gate.kind === 'none' || (gate.kind === 'gated' && gate.phase === 'live')) {
+  if (gate.kind === 'none' || (gate.kind === 'gated' && (gate.phase === 'live' || (gate.phase === 'reviving' && isOn(id))))) {
     return { kind: 'go' }
   }
   if (gate.kind === 'away') {
@@ -151,12 +169,31 @@ export function gateStand(id: string): Stand {
 /** Whether nothing may reach the session: gated, its tree not live yet, or living elsewhere. */
 export const isShut = () => gating.gate === undefined || gating.gate.kind === 'away' || (gating.gate.kind === 'gated' && gating.gate.phase !== 'live')
 export const gateNow = () => gating.gate
-/** Whether nothing of the session is to act now: held for its move, or shut. */
-export const isHeld = () => moving.rest !== undefined || isShut()
-/** What keeps a session from acting, in a few words, or undefined where nothing does. */
-export function shutReason(): string | undefined {
+/** Whether nothing of the session, or of one loop of it, is to act now: held for its move, or shut. */
+export const isHeld = (loop?: string) => moving.rest !== undefined || (isShut() && !(loop !== undefined && gateStand(loop).kind === 'go'))
+/** What keeps a session from acting, in a few words, or undefined where nothing does; of one `loop`, which may be let go before the rest. */
+export function shutReason(loop?: string): string | undefined {
   const gate = gating.gate
-  return gate === undefined || gate.kind === 'none' || (gate.kind === 'gated' && gate.phase === 'live') ? undefined : gate.kind === 'away' ? gate.words : GATED
+  return gate === undefined || (loop !== undefined && gateStand(loop).kind === 'go') || gate.kind === 'none' || (gate.kind === 'gated' && gate.phase === 'live') ? undefined : gate.kind === 'away' ? gate.words : GATED
+}
+
+/**
+ * What keeps others' words from main: what keeps it from acting, and, let go, that it has not read its word of the move yet, or is
+ * being given what came before them. The person's own stand in the box and go in as soon as main may act.
+ */
+export function mainShut(origin: string, text: string): string | undefined {
+  if (origin === SCHEDULED && gating.gate?.kind === 'gated' && !gating.gate.revival.done) {
+    // Kept and given with what was caught: a process after this one then knows which of them had their time.
+    return GATED
+  }
+  const why = shutReason(MAIN)
+  if (why !== undefined || gating.gate?.kind !== 'gated' || (origin === 'plugin' && text === gating.word)) {
+    return why
+  }
+  if (gating.gate.phase === 'reviving' && !gating.isMainTold) {
+    return GATED
+  }
+  return gating.isGiving && origin !== 'plugin' && origin !== 'composer' ? 'it is given after what came before it' : undefined
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -442,7 +479,7 @@ async function until($: EngineInterface, isSo: () => boolean, ms: number): Promi
     if ((await $.clock.now()) > end) {
       return false
     }
-    await $.clock.sleep(50)
+    await $.clock.sleep(100)
   }
   return true
 }
@@ -457,7 +494,21 @@ async function looked($: EngineInterface, id: string): Promise<void> {
 
 const isLive = (id: string) => loopOf(id).phase !== 'idle'
 
-/** One agent started again, by its parent where that can be, and held at its first request. */
+/** A call made as an agent: the engine refuses one before the agent's loop has started, which a busy machine may take long to. */
+async function callAs($: EngineInterface, args: Parameters<EngineInterface['agent']['call']>[0], isWanted: () => boolean) {
+  const end = (await $.clock.now()) + START_WAIT_MS
+  for (;;) {
+    const r = await $.agent.call(args).catch((error: unknown) => ({ deny: errorText(error) }))
+    if (typeof r.deny !== 'string' || !NOT_YET.test(r.deny) || !isWanted() || (await $.clock.now()) > end) {
+      return r
+    }
+    await $.clock.sleep(200)
+  }
+}
+/** The engine's word for it (2.1.358). */
+const NOT_YET = /\bnot yet\b/
+
+/** One agent started again, by its parent where that can be: whether its turn has begun, which is held at its first request. */
 async function start($: EngineInterface, gate: Gated, agent: PlanAgent): Promise<boolean> {
   const plan = gate.plan as Plan
   const fate = (gate.revival.agents[agent.id] ??= { state: 'starting', tries: 0 })
@@ -469,7 +520,7 @@ async function start($: EngineInterface, gate: Gated, agent: PlanAgent): Promise
       return false
     }
     if (parent !== undefined) {
-      const r = await $.agent.call({ tool: 'SendMessage', agentId: parent, input: { to: agent.id, summary: 'the session was moved', message: agent.text } }).catch((error: unknown) => ({ deny: errorText(error) }))
+      const r = await callAs($, { tool: 'SendMessage', agentId: parent, input: { to: agent.id, summary: 'the session was moved', message: agent.text } }, () => gating.gate === gate)
       if (r.deny === undefined && (r as { isError?: boolean }).isError !== true) {
         isSent = true
       } else {
@@ -493,7 +544,7 @@ async function start($: EngineInterface, gate: Gated, agent: PlanAgent): Promise
       }
     }
   }
-  if (!(await until($, () => loopOf(agent.id).phase === 'held', START_WAIT_MS))) {
+  if (!(await until($, () => isLive(agent.id) || gating.gate !== gate, START_WAIT_MS))) {
     fate.why = 'it was sent the word to go on and started no turn'
     return false
   }
@@ -505,7 +556,7 @@ async function start($: EngineInterface, gate: Gated, agent: PlanAgent): Promise
 async function standIn($: EngineInterface, loop: string, command: string, description: string): Promise<{ id: string } | { why: string }> {
   gating.own.add(command)
   const input = { command, description, run_in_background: true }
-  const r = await (loop === MAIN ? $.tool.call({ tool: 'Bash', ...input }) : $.agent.call({ tool: 'Bash', agentId: loop, input })).catch((error: unknown) => ({ deny: errorText(error) }))
+  const r = await (loop === MAIN ? $.tool.call({ tool: 'Bash', ...input }) : callAs($, { tool: 'Bash', agentId: loop, input }, () => gating.gate?.kind === 'gated')).catch((error: unknown) => ({ deny: errorText(error) }))
   const text = (r as { text?: string }).text
   const id = (r as { result?: { backgroundTaskId?: unknown } }).result?.backgroundTaskId ?? /running in background with ID: ([A-Za-z0-9_-]+)/.exec(text ?? '')?.[1]
   if (typeof id === 'string') {
@@ -546,6 +597,7 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   const isDue = (a: PlanAgent): boolean => !isOver(revival.agents[a.id]) || plan.agents.some((b) => b.parent === a.id && isDue(b))
   const agents = [...plan.agents].sort((a, b) => a.depth - b.depth).filter(isDue)
   const isStarted = (id: string) => agents.some((a) => a.id === id)
+  gating.due = new Set(agents.map((a) => a.id))
   const stood = isSame ? Object.fromEntries(Object.entries(revival.commands).filter(([, c]) => c.id !== undefined)) : {}
   const isRead = (id: string) => revival.read?.includes(id) === true
   const told: PlanAgent[] = []
@@ -578,17 +630,82 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   await keep($, gate)
   // The process may go to another session in the middle of this (sessionIs): that one's gate is not this one.
   const isOurs = () => gating.gate === gate
+  if (revival.main === 'prompted' || revival.main === 'noted') {
+    gating.on.add(MAIN)
+    gating.isMainTold = true
+    wakeLoop(loopOf(undefined))
+  }
+  const ups = new Map<string, Promise<void>>()
   for (const agent of agents) {
+    ups.set(agent.id, (async () => {
+      await ups.get(agent.parent ?? '')
+      if (isOurs() && !(await start($, gate, agent)) && isOurs() && !(await start($, gate, agent))) {
+        const fate = revival.agents[agent.id] as AgentFate
+        fate.state = 'missing'
+        delete fate.detour
+        gating.detours.delete(agent.id)
+      }
+      await keep($, gate)
+    })())
+  }
+  const areUp = Promise.all(ups.values())
+
+  type Stand = PlanCommand
+  /** A command's stand-in, made for its loop, or why there is none. */
+  const follow = async (c: Stand) => {
+    const at = stood[c.task]?.id
+    if (at !== undefined) {
+      owners.set(at, c.loop)
+      gating.own.add(c.run)
+      return
+    }
+    let made = await standIn($, c.loop, c.run, c.description)
+    if (!('id' in made) && isOurs()) {
+      made = await standIn($, c.loop, c.run, c.description)
+    }
+    revival.commands[c.task] = { loop: c.loop, ...made }
+    if ('id' in made) {
+      gating.standIns.set(made.id, { task: c.task })
+    }
+  }
+  const reportOfOne = (a: PlanAgent, loop: string): Stand => ({ task: `report-${a.id}`, loop, description: `the report of agent ${a.description ?? a.id}`, run: a.reportWait })
+  // A command of an agent that has reported since is nobody's to wait for.
+  const all: Stand[] = [
+    ...plan.commands.filter((c) => stood[c.task] !== undefined || (!isRead(c.task) && (c.loop === MAIN || isStarted(c.loop)))),
+    ...told.map((a) => reportOfOne(a, a.parent ?? MAIN)),
+  ]
+  const isUnfollowed = (c: Stand) => revival.commands[c.task]?.why !== undefined
+  const mains = all.filter((c) => c.loop === MAIN)
+  // Main goes on once the others have begun, so that whoever it writes to is there, and what it waits for is followed.
+  let said: Promise<boolean> = Promise.resolve(true)
+  const mainOn = (async () => {
+    await Promise.all([Promise.race([areUp, $.clock.sleep(MAIN_WAIT_MS)]), startWords($, gate), keepMissed($, gate), ...mains.map(follow)])
     if (!isOurs()) {
       return
     }
-    if (!(await start($, gate, agent)) && !(await start($, gate, agent))) {
-      const fate = revival.agents[agent.id] as AgentFate
-      fate.state = 'missing'
-      delete fate.detour
-      gating.detours.delete(agent.id)
+    tellUnfollowed($, plan, revival, mains.filter(isUnfollowed))
+    gating.on.add(MAIN)
+    said = goMain($, gate, plan, revival).then((isTold) => {
+      if (isTold && isOurs()) {
+        // After its word to go on, which says what happened to it, and before anything new.
+        void giveCaught($, gate.session, gate).catch(() => undefined)
+        gating.isMainTold = true
+      }
+      return isTold
+    })
+    // A note is taken in by main's next request, whenever that is.
+    await (plan.main.go ? until($, () => gating.isMainTold || revival.main === 'failed' || !isOurs(), START_WAIT_MS) : Promise.race([said, $.clock.sleep(NOTE_WAIT_MS)]))
+    if (isOurs()) {
+      gating.isMainTold = true
+      wakeLoop(loopOf(undefined))
     }
-    await keep($, gate)
+  })()
+  // Waited for below, before the tree is live.
+  mainOn.catch(() => undefined)
+
+  await areUp
+  if (!isOurs()) {
+    return
   }
   const isUp = (id: string) => revival.agents[id] !== undefined && revival.agents[id].state !== 'missing'
   // An agent that waits on a command alone is nothing alive to its own parent: the engine asks that one for its report at
@@ -603,53 +720,52 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
       ;(revival.agents[a.id] as AgentFate).detour = parent.id
     }
   }
-  const commands = [
-    // A command of an agent that has reported since is nobody's to wait for.
-    ...plan.commands.filter((c) => stood[c.task] !== undefined || (!isRead(c.task) && (c.loop === MAIN || isStarted(c.loop)))),
-    ...told.map((a) => ({ task: `report-${a.id}`, loop: a.parent ?? MAIN, description: `the report of agent ${a.description ?? a.id}`, run: a.reportWait })),
-    ...agents.flatMap((a) => (isUp(a.id) && isUp(gating.detours.get(a.id) ?? '') ? [{ task: `report-${a.id}`, loop: gating.detours.get(a.id) as string, description: `the report of agent ${a.description ?? a.id}`, run: a.reportWait }] : [])),
+  const theirs = [
+    ...all.filter((c) => c.loop !== MAIN),
+    ...agents.flatMap((a) => (isUp(a.id) && isUp(gating.detours.get(a.id) ?? '') ? [reportOfOne(a, gating.detours.get(a.id) as string)] : [])),
   ]
-  for (const c of commands) {
-    if (!isOurs()) {
-      return
-    }
-    const at = stood[c.task]?.id
-    if (at !== undefined) {
-      owners.set(at, c.loop)
-      gating.own.add(c.run)
-      continue
-    }
-    if (c.loop !== MAIN && !isUp(c.loop)) {
-      revival.commands[c.task] = { loop: c.loop, why: 'its agent did not go on' }
-      continue
-    }
-    let made = await standIn($, c.loop, c.run, c.description)
-    if (!('id' in made) && isOurs()) {
-      made = await standIn($, c.loop, c.run, c.description)
-    }
-    revival.commands[c.task] = { loop: c.loop, ...made }
-    if ('id' in made) {
-      gating.standIns.set(made.id, { task: c.task })
-    }
+  for (const c of theirs.filter((x) => stood[x.task]?.id === undefined && !isUp(x.loop))) {
+    revival.commands[c.task] = { loop: c.loop, why: 'its agent did not go on' }
   }
+  await Promise.all(theirs.filter((c) => !isUnfollowed(c)).map(follow))
   await keep($, gate)
 
   // Those that only waited, from the top down: a parent's turn ends while its child stands at its first request, so it waits
   // on it. One with nothing alive to wait on would be asked for its report at once: it goes on as one that worked. The
-  // engine looks at what an agent waits on a moment after its turn, so each is looked at before the next.
+  // engine looks at what an agent waits on a moment after its turn, so each is looked at before the one beneath it.
   const hasWait = (id: string) =>
     agents.some((a) => a.parent === id && isUp(a.id) && !gating.detours.has(a.id)) || Object.values(revival.commands).some((c) => c.loop === id && c.id !== undefined)
-  const parked = agents.filter((a) => a.role === 'wait' && isUp(a.id) && hasWait(a.id))
-  for (const agent of parked) {
-    if (!isOurs()) {
-      return
-    }
-    gating.parked.add(agent.id)
-    wakeLoop(loopOf(agent.id))
-    await until($, () => loopOf(agent.id).phase === 'idle', PARK_WAIT_MS)
-    await looked($, agent.id)
-    ;(revival.agents[agent.id] as AgentFate).state = 'parked'
+  const parked = new Set(agents.filter((a) => a.role === 'wait' && isUp(a.id) && hasWait(a.id)).map((a) => a.id))
+  const settling = new Map<string, Promise<void>>()
+  for (const agent of agents.filter((a) => isUp(a.id))) {
+    settling.set(agent.id, (async () => {
+      await settling.get(agent.parent ?? '')
+      if (!isOurs()) {
+        return
+      }
+      const loop = loopOf(agent.id)
+      const fate = revival.agents[agent.id] as AgentFate
+      if (parked.has(agent.id)) {
+        gating.parked.add(agent.id)
+        gating.wereParked.add(agent.id)
+        wakeLoop(loop)
+        await until($, () => loop.phase === 'idle' || !isOurs(), PARK_WAIT_MS)
+        await looked($, agent.id)
+        gating.parked.delete(agent.id)
+        fate.state = 'parked'
+      } else {
+        fate.state = 'released'
+      }
+      // What counts is what comes from here on: the turn ended for one that waits left a response row of its own.
+      loop.responses = 0
+      gating.on.add(agent.id)
+      wakeLoop(loop)
+      await keep($, gate)
+    })())
   }
+  await Promise.all(settling.values())
+  // No message reaches main before its word of the move and what follows its commands.
+  await mainOn
 
   if (!isOurs()) {
     return
@@ -665,39 +781,15 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
       return
     }
   }
-  await keepMissed($, gate)
-  if (!isOurs()) {
-    return
-  }
-  for (const agent of agents) {
-    const fate = revival.agents[agent.id] as AgentFate
-    if (fate.state === 'held') {
-      fate.state = 'released'
-    }
-    // What counts is what comes from here on: the turn ended for one that waits left a response row of its own.
-    loopOf(agent.id).responses = 0
-  }
-  gating.parked.clear()
   gate.phase = 'live'
   revival.tree = true
-  await startWords($, gate)
-  if (!isOurs()) {
-    return
-  }
-  const unfollowed = commands.filter((c) => revival.commands[c.task]?.why !== undefined && (c.loop === MAIN || isUp(c.loop)))
-  tellUnfollowed($, plan, revival, unfollowed)
-  const said = goMain($, gate, plan, revival)
-  if (!plan.main.go) {
-    await Promise.race([said, $.clock.sleep(NOTE_WAIT_MS)])
-  }
+  tellUnfollowed($, plan, revival, theirs.filter((c) => isUnfollowed(c) && isUp(c.loop)))
   wakeAll()
   await keep($, gate)
   for (const a of sentOn) {
     void sendOn($, a.parent as string, a.id, filed.get(a.id) as Report)
   }
   void watch($, gate, agents, said)
-  // After its word to go on, which says what happened to it.
-  void said.then((isTold) => (isTold && isOurs() ? giveCaught($, gate.session, gate) : undefined)).catch(() => undefined)
 }
 
 /** A command nothing follows here would leave its loop waiting for ever, against what its notice says: told, with what follows it. */
@@ -721,17 +813,14 @@ async function startWords($: EngineInterface, gate: Gated) {
     return
   }
   await $.fs.remove(`${gate.dir}/start.json`).catch(() => undefined)
-  const said: string[] = []
-  for (const hook of ['smns-record.sh', 'smns-guide.sh', 'smns-tasks.sh']) {
+  const said = await Promise.all(['smns-record.sh', 'smns-guide.sh', 'smns-tasks.sh'].map(async (hook) => {
     const r = await runCli($, [`${$.plugin.root}/hooks/${hook}`], { stdin: payload, timeoutMs: 30_000, env: { CLAUDE_PLUGIN_ROOT: $.plugin.root } }).catch((error: unknown) => {
       $.ui.log(`move: ${hook} did not run once the session went on: ${errorText(error)}`, { to: 'debug' })
       return undefined
     })
-    if (r?.exitCode === 0 && r.stdout.trim() !== '') {
-      said.push(r.stdout.trim())
-    }
-  }
-  if (said.length > 0) {
+    return r?.exitCode === 0 ? r.stdout.trim() : ''
+  }))
+  if (said.some((t) => t !== '')) {
     const plan = gate.plan as Plan
     plan.main.text = [plan.main.text, ...said].filter((t) => t !== '').join('\n\n')
   }
@@ -749,6 +838,7 @@ async function goMain($: EngineInterface, gate: Gated, plan: Plan, revival: Revi
     if (tries <= 3) {
       revival.main = plan.main.go ? 'prompting' : 'held'
     }
+    gating.word = plan.main.text
     // A prompt's answer comes once its turn starts.
     const why = await (plan.main.go
       ? $.prompt.submit({ text: plan.main.text, wait: false }).then((r) => r.drop)
@@ -799,27 +889,26 @@ const FIRE_SLACK_MS = 5_000
 async function keepMissed($: EngineInterface, gate: Gated) {
   const { revival } = gate
   const plan = gate.plan as Plan
-  const now = await $.clock.now()
+  const now = (await $.clock.now()) - FIRE_SLACK_MS
+  const from = revival.dueThrough ?? -Infinity
   // `<<autonomous-loop>>` and its like stand for words the engine puts in as it runs them, and recur.
-  const past = (plan.scheduled ?? []).filter((s) => s.at < now - FIRE_SLACK_MS && !s.prompt.startsWith('<<autonomous-loop'))
-  if (revival.isDueKept === true) {
-    return
-  }
+  const past = (plan.scheduled ?? []).filter((s) => s.at < now && !s.prompt.startsWith('<<autonomous-loop'))
   if (past.length > 0) {
     const ahead = new Set((await schedules($)).filter((s) => !s.isRecurring).map((s) => s.id))
     const list = await caughtHere($, gate.session)
-    for (const s of past) {
-      const hasRun = [...plan.caught, ...list].some((c) => c.origin === SCHEDULED && c.text === s.prompt)
-      if (!ahead.has(s.id) && !hasRun) {
+    // One for one: two of them may say the same.
+    const ran = [...plan.caught, ...list].filter((c) => c.origin === SCHEDULED).map((c) => c.text)
+    for (const s of past.sort((a, b) => a.at - b.at)) {
+      const at = ran.indexOf(s.prompt)
+      if (at >= 0) {
+        ran.splice(at, 1)
+      } else if (!ahead.has(s.id) && s.at >= from) {
         await keepCaught($, { text: s.prompt, origin: SCHEDULED })
       }
     }
   }
-  revival.isDueKept = true
+  revival.dueThrough = now
 }
-/** The origin of a prompt the engine's scheduler runs. */
-const SCHEDULED = 'scheduled-trigger'
-
 export async function keepCaught($: EngineInterface, item: { text: string; origin: string }) {
   if (gating.gate?.kind !== 'gated') {
     return
@@ -831,7 +920,7 @@ export async function keepCaught($: EngineInterface, item: { text: string; origi
   await writeList($, await gateCaught($, session), list).catch((error: unknown) => $.ui.log(`move: what came behind the gate is kept in memory alone: ${errorText(error)}`, { to: 'debug' }))
   // Opened meanwhile, and what was caught given already: this too. Else it goes with the rest, after main's word.
   const { gate } = mine
-  if (gating === mine && !isShut() && (gate?.kind !== 'gated' || gate.revival.main === 'prompted' || gate.revival.main === 'noted' || gate.plan?.main.text === '')) {
+  if (gating === mine && !isHeld(MAIN) && (gate?.kind !== 'gated' || gate.revival.main === 'prompted' || gate.revival.main === 'noted' || gate.plan?.main.text === '')) {
     void giveCaught($, session, gate?.kind === 'gated' ? gate : undefined).catch(() => undefined)
   }
 }
@@ -853,7 +942,7 @@ async function giveCaught($: EngineInterface, session: string, gate?: Gated) {
     if (gate === undefined) {
       const path = await gateCaught($, session)
       while (here.length > 0) {
-        if (!(await given($, MAIN, (here[0] as { text: string }).text, isStill))) {
+        if (!(await given($, MAIN, wordsOf(here[0] as Kept), isStill))) {
           return
         }
         here.shift()
@@ -864,7 +953,7 @@ async function giveCaught($: EngineInterface, session: string, gate?: Gated) {
     const before = gate.plan?.caught ?? []
     // `here` may grow while these are given.
     for (let i = gate.revival.caughtGiven ?? 0; i < before.length + here.length; i++) {
-      if (!(await given($, MAIN, ((before[i] ?? here[i - before.length]) as { text: string }).text, isStill))) {
+      if (!(await given($, MAIN, wordsOf((before[i] ?? here[i - before.length]) as Kept), isStill))) {
         return
       }
       gate.revival.caughtGiven = i + 1
@@ -1004,6 +1093,20 @@ async function nameMissing($: EngineInterface, plan: Plan, revival: Revival) {
 
 // ------------------------------------------------------------------ what the hooks ask
 
+/**
+ * Whether an agent is still being brought back: nobody else's message starts it, or reaches it, before it is let go. One that only
+ * waited has its turn ended with no request, and what came for it by then would count as read; and only the word of the move
+ * outlives this process.
+ */
+export function isToCome(agentId: string, text: string): boolean {
+  const gate = gating.gate
+  const agent = gate?.kind === 'gated' && gate.phase === 'reviving' && gating.due?.has(agentId) === true ? gate.plan?.agents.find((a) => a.id === agentId) : undefined
+  return agent !== undefined && !gating.on.has(agentId) && !text.includes(agent.text) && (gate as Gated).revival.agents[agentId]?.state !== 'missing'
+}
+
+/** A loop's request goes to the model: what it says from now on is its own, a word that it waits too. */
+export const goesOn = (agentId: string) => void gating.wereParked.delete(agentId)
+
 /** How the engine says that what a notice is about ended with a process before this one (2.1.358). */
 export const ORPHAN = /previous session|previous Claude Code process/
 
@@ -1029,7 +1132,7 @@ export function rewordOrphan(text: string): string | undefined {
  * when its turn is ended for it, it would start a turn of its parent, which waits too, or tell main that it is done.
  */
 export const isWaitWord = (agentId: string, text: string) =>
-  gating.gate?.kind === 'gated' && gating.gate.phase === 'reviving' && gating.parked.has(agentId) && (text.startsWith(NOT_REPORTED) || text.startsWith(NO_REPORT))
+  gating.gate?.kind === 'gated' && gating.gate.phase === 'reviving' && gating.wereParked.has(agentId) && (text.startsWith(NOT_REPORTED) || text.startsWith(NO_REPORT))
 
 /** The end of a stand-in, as the end of what it stood for: what sminos_move_follow.py left for it, in the engine's notification. */
 export async function rewordEnd($: EngineInterface, text: string): Promise<string | undefined> {

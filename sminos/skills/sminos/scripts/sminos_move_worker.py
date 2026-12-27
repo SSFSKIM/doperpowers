@@ -103,7 +103,7 @@ TIMES = {
     "ahead_wait": 3600.0,    # and while the session is copied and works on: a machine short of memory was seen to be gone for minutes
     "proof_age": 30.0,       # the oldest proof a commit rests on
     "proof_every": 5.0,      # B's proof looked at again while it waits
-    "start_wait": 180.0,     # from the engine's start to the gate's word
+    "start_wait": 300.0,     # from the engine's start to the gate's word: a busy machine loads a person's plugins for over a minute
     "torn_wait": 10.0,       # how long a record of the engine's that does not read is looked at again
     "stall_left": 90.0,      # before the engine ends a held agent for standing still, what the last questions and the stop take
     "launch_wait": 30.0,     # a start cut short with its worker: its process may come up this long after it began at least
@@ -755,19 +755,20 @@ class Source(Worker):
 
     def say_waits(self, got, waits):
         """moves/<op>/waits.json, for who asked (sminos_move.waits): the calls that still run, which the session, held,
-        stands still for, and when they are ended."""
+        stands still for, and when they are ended; and each loop that is waited for with none, by its `state`."""
         names = {x["id"]: x.get("description") for x in got.get("loops") or ()}
         now = {"limit_at": got.get("limit_at"), "for": [
             {"loop": w["id"], "description": names.get(w["id"]), **{k: c.get(k) for k in ("tool", "what", "since")}}
-            for w in waits for c in w.get("calls") or () if c.get("begun")]}
+            for w in waits for c in w.get("calls") or () if c.get("begun")] + [
+            {"loop": w["id"], "description": names.get(w["id"]), "state": w.get("state")}
+            for w in waits if not any(c.get("begun") for c in w.get("calls") or ())]}
         if now != self.waits:
             self.waits = now
             J.put(J.files(self.op, "waits.json"), now, durable=False)
 
     def stop(self, asked):
-        """The session stopped as it stands at rest: its launch. A loop at rest is let make another step for
-        what it is given (a command's end, a report), which is right at any moment until the stop seals the hold, also in
-        the seconds that the questions before it take. So one that moved again is waited for again, within the same time,
+        """The session stopped as it stands at rest: its launch. A hold that was let go in the seconds that
+        the questions before it take has the loops at work again. So one that moved again is waited for again, within the same time,
         and what was asked is asked again where it grew old; the stop itself, which lets the session run on where it
         refuses, is begun `STOPS` times."""
         j, s, op, tries = self.j, self.s, self.op, 0

@@ -4835,7 +4835,8 @@ def _delivered_text(row, include_receipts=True):
     """The text a prompt row delivers, from its start, when a push of
     sminos's can have made the row, else "": an inbox frame's body (the
     engine's `origin.body`, else unwrapped from its envelope); the bridge's
-    prompt (the plugin's origin, appended or submitted); the engine
+    prompt (the plugin's origin, appended or submitted), such a body too where a
+    move had kept it and gave it later (move-rest.tsx, giveDue); the engine
     supervisor's `reply` (of human origin, queued and marked to skip slash
     commands, 2.1.330). A prompt its human typed, at once or queued behind a
     turn, and a row that names no origin, are none: a frame pasted at its
@@ -4850,14 +4851,11 @@ def _delivered_text(row, include_receipts=True):
     kind = origin.get("kind")
     if text is None:
         return ""
+    opened = re.match(r"(?:[^\n<]*\n)?<%s[^>\n]*>\n" % PEER_TAG, text)
     if kind == "peer":
-        if isinstance(origin.get("body"), str):
-            text = origin["body"]
-        else:
-            opened = re.match(r"(?:[^\n<]*\n)?<%s[^>\n]*>\n" % PEER_TAG, text)
-            text = text[opened.end():] if opened else ""
+        text = origin["body"] if isinstance(origin.get("body"), str) else text[opened.end():] if opened else ""
     elif kind == "plugin" and origin.get("name") == "sminos":
-        pass
+        text = text[opened.end():] if opened else text
     elif not (kind == "human" and row.get("promptSource") == "queued" and row.get("queueSkipSlashCommands") is True):
         return ""
     marked = DELIVERED_MARKER_RE.match(text)
@@ -18800,16 +18798,22 @@ def wait_stopped(s, short, cur):
 
 def poll_uuid(short, max_iter=None):
     """Wait for the harness row of a just-launched short id to carry a session
-    id — the row can lag the banner by a beat. Returns (uuid, state, cwd) or None."""
+    id — the row can lag the banner by a beat. Returns (uuid, state, cwd) or None.
+    The id is the one the short is the beginning of: a waiting process the
+    engine takes for the session shows its own first id for some seconds on a
+    loaded machine. Any other id is taken only where the poll ends on it."""
     if max_iter is None:
         max_iter = int(os.environ.get("SMINOS_UUID_POLL") or os.environ.get("DAEMON_UUID_POLL") or "30")
+    got = None
     for _ in range(max_iter):
         agents_refresh()
         row = agent_row(short=short)
         if row and row.get("sessionId"):
-            return row["sessionId"], normalize_state(row), row.get("cwd") or ""
+            got = row["sessionId"], normalize_state(row), row.get("cwd") or ""
+            if got[0].startswith(short):
+                return got
         time.sleep(poll_interval())
-    return None
+    return got
 
 
 def poll_until_done(short, max_iter):
@@ -20953,7 +20957,10 @@ def _wake_live(tid, session, saved, on_live, short):
 def _wake_wait(session, short):
     """W7, for poll_uuid's bound, on the job this launch's banner named
     (`short`), its owner read first: "copy" once its entry names another
-    session; "live" once the engine's record shows a process holding the
+    session, under a short that is not this one's (the engine gives a copy
+    an id of its own; a waiting process it takes for the session goes by
+    that process's first id until it has loaded, seconds on a loaded
+    machine); "live" once the engine's record shows a process holding the
     session and the entry is this session's (or, while the list shows no
     session for it, the short is the session's own); "failed" once the
     entry, this session's, reads failed and no process holds the session
@@ -20963,7 +20970,7 @@ def _wake_wait(session, short):
     for i in range(max(tries, 1)):
         readable, entry = job_of(short)
         owner = str((entry or {}).get("sessionId") or "")
-        if owner and owner != session:
+        if owner and owner != session and short != session[:8]:
             return "copy"
         running = running_now(session) is not None
         if running and (owner == session or (not owner and short == session[:8])):
