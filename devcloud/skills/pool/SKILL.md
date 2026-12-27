@@ -24,6 +24,9 @@ machine, there is none for you to use; run the work as you did before.
   tests of it are two jobs that may run in different checkouts. Put them in
   one command, or name the build with `--after <id>:<path>`. `--in <id>` goes
   on in that job's checkout as it left it, without your newer edits.
+- **The first job of a repository sends its whole history**, later ones only
+  what changed. Of a very large repository send what the job needs:
+  `--only <dir>`, as often as needed; the job then has no git history.
 - **A checkout is used again when it is free**, so a build tree of an earlier
   job of your project may lie there, as it would in your worktree; the end of the run
   says so. Where that must not be, begin the command with
@@ -42,6 +45,11 @@ machine, there is none for you to use; run the work as you did before.
   `--risky`. A card fault ends every job on that card.
 - What a job leaves outside its outputs may be gone: name what you need with
   `--out <path>` and fetch it with `devcloud get <id>`.
+
+**Timings** compare only on a machine with nothing beside them: `--alone --on
+<machine or kind>` for one command, or `devcloud hold <machine>`, which returns
+once the machine is yours, for a series you run over `devcloud ssh`. It ends by
+itself when unused; `devcloud cancel <id>` gives it back at once.
 
 By hand: `devcloud machines` lists the machines you may use and
 `devcloud ssh <name>` opens one, for looking and small things. Heavy work by

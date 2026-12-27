@@ -63,6 +63,8 @@ def parser():
     p.add_argument("--limit", metavar="DURATION", help="the longest it may run: 20m, 2h")
     p.add_argument("--out", action="append", default=[], metavar="PATH",
                    help="keep this file or directory, ignored by git or not, named from the checkout's root")
+    p.add_argument("--only", action="append", default=[], metavar="PATH",
+                   help="send this directory or file alone, and devenv/: for a large repository; the job has no git history then")
     p.add_argument("--name", metavar="TEXT", help="what the same work is called next time")
     p.add_argument("--background", action="store_true", help="give way to what someone waits for")
     p.add_argument("--detach", action="store_true", help="print the job's number and return")
@@ -105,6 +107,13 @@ def parser():
     shows(p)
     p = verb("ssh", "a shell or a command on a machine by hand", usage="devcloud ssh <machine> [-- <command>]")
     p.add_argument("machine")
+    p = verb("hold", "a machine to yourself, to measure on it by hand over ssh; returns once you have it",
+             epilog="It waits its turn like a job that runs --alone, which is the better way for a timing that is one command. It ends by "
+                    "itself when nobody is connected and nothing runs there for a while.")
+    p.add_argument("machine", metavar="MACHINE|KIND")
+    p.add_argument("--for", dest="most", default="2h", metavar="DURATION", help="at most, once you have it (2h)")
+    p.add_argument("--idle", default="15m", metavar="DURATION", help="let go after that long unused (15m)")
+    p.add_argument("--project", metavar="OWNER/REPO", help="where origin doesn't say it")
     p = verb("first", "put this project's jobs ahead for a while", usage="devcloud first <duration> --why <text>")
     p.add_argument("duration")
     p.add_argument("--why", required=True)
@@ -172,6 +181,9 @@ def dispatch(argv):
     if args.verb == "run":
         from .run import run
         return run(args, command)
+    if args.verb == "hold":
+        from .hold import hold
+        return hold(args)
     if args.verb == "pool" and args.action == "coordinator":
         from .install import coordinator
         if not args.target:

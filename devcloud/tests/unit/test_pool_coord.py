@@ -572,6 +572,9 @@ class TestPlacementAndRecovery(Pool):
     def test_a_project_no_machine_takes_jobs_of_is_refused(self):
         self.store.machine({"projects": ["a/other"]}, "one")
         with self.assertRaises(wire.WireError) as error:
+            self.store.submit(self.submission(commit="1" * 40), b"")        # said before its source is asked for
+        self.assertEqual(error.exception.code, "none-fits")
+        with self.assertRaises(wire.WireError) as error:
             self.submit()
         self.assertEqual(error.exception.code, "none-fits")
         self.assertIn("takes no jobs of", str(error.exception))

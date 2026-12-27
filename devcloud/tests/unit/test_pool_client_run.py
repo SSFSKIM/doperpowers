@@ -416,5 +416,36 @@ class RunTest(ClientBase):
         self.assertEqual(run.why({"text": "blue is full", "until": now - 5}, now), "blue is full, longer than expected")
 
 
+class HoldTest(ClientBase):
+    def test_it_returns_once_the_machine_is_ones_own(self):
+        def play(job):
+            time.sleep(0.05)
+            self.pool.change(412, reason=None, state="granted", machine="blue", granted=job["submitted"] + 3)
+            self.pool.change(412, state="running", began=job["submitted"] + 4)
+            time.sleep(0.05)
+            self.pool.change(412, log=b"held\n")
+        self.pool.play = play
+        code, out, err = self.client("hold", "blue", "--for", "3h")
+        self.assertEqual((code, out), (0, "blue\n"), err)
+        self.assertIn("job 412 waits: blue's cores", err)
+        self.assertIn("until nobody has used it for 15m or for 3h00m at most. On it: devcloud ssh blue", err)
+        asked = self.job()["submission"]
+        self.assertEqual((asked["needs"]["alone"], asked["once"], asked["on"], asked["limit_s"], asked["name"]), (True, True, "blue", 10800, "hold blue"))
+
+    def test_one_that_is_cancelled_while_it_waits(self):
+        self.pool.play = lambda job: self.pool.change(412, state="cancelled", ended=time.time())
+        code, out, err = self.client("hold", "blue")
+        self.assertEqual((code, out), (common.NO_STATUS, ""))
+        self.assertIn("job 412: cancelled", err)
+
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
+    def test_what_runs_there_ends_when_nobody_uses_it(self):
+        from pool.client import hold
+        began = time.monotonic()
+        done = subprocess.run([sys.executable, "-c", hold.SCRIPT.replace("> .5", "> 1e9").replace("sshd[", "no-such["), "2"], capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.stdout, done.stderr), ("held\nnobody used it any more\n", ""))
+        self.assertGreater(time.monotonic() - began, 1.9)
+
+
 if __name__ == "__main__":
     unittest.main()

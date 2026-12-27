@@ -37,7 +37,8 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) Phase 1 built (coordinator, planner, runner, client), one review at high with its fixes.
 - [x] (2026-12-27) The coordinator has its machine; its record is copied to an always-on Mac every minute.
 - [x] (2026-12-27) Phase 1: first release (devcloud 0.21.1).
-- [ ] Phase 2: growth, shrinking, reruns, cost, `report`.
+- [x] (2026-12-27) Phase 2: growth, shrinking, reruns, cost, `report` (devcloud 0.22.0), tried on a real account of Hetzner; the Google provider
+      has not met its real API yet.
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
@@ -175,7 +176,8 @@ never with a guess.
   `report` name it with its reason **[P]**. Observed: without it every deadline becomes a request to a person or a managing
   session, some thirty in a day. The bound is that a project's urgent work competes with itself.
 - No clock bookings. `--alone` waits for its turn and then has the machine, of one kind when a kind is named, so that timings
-  compare. `hold <machine>` is for measuring by hand and ends by itself when unused.
+  compare. `hold <machine>` is for measuring by hand and ends by itself when unused: it is a job that runs alone there and does
+  nothing but look whether the machine is used.
 - Background work takes what is left and stands aside for foreground.
 - On Linux a job runs inside its own limits, so an overrun of memory ends that job alone, and the record says that this is
   what happened. macOS has no such enforcement: there the runner measures, and ends a job that exceeds its figure.
@@ -251,7 +253,8 @@ name, and `devcloud machines` tells it which there are, with size, load, GPU and
 
 - `devcloud ssh <machine>`, or plain ssh: for looking, copying and small things, inside a small share of the machine.
 - `devcloud shell --cores 8 --gb 16 [--gpu] [--on <machine>]`: an ordinary job whose command is a shell, so that the pool knows
-  the room is taken. It ends when closed or after a while unused.
+  the room is taken. It ends when closed or after a while unused. Not built until somebody misses it: agents work by single commands, which
+  `run --in <job>` and, for a whole machine, `hold` with `devcloud ssh` already cover.
 
 ### 9. Seeing it
 
