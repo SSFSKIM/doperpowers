@@ -2191,6 +2191,17 @@ class AnotherSystem(Case):
         self.assertIn(self.B.at("tmp") + " is the temporary folder there", self.why())
         self.assertIn("ln -s /tmp /private/tmp", self.plan()["refused"][0]["fix"])
 
+    def test_an_older_sminos_there_refuses_in_words(self):
+        call = cargo.Far.call
+
+        def older(far, head, *a, **k):
+            said = call(far, head, *a, **k)
+            if head["do"] == "look":
+                del said["system"]
+            return said
+        with mock.patch.object(cargo.Far, "call", older), self.assertRaisesRegex(cargo.Refused, "older than this one"):
+            self.plan()
+
     def test_a_session_started_in_the_temporary_folder_refuses(self):
         os.makedirs(self.A.at("private/tmp/work"))
         shutil.rmtree(self.rig.folder)
