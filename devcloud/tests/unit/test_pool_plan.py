@@ -199,6 +199,14 @@ class Placement(unittest.TestCase):
             self.assertGreater(d[2].reason["until"], NOW)
             self.assertEqual(self.decide(jobs[1:])[2].machine, "a")
 
+    def test_what_surely_ends_before_an_aged_job_s_turn_runs_meanwhile(self):
+        history = [History("p", "known", 100, "a", 1, 1)]
+        jobs = [active(job(1, cores=1, seconds=900), elapsed=300), job(2, alone=True, age=1800), job(3, seconds=500), job(4, seconds=590),
+                job(5, seconds=None, name="known"), job(6, seconds=None)]
+        d = self.decide(jobs, None, history)
+        self.assertEqual([d[i].machine for i in (2, 3, 4, 5, 6)], [None, "a", None, "a", "a"])
+        self.assertEqual(d[2].reason["until"], NOW + 600)
+
     def test_first_short_and_foreground(self):
         for a, b in ((job(1, age=5), job(2, seconds=30)), (job(1, seconds=30), job(2, first=True)),
                      (job(1, background=True, seconds=15), job(2))):
