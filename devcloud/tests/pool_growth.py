@@ -303,7 +303,7 @@ class Play:
     def submit(self, seconds, cores=8, **more):
         needs = dict(cores=cores, gb=cores * 3, gpu=False, gpu_gb=None, alone=False, risky=False, os="linux")
         body = dict(key=f"{self.w.r.getrandbits(128):032x}", project="example/p", worktree="w", commit=self.sha, base=self.sha, dirty=False, command="run",
-                    cwd=".", name=f"j{seconds}", by="s", needs=needs, limit_s=seconds, background=False, once=False, on=None, after=[], out=[],
+                    cwd=".", name=f"j{seconds}", by="s", needs=needs, limit_s=seconds, background=self.w.r.random() < .15, once=False, on=None, after=[], out=[],
                     env={"S": str(seconds)}) | {"in": None} | more
         job = self.store.submit(body, self.pack)["id"]
         self.submitted.append(job)

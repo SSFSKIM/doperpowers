@@ -65,6 +65,20 @@ class Group:
         stat = self.table("memory.stat")
         return sum(stat.get(k, 0) for k in ("anon", "shmem", "slab_unreclaimable", "kernel_stack", "pagetables")) / procs.GB
 
+    def short(self):
+        """The part of the last ten seconds in which some of its threads waited for a processor; None where the kernel doesn't tell."""
+        try:
+            return float((self.at / "cpu.pressure").read_text().split("avg10=")[1].split()[0]) / 100
+        except (OSError, IndexError, ValueError):
+            return None
+
+    def stand(self, still):
+        """Its processes stop where they are, or go on. They keep their memory."""
+        self.set("cgroup.freeze", int(still))
+
+    def bound(self):
+        return int((self.at / "memory.max").read_text()) / procs.GB
+
     def over(self, limit):
         """Killed for its own limit, or because the machine, or the bound around everything of this user, had none left."""
         events = self.table("memory.events")
@@ -131,6 +145,9 @@ class Watched:
     def over(self, limit):
         return "memory" if self.size > limit and sum(procs.each(procs.exact_gb, self.family.known).values()) > limit else ""
 
+    def stand(self, still):
+        self.family.signal(signal.SIGSTOP if still else signal.SIGCONT)
+
     def terminate(self):
         self.family.signal(signal.SIGTERM)
 
@@ -142,8 +159,9 @@ class Supervisor:
     def __init__(self, at, began, plan):
         self.at, self.plan, self.began = at, plan, began
         self.start = time.time()
-        self.peak, self.cpu, self.recent = 0.0, 0.0, []
+        self.peak, self.gb, self.cpu, self.recent = 0.0, 0.0, 0.0, []
         self.told = None              # why the job is being ended
+        self.still = False            # it stands still
         self.waker, wakes = os.pipe()
         for fd in (self.waker, wakes):
             os.set_blocking(fd, False)
@@ -156,8 +174,10 @@ class Supervisor:
         self.box = None
         if plan["unit"]:
             try:
-                self.box = Group(plan["gb"])
+                self.box = Group(plan.get("bound_gb") or plan["gb"])
             except OSError as error:
+                if plan.get("bound_gb"):    # it may have only a part of its limit here, and nothing would hold it to that
+                    self.told = "room"
                 print(f"no control group for the job, so it is watched: {error}", file=sys.stderr, flush=True)
         self.box = self.box or Watched(plan["mark"], at, self.start)
         record.replace(at / "box.json", {"group": str(self.box.at) if isinstance(self.box, Group) else None})
@@ -210,8 +230,12 @@ class Supervisor:
             return 127 << 8
         self.box.add(main.pid)
         kill_at, sample_at = float("inf"), begun + 0.2
+        now = begun
         while True:
-            now = time.monotonic()
+            before, now = now, time.monotonic()
+            if self.still:
+                deadline += now - before        # its time limit waits with it
+            self.stand()
             status = self.reap(main.pid)
             if status is not None:
                 main.returncode = 0           # so that Popen does not wait for it again
@@ -223,7 +247,7 @@ class Supervisor:
                     print(f"measuring: {error}", file=sys.stderr, flush=True)
                 sample_at = now + max(self.box.sample_s, 25 * (time.monotonic() - now))
             if not self.told:
-                if over := self.box.over(self.plan["gb"]):
+                if over := self.over():
                     self.told = over
                     self.box.kill()           # at once: it is others' memory
                     kill_at = now + 1
@@ -241,6 +265,31 @@ class Supervisor:
             except BlockingIOError:
                 pass
 
+    def stand(self):
+        """Whether it is to stand still is the runner's word (loop.stand_still). It is asked for here, once the command has started and
+        while this process can still end it."""
+        still = (self.at.parent.parent / "still").exists()
+        if still == self.still:
+            return
+        self.still = still
+        try:
+            self.box.stand(still)
+        except OSError as error:
+            print(f"the job cannot stand still: {error}", file=sys.stderr, flush=True)
+
+    def over(self):
+        """Why its memory ended it, or nothing. `room`: not for its own limit, but for a lower bound, since the runner had no more to
+        give (loop.share_memory)."""
+        over = self.box.over(self.plan["gb"])
+        if over == "machine-memory" and self.gb > self.plan["gb"]:
+            over = "memory"         # it was itself beyond its claim
+        if over == "memory":
+            bound = self.box.bound() if isinstance(self.box, Group) else self.plan["gb"]
+            self.peak = max(self.peak, bound)
+            if bound < self.plan["gb"] - .001:          # the kernel keeps whole pages
+                return "room"
+        return over
+
     def reap(self, main):
         found = None
         while True:
@@ -255,13 +304,15 @@ class Supervisor:
 
     def sample(self):
         now, gb = time.monotonic(), self.box.gb()
-        self.peak = max(self.peak, gb)
+        self.peak, self.gb = max(self.peak, gb), gb
         self.cpu = max(self.cpu, self.box.cpu_s())
         self.recent = [s for s in self.recent if s[0] > now - 5][-10:] + [(now, self.cpu)]
         (t0, c0), (t1, c1) = self.recent[0], self.recent[-1]
         cores = (c1 - c0) / (t1 - t0) if t1 > t0 else self.cpu / max(time.time() - self.start, 0.2)
+        short = self.box.short() if isinstance(self.box, Group) else None
         record.replace(self.at / "use.json", {"cores": round(cores, 2), "gb": round(gb, 3), "peak_gb": round(self.peak, 3),
-                                              "cpu_s": round(self.cpu, 2)})
+                                              "cpu_s": round(self.cpu, 2),
+                                              **({} if short is None else {"short": short})})
         if self.plan["gpu"]:           # a fault of the card names a process that may be gone by then
             births = procs.each(lambda pid: procs.look(pid).birth, self.box.pids())
             at = time.time()
@@ -300,9 +351,7 @@ class Supervisor:
         why = self.told or "exit"
         try:
             self.cpu = max(self.cpu, self.box.cpu_s())
-            over = self.box.over(self.plan["gb"])
-            if over == "memory":
-                self.peak = max(self.peak, self.plan["gb"])
+            over = self.over()
             why = over if over and why == "exit" and status else why
         except OSError:
             pass

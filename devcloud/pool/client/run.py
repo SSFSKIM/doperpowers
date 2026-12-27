@@ -2,6 +2,7 @@
 `logs --follow` comes back to the same stream."""
 
 import json
+import math
 import os
 import re
 import shlex
@@ -40,7 +41,19 @@ def interruptible():
 def _stop(signum, frame):
     for name in SIGNALS:
         signal.signal(name, signal.SIG_IGN)     # a second one must not cut off what is said about the first
-    sys.unraisablehook = lambda ignored: None   # an object half made where the signal struck is no news
+    sys.unraisablehook = _swallowed
+    raise Left()
+
+
+def _swallowed(ignored):
+    """Python drops what is raised while it clears an object away. A Left that met this is raised again, a moment later; whatever
+    else an object half made where the signal struck may say is no news."""
+    if isinstance(ignored.exc_value, Left):
+        signal.signal(signal.SIGALRM, _raise_left)
+        signal.setitimer(signal.ITIMER_REAL, .01)
+
+
+def _raise_left(signum, frame):
     raise Left()
 
 
@@ -461,13 +474,17 @@ def outcome(job):
         return "cancelled"
     if kind == "memory":
         gb = needs.get("gb")
-        return f"ended for taking more than its {number(gb)} GB; run it again with --gb {round((gb or 8) * 1.5)}"
+        return f"ended for taking more than its {number(gb)} GB; run it again with --gb {math.ceil(max((gb or 8) * 1.5, (end.get('peak_gb') or 0) * 1.25))}"
     if kind == "machine-memory":
         return f"ended because its machine had no memory left, though it stayed within its own {number(needs.get('gb'))} GB: others " \
                "there took it. Run it again"
     if kind == "limit":
         return f"ended at its limit of {span(job.get('limit_s') or 0)}; run it again with a longer --limit"
+    if kind == "room":
+        return "ended because its machine had no more memory to give"
     if kind == "gpu-fault":
+        if needs.get("risky"):
+            return "ended by a fault on its GPU, which it had alone: the fault is its own"
         return "ended by a fault on its GPU; run it again with --risky, which gives it the card alone"
     if job["state"] == "lost" and not job.get("began"):
         # Not "did not run": a machine can start a command and be lost before it says so.
@@ -521,6 +538,8 @@ def advice(job, end, ran):
     if asked.get("cores") and end.get("cpu_s") is not None and ran and ran > 20 and \
             (enough := int(end["cpu_s"] / ran * 1.25) + 1) * 2 <= asked["cores"]:
         better.append(f"--cores {enough}")
+    if asked.get("gb") and (end.get("peak_gb") or 0) > asked["gb"]:
+        return f" (more than its claim, which ends a job where the machine has none to spare: --gb {math.ceil(end['peak_gb'] * 1.25)} next time)"
     if asked.get("gb") and end.get("peak_gb") and (enough := int(end["peak_gb"] * 1.25) + 1) * 2 <= asked["gb"]:
         better.append(f"--gb {enough}")
     return f" ({' '.join(better)} would do)" if better else ""

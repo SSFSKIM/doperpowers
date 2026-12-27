@@ -131,7 +131,7 @@ class Crowd:
                 running -= _running(tid)
         for p in procs.snapshot().values():
             if p.nice >= 19 and str(p.pid) not in jobs:
-                running -= _running(p.pid)
+                running -= sum(_running(tid) for tid in _threads(p.pid))
         now, running = time.monotonic(), max(0.0, running)
         self.value = running if self.value is None else (
             self.value + (running - self.value) * (1 - math.exp((self.at - now) / 30)))
@@ -141,6 +141,13 @@ class Crowd:
 def _words(path):
     try:
         return path.read_text().split()
+    except OSError:
+        return []
+
+
+def _threads(pid):
+    try:
+        return os.listdir(f"/proc/{pid}/task")
     except OSError:
         return []
 

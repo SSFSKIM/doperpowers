@@ -123,6 +123,12 @@ def check_submission(body):
         raise ValueError("expected a workspace's job number")
 
 
+def _kept(row):
+    """The memory kept for a job that was granted: as its machine says, else as the grant does. None: all it asked for."""
+    said = (row["use"] or {}).get("kept_gb") if row["phase"] == "running" else None
+    return (row["grant_body"] or {}).get("reserve_gb") if said is None else said
+
+
 def check_report(body):
     """Bad measurements must not enter a later planning call for the whole pool."""
     def figures(record, *keys):
@@ -136,7 +142,7 @@ def check_report(body):
     if not facts["cores"] or not facts.get("os") or not isinstance(live.get("open"), bool):
         raise ValueError("missing machine capabilities")
     figures(live, "busy_cores", "pool_cores", "free_gb", "disk_free_gb")
-    for key in ("load_cores", "disk_wanted_gb"):
+    for key in ("load_cores", "aside_cores", "disk_wanted_gb"):
         if key in live:
             figures(live, key)
     if {g["index"] for g in facts["gpus"]} != {g["index"] for g in live["gpus"]}:
@@ -156,7 +162,7 @@ def check_report(body):
             figures(a, "began")
         if a.get("workspace") and not isinstance(a["workspace"]["id"], str):
             raise ValueError("invalid workspace")
-        for key in ("cores", "gb", "gpu", "gpu_gb"):
+        for key in ("cores", "gb", "gpu", "gpu_gb", "kept_gb", "short"):
             if (a.get("use") or {}).get(key) is not None:
                 figures(a["use"], key)
 
@@ -184,9 +190,15 @@ class Store(fleet.Fleet):
         for table, column, kind in fleet.COLUMNS:
             if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                if column.startswith("asked_"):
+                    self.db.execute(f"UPDATE use_history SET {column}=(SELECT json_extract(submission,'$.needs.{column[6:]}') FROM jobs WHERE id=job)")
+                elif column == "exit":
+                    self.db.execute("UPDATE use_history SET exit=(SELECT json_extract(a.end,'$.exit') FROM attempts a JOIN jobs j ON j.id=a.job "
+                                    "AND j.attempt=a.attempt WHERE a.job=use_history.job)")
         self.kept = self.path / "kept"
         self.kept.mkdir(exist_ok=True)
         self.url = None         # where the outputs kept here are served
+        self.login_ca = None    # whose logins the machines let in (login.py)
         with self._tx():
             disk = self.path / "disk_id"
             if not disk.exists():
@@ -390,6 +402,12 @@ class Store(fleet.Fleet):
         with self._tx(False):
             return list(self._machines(self.clock()))
 
+    def to_log_in(self, name):
+        """The machine's facts, and whom it lets in: a name comes round again, a runner's store doesn't."""
+        with self._tx(False):
+            m = self._machine(name)
+            return m["facts"] or {}, f"{name}/{(m['incarnation'] or '/').split('/')[1]}"
+
     def _waiting(self):
         return [r[0] for r in self._run("SELECT name FROM machines WHERE waiting ORDER BY name")] + [
             f"the list of {r[0]}'s machines" for r in self._run("SELECT account FROM due_accounts")]
@@ -418,7 +436,7 @@ class Store(fleet.Fleet):
 
     def _history(self):
         return [History(**dict(r)) for r in self._run(
-            "SELECT project,name,seconds,machine,cores,gb,gpu,gpu_gb FROM use_history ORDER BY rowid DESC LIMIT 5000")]
+            "SELECT project,name,seconds,machine,cores,gb,gpu,gpu_gb,asked_cores,asked_gb,exit FROM use_history ORDER BY rowid DESC LIMIT 5000")]
 
     def _fill(self, body):
         needs = body["needs"].copy()
@@ -668,6 +686,9 @@ class Store(fleet.Fleet):
         if end["why"] not in wire.ENDS or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
+            if why := dict(room="Its machine ran short of memory, of which less than it asked for was kept for it: now all of it is", **{
+                    "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
+                return self._again(row, why) if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
             if state == "lost" and rebooted:
                 return self._again(row, "The machine restarted under it") if row["state"] != "queued" else None
@@ -677,10 +698,10 @@ class Store(fleet.Fleet):
         if end["why"] == "exit":
             s, u = row["submission"], attempt["report"]["peak"]
             seconds = max(.001, end["ended"] - end["began"])
-            self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?)",
+            self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                       row["id"], s["project"], s.get("name") or s["command"], seconds, attempt["machine"],
                       max(u.get("cores") or 0, (end.get("cpu_s") or 0) / seconds), end.get("peak_gb") or 0,
-                      u.get("gpu") or 0, end.get("gpu_gb") or 0)
+                      u.get("gpu") or 0, end.get("gpu_gb") or 0, s["needs"]["cores"], s["needs"]["gb"], end.get("exit"))
 
     def _observe(self, machine, item, full):
         job, n, phase = item["job"], item["attempt"], item["state"]
@@ -798,7 +819,7 @@ class Store(fleet.Fleet):
                 if (w["job"], w["attempt"]) == (row["id"], row["attempt"]):
                     return w["id"]
 
-    def _ticket(self, row, path, start=True):
+    def _ticket(self, row, path):
         job, n, machine = row["id"], row["attempt"], row["machine"]
         expires = int(self.clock()) + 600
         self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
@@ -820,8 +841,6 @@ class Store(fleet.Fleet):
             if self._is(m) == "off":
                 if not m["config"]["permissions"].get("start") or m["config"]["cloud"]["account"] not in self.accounts:
                     fail(410, "gone", f"{path} is on {machine}, which is switched off and which the pool may not start.")
-                if not start:
-                    return f"{machine} is switched off and has {path}; it is not started for background work"
                 paused = (m["power"] or {}).get("paused", 0)
                 if paused > self.clock():
                     return f"{machine} has {path} and could not be started: {m['power'].get('error', '')[:200]}. It is tried again"
@@ -850,8 +869,10 @@ class Store(fleet.Fleet):
                 waiting = reason("workspace", "Waiting for its workspace.", prev["machine"], [prev["id"]])
             else:
                 j.machine, j.workspace = prev["machine"], self._workspace(prev)
-                if not j.workspace or prev["submission"]["project"] != s["project"]:
-                    fail(410, "gone", f"Job {prev['id']}'s workspace is not available to this project.")
+                if prev["submission"]["project"] != s["project"]:
+                    fail(410, "gone", f"Job {prev['id']} is another project's.")
+                if not j.workspace:
+                    fail(410, "gone", f"A later job works in job {prev['id']}'s checkout by now. Run without --in; name what this job needs of it with --after.")
         # Claim *all* the named outputs now. Another predecessor may take longer than their retention.
         for dep in s.get("after", []):
             prev = self._row(dep["job"])
@@ -860,7 +881,7 @@ class Store(fleet.Fleet):
             elif prev["state"] != "finished" or prev["end"]["exit"] != 0:
                 fail(410, "gone", f"Job {prev['id']} did not succeed.")
             if dep.get("path") is not None:
-                ticket = self._ticket(prev, dep["path"], start=not s.get("background"))
+                ticket = self._ticket(prev, dep["path"])
                 if not isinstance(ticket, dict):
                     text = (f"Keeping {dep['path']}." if not ticket else ticket + "." if ticket != "starting" else
                             f"Starting {prev['machine']}, which has {dep['path']}.")
@@ -892,7 +913,7 @@ class Store(fleet.Fleet):
             self._runner(machine, token)
             m = self._machine(machine)
             generation = self._meta()["generation"]
-            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[])
+            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[], login_ca=self.login_ca)
             if m["incarnation"] == incarnation and not m["waiting"]:
                 for row in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine):
                     stale = row["generation"] < generation
@@ -951,7 +972,11 @@ class Store(fleet.Fleet):
         ids = [r["id"] for r in active]
         if active and (needs.get("alone") or any(n.get("alone") for n in limits)):
             return reason("alone", "Exclusive use.", host, ids)
-        if needs["gb"] + sum(n["gb"] for n in limits) > facts["gb"] - facts["reserve_gb"]:
+        if len(active) >= ((facts.get("share") or {}).get("jobs") or math.inf):
+            return reason("alone", "The pool's part of the machine has as many jobs as it may.", host, ids)
+        kept = [needs["gb"] if d.reserve_gb is None else d.reserve_gb, *(
+            n["gb"] if (g := _kept(r)) is None else g for r, n in zip(active, limits))]
+        if sum(kept) > facts["gb"] - facts["reserve_gb"]:
             return reason("memory", "Memory reserved.", host, ids)
         if needs.get("gpu"):
             card = next((g for g in facts["gpus"] if g["index"] == d.gpu), None)
@@ -986,7 +1011,8 @@ class Store(fleet.Fleet):
                           for w in m["workspaces"] or []]
             yield Machine(m["name"], facts, m["load"] or {}, projects, cfg["state"],
                           m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]),
-                          reserved={ws for host, ws in held if host == m["name"]}, ready=ready, away=away)
+                          reserved={ws for host, ws in held if host == m["name"]}, ready=ready, away=away,
+                          goes=bool(cfg.get("cloud") and (cfg["permissions"].get("stop") or cfg["permissions"].get("delete"))))
 
     def tick(self):
         with self._tx():
@@ -1008,7 +1034,8 @@ class Store(fleet.Fleet):
             s = r["submission"]
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
-                    (r["report"] or {}).get("began"), r["use"] or {})
+                    (r["report"] or {}).get("began"), r["use"] or {}, reserve_gb=_kept(r),
+                    full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]))      # not to be started twice, or was
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
                     self._finish(j.id, "lost", why)
@@ -1051,7 +1078,7 @@ class Store(fleet.Fleet):
                 inputs = [self._ticket(self._row(i["job"]), i["path"]) for i in j.inputs]
                 grant = dict(job=j.id, attempt=row["attempt"] + 1, generation=self._meta()["generation"],
                              incarnation=m["incarnation"], submission=row["submission"], inputs=inputs,
-                             workspace=d.workspace, gpu=d.gpu, submitted=row["submitted"], granted=now)
+                             workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, submitted=row["submitted"], granted=now)
                 if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
                     grant["pool_toml"] = known["pool_toml"]
                 if s_in := row["submission"].get("in"):

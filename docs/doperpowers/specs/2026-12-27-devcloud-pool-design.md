@@ -37,8 +37,13 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) Phase 1 built (coordinator, planner, runner, client), one review at high with its fixes.
 - [x] (2026-12-27) The coordinator has its machine; its record is copied to an always-on Mac every minute.
 - [x] (2026-12-27) Phase 1: first release (devcloud 0.21.1).
-- [x] (2026-12-27) Phase 2: growth, shrinking, reruns, cost, `report` (devcloud 0.22.0), tried on a real account of Hetzner; the Google provider
-      has not met its real API yet.
+- [x] (2026-12-27) Phase 2: growth, shrinking, reruns, cost, `report` (devcloud 0.22.0), tried on real accounts of Hetzner
+      and Google.
+- [x] (2026-12-27) The pool takes jobs of two projects and makes machines for them (devcloud 0.23).
+- [x] (2026-12-27) GPU jobs of two projects ran through the pool: suites side by side on one card with binaries built elsewhere, a fault
+      made on purpose seen and blamed rightly (acceptance 8; 9 with one card so far).
+- [x] (2026-12-27) `devcloud ssh` from every host by the coordinator's signature; a machine that keeps its owner's work takes jobs that
+      stand still while that work needs it (devcloud 0.25.0).
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
@@ -164,9 +169,16 @@ never with a guess.
   session's ssh, a gate run. Declared figures bound what a job may take; for processors and a GPU's time
   they are not taken for what it uses once it runs **[P]** (half of Palladion's GPU jobs last under half a minute and the card is a quarter busy; a predecessor that went from
   declared to measured use put ten jobs on a card that held three).
-- **Memory is not shared out twice.** The limits of the jobs on a machine add up to no more than its memory less a reserve for the
-  system, whatever they use now: two jobs within their limits can peak together, and a machine out of memory loses everybody.
-  Limits come from what the job used before, so little is wasted by this.
+- **A claim is a limit, not a purchase.** What is kept for a job is what the record says of jobs like it: the sum of these stays below a
+  machine's memory less a reserve for the system. Until 27 December the limits themselves had to fit, since two jobs within
+  their limits can peak together; the record then showed Palladion's jobs at a tenth of their claims at the median and two
+  thirds at the 95th percentile, and machines were made for claims. A job may take what is free beyond its share, also where
+  that is kept for others, since most never use it. Where a machine then runs short, one job ends and runs again with its whole claim kept, once at
+  most: a background job first, else one that has outgrown its share, the latest begun. (Until the same day the one that
+  outgrew its share always paid, at once: twelve did in an hour, one after 36 minutes and one with 150 GB free on its
+  machine.) What is left even then lets a job go beyond its claim, up to three times: ending it helps nobody while
+  memory is free (eight ended so in two hours, each to be found and sent again by its session). Such a job is the first to end when the
+  machine runs short, and for good. A foreground job within its share is never touched. A job that may not be started twice has its whole claim kept from the start.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty
@@ -178,7 +190,10 @@ never with a guess.
 - No clock bookings. `--alone` waits for its turn and then has the machine, of one kind when a kind is named, so that timings
   compare. `hold <machine>` is for measuring by hand and ends by itself when unused: it is a job that runs alone there and does
   nothing but look whether the machine is used.
-- Background work takes what is left and stands aside for foreground.
+- Background work takes what is left and stands aside for foreground: its processors count as free for foreground, its memory
+  does not. Among each other background jobs do not share processors: one starts where as many as it asks for are idle, and
+  one that stands in line for them counts in full. (By what they used under each other's pressure each seemed to need next to nothing, so
+  that nine ran at a tenth of their speed and held the memory that foreground jobs waited for.)
 - On Linux a job runs inside its own limits, so an overrun of memory ends that job alone, and the record says that this is
   what happened. macOS has no such enforcement: there the runner measures, and ends a job that exceeds its figure.
 - A GPU fault ends everybody's work on that card and cannot be contained. So a program not yet seen to run clean on a card is
@@ -196,9 +211,11 @@ never with a guess.
 
 No money limit and no approval. In their place, rules that stop runaway, each binding:
 
-- A new machine must answer waiting foreground work that neither the running nor the starting machines can take in time.
-  Background work, a continuation, and a request no machine kind could satisfy never start one; the last is refused at
-  submission.
+- A new machine must answer waiting work that neither the running nor the starting machines can take in time. For background
+  work there is one at work at a time, and only while no foreground work asks for one; a stopped machine that has a waiting job's
+  input is started whoever asks. (Until 27 December it started none; hundreds of
+  core-hours of renders that nobody waits for by the minute showed that they would then never run.) A continuation and a request
+  no machine kind could satisfy never start one; the latter is refused at submission.
 - The intent to create is committed before the request is sent, and the machine's name and label carry the intent's id. An
   unclear answer is not a failure, and a listing without the machine is not either: until the cloud has said that the request
   failed or the machine is found, its capacity counts as starting, and only a request that cannot make a second machine (the
@@ -251,7 +268,11 @@ quotas remain a ceiling. Prepaid services stop at their credit; buying credit an
 Not everything is a job, and this must stay as easy as it is. Any agent may ssh to any machine its project may use, by its pool
 name, and `devcloud machines` tells it which there are, with size, load, GPU and what runs. Two forms:
 
-- `devcloud ssh <machine>`, or plain ssh: for looking, copying and small things, inside a small share of the machine.
+- `devcloud ssh <machine>`, or plain ssh: for looking, copying and small things, inside a small share of the machine. It is the same
+  on every host and needs no key of the person's there: the host makes a key of its own, the coordinator signs it for that one
+  machine and an hour, and the runner has the machine let in what the coordinator signed. That gives a host nothing it lacked, since its jobs run as
+  the same user; no key is copied from host to host, and one whose token is taken away gets no further. Where a machine
+  is off, or its address is not reached from the host, the person's own ssh settings are used as before.
 - `devcloud shell --cores 8 --gb 16 [--gpu] [--on <machine>]`: an ordinary job whose command is a shell, so that the pool knows
   the room is taken. It ends when closed or after a while unused. Not built until somebody misses it: agents work by single commands, which
   `run --in <job>` and, for a whole machine, `hold` with `devcloud ssh` already cover.
@@ -394,7 +415,7 @@ The first release:
     points (start recorded but nothing launched; command ended but its end not yet reported); a late grant after a refusal; the
     coordinator restored from an older copy. The exit status and the whole log arrive in every case. A fault test drives these
     at random points too.
-11. A job that takes more memory than it asked for ends alone, says so, and its neighbours finish. Jobs that all peak at their
+11. A job that takes more memory than it asked for, and than its machine can spare, ends alone, says so, and its neighbours finish. Jobs that all peak at their
     limits together all finish.
 12. The current driver's `ls`, reaper and `down`, run against the account, neither list nor touch a worker.
 13. Two days of Palladion's untimed GPU work and builds go through it by the sessions' own choice; what they still do by hand,

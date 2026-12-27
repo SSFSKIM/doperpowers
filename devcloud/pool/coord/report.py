@@ -8,6 +8,7 @@ is taken to have been right. So the seconds are the least that was lost, and the
 
 import json
 import math
+import re
 import sqlite3
 from bisect import bisect_right
 from collections import defaultdict
@@ -64,7 +65,7 @@ def report(store, since, until):
         "machines": sorted(machines, key=lambda m: (-sum(m["cost"].values()), -m["on_h"], m["name"])),
         "unpriced": sorted(m["name"] for m in machines if m["unpriced_h"]),
         "projects": _by(runs, "project"), "sessions": _by(runs, "project", "by"),
-        "waits": waits, "waste": wasted, "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
+        "used": _used(past, machines), "made": _made(past), "waits": waits, "waste": wasted, "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
         "starts": _starts(past), "failed_starts": _failed(past),
         "cut_short": [dict(job=r.job.id, name=r.job.name, project=r.job.project, machine=r.machine, h=r.h, cost=r.cost)
                       for r in runs if r.cut],
@@ -115,7 +116,7 @@ def _read(store, since, until):
         spans = rows('SELECT machine,since,until,"is",price FROM power_spans WHERE since<? AND (until IS NULL OR until>?) ORDER BY since',
                      until, since)
         born = dict(tuple(r) for r in db.execute("SELECT machine,min(since) FROM power_spans GROUP BY machine"))
-        changes = rows("SELECT machine,what,made,state,ended,error FROM changes WHERE made<? AND (ended IS NULL OR ended>=?) ORDER BY id",
+        changes = rows("SELECT machine,what,made,why,state,ended,error FROM changes WHERE made<? AND (ended IS NULL OR ended>=?) ORDER BY id",
                        until, since)
         kinds = {r["name"]: json.loads(r["spec"]) for r in rows("SELECT name,spec FROM kinds")}
         windows = rows("SELECT * FROM first_windows WHERE until>? ORDER BY until", since)
@@ -128,9 +129,12 @@ def _read(store, since, until):
     for m in machines:
         config, power = json.loads(m["config"]), json.loads(m["power"] or "{}")
         kind = kinds.get(config.get("kind"), {})
-        first = born.get(m["name"])      # paid from the moment it was made, which its first sign of life comes after
+        ours = (config.get("cloud") or {}).get("name", "").startswith("dcp-")
+        # Paid from the moment it was made, which its first sign of life comes after. What a machine cost before somebody added it
+        # is not the pool's.
+        first = born.get(m["name"])
         past.machines[m["name"]] = SimpleNamespace(
-            name=m["name"], config=config, power=power, facts=json.loads(m["facts"] or "{}"), born=first, made=first and min(first, power.get("made") or first), runs=[], spans=[],
+            name=m["name"], config=config, power=power, facts=json.loads(m["facts"] or "{}"), born=first, made=first and (min(first, power.get("made") or first) if ours else first), ours=ours, runs=[], spans=[],
             samples={minute: json.loads(sample) for minute, sample in samples[m["name"]]}, idle=kind.get("idle") or IDLE_S)
     for s in spans:
         past.machines[s["machine"]].spans.append(SimpleNamespace(
@@ -187,7 +191,7 @@ def _stretches(m, past):
     known = m.made or past.until
     seen = sorted([(minute * 60, minute * 60 + 60) for minute in m.samples] + [(r.start, r.end) for r in m.runs])
     before = []
-    for start, end in seen:
+    for start, end in seen if not (m.made and m.ours) else ():     # one the pool made has no time before it
         start, end = max(start, past.since), min(end, past.until, known)
         if start >= end:
             continue
@@ -254,6 +258,32 @@ def _account(m, past):
         row["cores"][0] = used / 3600 / row["jobs_h"]
     row["gaps"] = _gaps(m, past, gaps)
     return row
+
+
+def _used(past, machines):
+    """{"cores": [hours used, hours there], "gb": …} of the time the machines were on: by the pool's jobs and by whoever else."""
+    found = {"cores": [0, 0], "gb": [0, 0]}
+    for row in machines:
+        m = past.machines[row["name"]]
+        seen = [s for minute, s in m.samples.items() if past.since <= minute * 60 < past.until and s.get("state") not in ("off", "gone")]
+        if not seen or not m.facts.get("cores"):
+            continue
+        for key, use in (("cores", lambda s: (s.get("pool_cores") or 0) + (s.get("aside_cores") or 0) + _others(s)),
+                         ("gb", lambda s: m.facts["gb"] - s["free_gb"])):
+            found[key][0] += row["on_h"] * sum(min(max(use(s), 0), m.facts[key]) for s in seen) / len(seen)
+            found[key][1] += row["on_h"] * m.facts[key]
+    return found
+
+
+def _made(past):
+    """The machines that were made or switched on, each with the jobs it was for."""
+    found = []
+    for c in past.changes:
+        if c["what"] in ("create", "start") and c["state"] == "done" and past.since <= c["ended"] < past.until:
+            jobs = [past.jobs[int(n)] for n in re.findall(r"\d+", c["why"] or "") if int(n) in past.jobs] if "job" in (c["why"] or "") else []
+            found.append(dict(machine=c["machine"], what=c["what"], at=c["made"], why=c["why"],
+                              jobs=[dict(job=j.id, name=j.name, project=j.project) for j in jobs]))
+    return found
 
 
 def _hour_begun(m, past, row):
@@ -454,7 +484,7 @@ def _waits(past):
         length, before = r.end - r.start, r.end - LEAST_S
         if job.state != "finished" or r is not job.runs[-1] or r.end >= past.until or s.get("in") or ready + length >= before:
             continue
-        q = forecast.estimate(Job(job.id, s, job.submitted))
+        q = forecast.estimate(Job(job.id, s, job.submitted, full=True))       # room for all it asks for: less is told, and that surely
         d = q.demand(0)
         key = s["project"], s.get("on"), json.dumps(s["needs"], sort_keys=True)
         if key not in fitting:

@@ -494,7 +494,10 @@ def job_environment(grant, mark, runtime, repository=None):
     given = {"DEVCLOUD_JOB": str(grant["job"]), "DEVCLOUD_CORES": cores, "DEVCLOUD_GB": f"{needs['gb']:g}", "DEVCLOUD_RUNTIME": runtime}
     if grant.get("gpu") is not None:
         given.update({"DEVCLOUD_GPU": str(grant["gpu"]), "CUDA_VISIBLE_DEVICES": str(grant["gpu"]), "CUDA_DEVICE_ORDER": "PCI_BUS_ID"})
-    env.update({**dict.fromkeys(("CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS", "PYTEST_XDIST_AUTO_NUM_WORKERS"), cores), "TMPDIR": runtime})
+    env.update({**dict.fromkeys(("CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS", "PYTEST_XDIST_AUTO_NUM_WORKERS"), cores), "TMPDIR": runtime,
+                # sccache compiles in a server it leaves running, one for the user. Shared, it takes its niceness and its figures from whoever
+                # began it, and ends with that job. Its cache stays common.
+                "SCCACHE_SERVER_UDS": f"{runtime}/sccache"})
     known = {"HOME": env.get("HOME", ""), "DEVCLOUD_GPU": "", **given}
     for name, value in (repository or {}).items():
         env[name] = re.sub(r"\$(\w+)", lambda m: known[m[1]] if m[1] in EXPANDED else m[0], value)

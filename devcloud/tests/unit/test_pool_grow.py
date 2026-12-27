@@ -24,9 +24,9 @@ def stopped(name="s", up=60, price=1, **size):
 
 
 class Growth(unittest.TestCase):
-    def names(self, jobs, machines, options):
+    def names(self, jobs, machines, options, **asked):
         given = copy.deepcopy((jobs, machines, options))
-        found = grow(NOW, jobs, machines, [], options)
+        found = grow(NOW, jobs, machines, [], options, **asked)
         self.assertEqual(given, (jobs, machines, options))
         return [option.name for option, _ in found]
 
@@ -54,8 +54,15 @@ class Growth(unittest.TestCase):
     def test_room_that_is_free_soon_is_waited_for(self):
         self.assertEqual(self.names([*self.full(seconds=200), job(2, cores=8, gb=8, seconds=600)], [host()], [kind()]), [])
 
-    def test_background_work_never_asks(self):
-        self.assertEqual(self.names([*self.full(), job(2, cores=8, gb=8, seconds=600, background=True)], [host()], [kind()]), [])
+    def test_background_work_asks_by_itself_and_for_one(self):
+        jobs = [*self.full(), *(job(n, cores=8, gb=8, seconds=600, background=True) for n in (2, 3))]
+        self.assertEqual(self.names(jobs, [host()], [kind()]), [])
+        self.assertEqual(self.names(jobs, [host()], [kind()], background=True), ["big"])
+        self.assertEqual(self.names([*self.full(), job(2, cores=8, gb=8, seconds=600)], [host()], [kind()], background=True), [])
+
+    def test_nobody_asks_for_a_machine_because_background_work_has_the_processors(self):
+        jobs = [active(job(1, cores=8, gb=8, seconds=3600, background=True), cores=8, gb=8), job(2, cores=8, gb=8, seconds=600)]
+        self.assertEqual(self.names(jobs, [host()], [kind()]), [])
 
     def test_a_continuation_starts_its_own_machine_but_never_a_new_one(self):
         there, back = stopped()

@@ -1,5 +1,5 @@
 """The commands that reach a machine over ssh: `add` puts the runner on a worker, `pool coordinator` the coordinator on
-its machine and this Mac's token here, `ssh` opens a shell. The person's own ssh settings and keys are used.
+its machine and this Mac's token here. The person's own ssh settings and keys are used.
 
 Each installation is two connections: the package is put in place and the machine looked at, then its configuration
 follows on stdin and the program installs itself, which knows its own system (`python3 -m pool.runner install`). A
@@ -17,9 +17,9 @@ import tarfile
 import time
 
 from .. import wire
-from .common import REFUSED, UNREACHABLE, ClientError, cache, seconds, settings, settings_path
+from .common import REFUSED, UNREACHABLE, ClientError, seconds, settings, settings_path
 from .link import Link
-from .run import say, shell_line
+from .run import say
 from .show import listed, one, permissions, projects
 
 PORT = 8733
@@ -237,17 +237,3 @@ def _write_settings(held):
     with open(aside, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
         json.dump(held, f)
     os.replace(aside, path)
-
-
-def shell(link, name, command):
-    machine = one(listed(link), name)
-    if not machine.get("ssh"):
-        raise ClientError(REFUSED, f"the pool has no ssh address for {name}. Give it one: devcloud add <ssh target> --name {name}")
-    sys.stdout.flush()
-    options = []
-    if machine.get("cloud") and machine["cloud"].get("name") == name:       # one the pool made: nobody has met it before, and its address comes round again
-        known = cache() / "known_hosts"
-        known.parent.mkdir(parents=True, exist_ok=True)
-        options = [word for option in ("StrictHostKeyChecking=accept-new", f"HostKeyAlias={name}", f"UserKnownHostsFile={known}", "LogLevel=ERROR")
-                   for word in ("-o", option)]
-    os.execvp("ssh", ["ssh", *options, "--", machine["ssh"], *([shell_line(command)] if command else [])])

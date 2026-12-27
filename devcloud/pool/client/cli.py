@@ -5,7 +5,6 @@ import sys
 
 from .common import LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, project_of
 
-HOST_MARKER = "/etc/devcloud/boot.env"
 VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "hold", "first", "add", "remove", "up", "down", "report", "pool")
 EXITS = f"""Exit: the job's own status, and of the tool's own
   {REFUSED}  refused: nothing was submitted or changed
@@ -147,6 +146,7 @@ def parser():
                     "machine are not in them.")
     p.add_argument("--since", default="7d", metavar="7d|DATE", help="a duration, or a date like 2027-01-31")
     p.add_argument("--project", metavar="OWNER/REPO", help="this project's part alone")
+    p.add_argument("--brief", action="store_true", help="a few lines: the cost, how much was used, why each machine was made")
     shows(p)
     p = verb("pool", "set up the coordinator and this Mac to use it, say which machines it may make, copy its record here, look for "
                      "machines the record doesn't know, or say how a project's jobs run",
@@ -174,6 +174,8 @@ def here(given):
 def dispatch(argv):
     # What follows -- is the command's, whatever it looks like.
     cut = argv.index("--") if "--" in argv else len(argv)
+    if argv[:1] == ["ssh"] and len(argv) > 2 and argv[2] != "--" and not argv[1].startswith("-"):
+        argv, cut = [*argv[:2], "--", *argv[2:]], 2         # as ssh takes it, for what calls it in ssh's place: rsync -e "devcloud ssh"
     argv, command = argv[:cut], argv[cut + 1:]
     args = parser().parse_args(argv)
     if command and args.verb not in ("run", "ssh"):
@@ -224,7 +226,7 @@ def serve(link, args, command):
         from .install import remove
         return remove(link, args)
     if args.verb == "ssh":
-        from .install import shell
+        from .login import shell
         return shell(link, args.machine, command)
     if args.verb == "get":
         from .outputs import get
@@ -246,11 +248,8 @@ def serve(link, args, command):
     return {"logs": show.logs, "cancel": show.cancel, "top": show.top, "machines": show.machines}[args.verb](link, args)
 
 
-def main(argv, host_marker=HOST_MARKER):
+def main(argv):
     verb = f"devcloud {argv[0]}" if argv else "devcloud"
-    if os.path.exists(host_marker):
-        print(f"{verb}: the pool's commands are not on a devcloud host yet; run it here, or from a Mac", file=sys.stderr)
-        return REFUSED
     try:
         code = dispatch(argv) or 0
         sys.stdout.flush()

@@ -1,6 +1,6 @@
 ---
 name: pool
-description: "Running a build, test suite, render, benchmark or GPU program on another machine with `devcloud run`: one queue in front of a pool of build and GPU machines. Use for any command that would load this Mac for more than a few seconds or needs Linux or an NVIDIA card, to see why a job waits, and to work on a pool machine by hand. Not for hosting a Claude Code thread on a cloud VM."
+description: "Running a build, test suite, render, benchmark or GPU program on another machine with `devcloud run`: one queue in front of a pool of build and GPU machines. Use for any command that would load the machine this session runs on for more than a few seconds or needs Linux or an NVIDIA card, to see why a job waits, and to work on a pool machine by hand. Not for hosting a Claude Code thread on a cloud VM."
 ---
 
 # The pool
@@ -16,7 +16,7 @@ output and exits with its status. You say what the job needs, never where.
 `devcloud run --help` has every flag. If it says no pool is set up on this
 machine, there is none for you to use; run the work as you did before.
 
-- **From the id on, the job doesn't need this Mac or your session.** A dropped
+- **From the id on, the job doesn't need your machine or your session.** A dropped
   connection or a stopped command leaves it running; `devcloud logs -f <id>`
   comes back to it with its exit status. For a long job use `--detach`, then
   wait on `logs -f` in the background. Don't poll: one held connection does it.
@@ -31,12 +31,24 @@ machine, there is none for you to use; run the work as you did before.
   job of your project may lie there, as it would in your worktree; the end of the run
   says so. Where that must not be, begin the command with
   `git clean -xffdq &&`.
-- **State true figures.** The end of each run says what the job used. Too high
-  makes it wait longer; memory is a limit, and a job over it is ended. Without
-  figures it takes what the same job (`--name`, else the command) used before.
+- **A job may go to any machine, also one made a minute ago.** Only the
+  checkout, named outputs and what the repository's `devenv/pool.toml` prepares
+  are there; a file you once put into some machine's home directory isn't. Bring
+  such data as an output (`--out`, then `--after <id>:<path>`) or from where it
+  is published. `--on <machine>` works too, at the price of waiting for that one.
+- **State true figures, and call the same work by the same `--name`.** Memory
+  is a limit: a job over it is ended. What is kept for a job, and whether a
+  machine is made for it, goes by what earlier runs of its name used; a new
+  name with a high claim waits longer. One that outgrows that on a full machine
+  runs again with all it asked for (`--once` keeps it all from the start). The
+  end of each run says what it used; without figures it takes those.
 - **Machines come when work waits** and go when they are idle, so a wait that
   says a machine is starting needs nothing from you. If a machine is taken away
   under a job, the job runs again by itself; `--once` is for one that must not.
+- **Work nobody waits for by the hour** (a sweep, a long series of renders):
+  `--background`. It gives its processors to whoever wants them, and gets a
+  machine made when none has room, one for all such work. Send it as jobs of
+  under an hour each: one whose machine is taken away begins again from nothing.
 - **Waiting is explained** by `devcloud top` and `ps`. A session can't move
   another aside, and asking one to isn't needed: for a real deadline,
   `devcloud first 2h --why "<what>"` puts your project's jobs ahead for that
@@ -52,7 +64,8 @@ once the machine is yours, for a series you run over `devcloud ssh`. It ends by
 itself when unused; `devcloud cancel <id>` gives it back at once.
 
 By hand: `devcloud machines` lists the machines you may use and
-`devcloud ssh <name>` opens one, for looking and small things. Heavy work by
+`devcloud ssh <name>` opens one from any of the hosts, for looking and small
+things; `rsync -e "devcloud ssh" … <name>:<path>` copies. Heavy work by
 hand takes room the queue can't see, so send it through `run`. A machine that
 is off is started with `devcloud up <name>`; it stays up while you are connected.
 `devcloud report` says what the machines cost and what was wasted.

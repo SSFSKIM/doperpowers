@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS due_accounts(account TEXT PRIMARY KEY, copied REAL);
 CREATE TABLE IF NOT EXISTS kept(job INTEGER, attempt INTEGER, path TEXT, until REAL, bytes INTEGER, mode TEXT, tar INTEGER,
  PRIMARY KEY(job, attempt, path));
 """
-COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"), ("jobs", "before", "JSON"))
+COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"), ("jobs", "before", "JSON"),
+           ("use_history", "asked_cores", "REAL"), ("use_history", "asked_gb", "REAL"), ("use_history", "exit", "INTEGER"))
 
 POOL, KIND, CHANGE = "devcloud-pool", "devcloud-kind", "devcloud-change"
 UP_S = {"create": 240, "start": 90}     # until a kind or a machine has shown its own
@@ -156,7 +157,7 @@ class Fleet:
         if row and row["facts"]:        # a card that one machine failed to find is no lack of the kind
             return dict(row["facts"], gpus=row["facts"]["gpus"] or cards)
         return dict(os="linux", arch=spec.get("arch", "x86_64"), cores=spec["cores"], gb=spec["gb"], disk_gb=spec.get("disk_gb") or 100,
-                    reserve_gb=max(2, spec["gb"] / 16),
+                    reserve_gb=max(2, spec["gb"] / 16), reserves=True,
                     gpus=cards)
 
     # --- as the planner sees them -----------------------------------------------
@@ -204,7 +205,7 @@ class Fleet:
                               "json_extract(config,'$.cloud') IS NOT NULL AND json_extract(power,'$.is')!='gone'", k["name"])[0]
             if k["account"] in self.accounts and there < (k.get("most") or NEVER):
                 facts = self._kind_facts(k)
-                place = Machine(k["name"], facts, {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"],
+                place = Machine(k["name"], facts, {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"], goes=True,
                                 ready=now + self._up_time("create", kind=k["name"]))
                 found.append(Option("create", k["name"], place, k.get("price") or facts["cores"] * .01, (k.get("most") or 1 << 30) - there))
         for m in self._run("SELECT * FROM machines WHERE json_extract(power,'$.is') IN ('off','leaving')"):
@@ -228,7 +229,13 @@ class Fleet:
                 return
             seen, history = self.planned, self._history()
             options = self._options(self.clock()) if seen else []
-        for option, jobs in grow(*seen, history, options, self.planner) if options else ():
+            # One that stands without a job doesn't count: what waits needs another kind, and that one may be waiting to hand over its output.
+            aside = not any(self._is(m) == "starting" or self._is(m) == "on" and self._one(
+                self.CURRENT + "WHERE " + self.ACTIVE + " AND a.machine=?", m["name"])
+                for m in self._run("SELECT * FROM machines WHERE json_extract(power,'$.background')"))
+        found = grow(*seen, history, options, self.planner) if options else []
+        background = not found and aside and bool(options)
+        for option, jobs in found or (grow(*seen, history, options, self.planner, True) if background else ()):
             why = "for job" + "s" * (len(jobs) > 1) + " " + ", ".join(map(str, sorted(jobs)))
             with self._tx():
                 # Made outside the lock: the jobs may be gone since, or the machine, or the leave to make one.
@@ -238,21 +245,21 @@ class Fleet:
                         (o.what, o.name) for o in self._options(self.clock())}:
                     continue
                 if option.what == "create":
-                    self._create(option.name, why)
+                    self._create(option.name, why, background=background)
                 else:
-                    self._start(self._machine(option.name), why)
+                    self._start(self._machine(option.name), why, background=background)
                 self._plan()
         with self._tx():
             self._let_go()
 
-    def _create(self, kind, why, by=None):
+    def _create(self, kind, why, by=None, background=False):
         spec = (self._one("SELECT * FROM kinds WHERE name=?", kind) or fail(404, "not-known", f"There is no kind {kind}."))["spec"]
         change = self._next_id()
         name = f"dcp-{kind}-{change}"
         offers = [[place, spot] for spot in {"only": [True], True: [True, False]}.get(spec.get("spot"), [False]) for place in spec["places"]]
         cloud = dict(account=spec["account"], place=offers[0][0], spot=offers[0][1], name=name, kind=kind, type=spec["type"])
         self._enter(name, spec, cloud)
-        self._power(self._machine(name), "starting")
+        self._power(self._machine(name), "starting", background=background)
         self._begin(name, "create", why, by, dict(offers=offers, at=0), change=change)
         return name
 
@@ -262,15 +269,15 @@ class Fleet:
         self._run("INSERT INTO machines(name,config) VALUES(?,?)", name, encode(cfg))
         self._run("INSERT OR REPLACE INTO tokens VALUES('runner',?,?)", name, wire.digest(self._derived_token(name)))
 
-    def _start(self, m, why, by=None):
+    def _start(self, m, why, by=None, background=False):
         """A stopped machine is started; one that was only asked to go is told that it stays."""
         change = self._change(m["name"])
         if self._is(m) == "leaving" and change and not change["step"].get("sent"):
             self._over(change, "dropped", why)
-            self._power(m, "on", idle=None)
+            self._power(m, "on", idle=None, background=background)
         elif self._is(m) == "off" and not change:
             self._begin(m["name"], "start", why, by)
-            self._power(m, "starting", found=None)
+            self._power(m, "starting", found=None, background=background)
 
     def _config(self, m, **cloud):
         cfg = m["config"]
@@ -566,7 +573,7 @@ class Fleet:
             return "jobs"
         if any(host == name for host, _ in held):
             return "a workspace that is waited for"
-        if self._waited_output(name, soon=True):
+        if self._waited_output(name):
             return "an output that is waited for"
         for r in self._run("SELECT a.grant_body FROM attempts a JOIN jobs j ON j.id=a.job AND j.attempt=a.attempt WHERE "
                            "j.state='granted' AND a.state IN ('granted','preparing')"):
@@ -580,16 +587,11 @@ class Fleet:
             return "work from outside the pool"
         return None
 
-    def _waited_output(self, name, soon=False):
-        """The first queued job that needs an output only this machine has. `soon`: and that this machine or one that is on could run;
-        no machine is made for background work, so that may wait for long."""
-        up = [Machine(m["name"], m["facts"] or {}, {}, ["*"] if m["config"]["projects"] == "all" else m["config"]["projects"], kind=m["config"]["kind"])
-              for m in self._run("SELECT * FROM machines") if m["config"]["state"] == "open" and m["facts"] and (
-                  m["name"] == name or self._is(m) == "on" and self.clock() - (m["heard"] or 0) < wire.UNHEARD_S)] if soon else None
+    def _waited_output(self, name):
+        """The first queued job that needs an output only this machine has."""
         for r in self._run("SELECT id,submission FROM jobs WHERE state='queued' ORDER BY id"):
             for dep in r["submission"].get("after") or []:
-                if dep.get("path") is not None and self._row(dep["job"])["machine"] == name and not self._kept(dep["job"], dep["path"]) and (
-                        not soon or not r["submission"].get("background") or eligible(r["submission"], None, up)[0]):
+                if dep.get("path") is not None and self._row(dep["job"])["machine"] == name and not self._kept(dep["job"], dep["path"]):
                     return r["id"]
 
     def _let_go(self):
@@ -604,7 +606,7 @@ class Fleet:
                 if now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
                     if not self._disk_holds(m):
                         self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
-                    elif (not power.get("consent") or self._waited_output(m["name"], soon=True)) and may.get("start") and account_there(m, self.accounts) and (
+                    elif (not power.get("consent") or self._waited_output(m["name"])) and may.get("start") and account_there(m, self.accounts) and (
                             may.get("stop") or (power.get("price") or {}).get("stops") is False):       # else it would stay on
                         self._start(m, "to hand over what is on its disk before it is deleted")
                         self._power(self._machine(m["name"]), handing=True)

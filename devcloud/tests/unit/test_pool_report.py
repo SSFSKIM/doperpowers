@@ -98,15 +98,26 @@ class Cost(Record):
         self.assertEqual((m["on_h"], m["jobs_h"], m["idle_h"], m["off_h"], m["off_cost"], m["cores"]), (4, 2, 2, 10, {"USD": 1}, [8.5, 16]))
 
     def test_the_times_add_up_and_only_what_lies_in_them_counts(self):
-        self.machine("one", made=-60)
+        self.machine("one", made=-60, kind="big")
         self.billed("one", 0, 5 * H)
         self.job("one", H, 4 * H)
         parts = [self.report(a * H, b * H)["cost"]["USD"] for a, b in ((0, 2), (2, 5), (0, 5))]
         self.assertEqual([p["jobs"] for p in parts], [2, 4, 6])
         self.assertEqual(self.report(-H, 5 * H)["cost"]["USD"]["total"], 10.0333)         # with the minute before it was first seen
 
+    def test_a_machine_added_by_hand_costs_the_pool_nothing_before_that(self):
+        self.machine("one", made=-9 * 24 * H, on=[(-2 * H, H)])
+        self.billed("one", 0, H)
+        m, = self.report(-7 * 24 * H, H)["machines"]
+        self.assertEqual((m["on_h"], m["unpriced_h"], m["cost"]), (3, 2, {"USD": 2}))        # what it told before its price was known
+
+    def test_one_the_pool_made_has_no_time_before_it_was_made(self):
+        self.machine("one", made=30, kind="big", on=[(0, H)])         # a sample stands for its whole minute
+        self.billed("one", 40, None)
+        self.assertEqual(self.report(-H, H)["unpriced"], [])
+
     def test_an_hour_begun_is_a_whole_one_where_the_cloud_says_so_and_only_in_the_time_it_ended_in(self):
-        self.machine("one", power="gone", made=0)
+        self.machine("one", power="gone", made=0, kind="big")
         self.billed("one", 30, 90 * M, price=dict(USD, currency="EUR", hourly=True, stops=False, on=1.0, off=1.0))
         self.job("one", 0, 90 * M)
         self.assertEqual(self.report()["cost"], {"EUR": dict(total=2, jobs=1.5, idle=.5, off=0)})
@@ -311,8 +322,20 @@ class Else(Record):
         self.job("one", 3 * H, 4 * H, cores=16, gb=32, peak=(1, 1), name="twice")
         self.assertEqual(self.report()["asked"], [dict(project="example/p", name="build", runs=3, gb=[32, 4])])
 
-    def change(self, machine, what, made, ended, state="done", error=""):
-        self.put("changes", id=next(self.ids) + 1000, machine=machine, what=what, made=T0 + made, ended=T0 + ended, state=state, error=error, step={}, why="")
+    def change(self, machine, what, made, ended, state="done", error="", why=""):
+        self.put("changes", id=next(self.ids) + 1000, machine=machine, what=what, made=T0 + made, ended=T0 + ended, state=state, error=error, step={}, why=why)
+
+    def test_what_was_used_of_what_was_there_and_why_it_was_there(self):
+        self.machine("big-1", on=[(0, H)], kind="big", pool_cores=4, busy_cores=4, load_cores=2, free_gb=48)
+        self.billed("big-1", 0, None)
+        self.samples("big-1", H, 2 * H, pool_cores=16, busy_cores=16, load_cores=9)
+        job = self.job("big-1", 0, 2 * H, name="render")
+        self.change("big-1", "create", 0, M, why=f"for jobs {job}, 999")
+        self.at = T0 + 2 * H
+        found = self.report(end=2 * H)
+        self.assertEqual(found["used"], dict(cores=[6 + 16, 32], gb=[16 + 4, 128]))
+        self.assertEqual(found["made"], [dict(machine="big-1", what="create", at=T0, why=f"for jobs {job}, 999",
+                                              jobs=[dict(job=job, name="render", project="example/p")])])
 
     def test_a_job_that_waited_while_its_machine_came_up(self):
         self.machine("big-1", kind="big")
@@ -380,6 +403,8 @@ class Told(Record):
         self.assertIn("idle: one stood 9h without a job ($18.00)", text)
         self.assertNotIn("failed", text)
         self.assertLessEqual(max(map(len, lines)), 100)
+        self.assertIn("used of the 20h that machines were on: 0% of their processors and 6% of their memory", lines)
+        self.assertEqual(self.text("--since", "1d", "--brief").splitlines(), lines[:lines.index("waiting: 1 of 2 jobs waited over a minute, 30m in all") + 1])
         mine = self.text("--project", "example/p", "--since", "1d")
         self.assertIn("example/p: 2 jobs, 1h of machine time, $2.00", mine)
         self.assertNotIn("$21", mine)
