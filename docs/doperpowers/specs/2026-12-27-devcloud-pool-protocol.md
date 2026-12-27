@@ -108,18 +108,18 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
              "disk_wanted_gb": 30, "people": 1, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
-                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
+                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5, "kept_gpu_gb": 3.0}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
 `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
@@ -214,7 +214,7 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
   ten minutes earlier.
 - Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by what is expected before; for
-  memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
+  memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory by what is kept for them, or by what they use where that is more. Load not from the pool is taken off first. The processors of a running background job are
   free for foreground work, which its runner puts before it.
 - What is kept for a job on a machine whose facts say `"reserves": true` is what jobs like it used, not what it asks for (`reserve_gb` in the
   grant; its limit stays what it asks for). From three runs of its name that went well: the highest peak of the last ten and a quarter more, and
@@ -223,13 +223,26 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   runner lets such a job grow by its part of the memory that is free, less what jobs that keep their whole limit have not used yet. When less than the machine's reserve is, one of these jobs ends as `room` and is queued
   again, with all it asks for kept: a background job, else one beyond what is kept for it, the latest begun; so does one that grows faster than that.
   From what is left then a job may take up to three times what it asked for; such a one is the first to end, as `memory`.
+- Of a card's memory likewise, on a machine whose facts say `"gpu_reserves": true` (`reserve_gpu_gb` in the grant): from three runs of its name that went
+  well, the highest peak of the last ten and a quarter more; from twenty of its project, the part of their claims that three in four stayed below, and a
+  tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there always stays room for any one job there to
+  reach its claim. A job may go beyond its claim while the card has room. When less than 1 GB
+  is left with several jobs on it, one ends, the latest to begin: of those beyond their claim, as `memory`; else, where more than one is beyond what was
+  kept for it, of these, as `room`.
+  After two minutes a running job keeps (`use.kept_gpu_gb`) no more than twice its peak until then and 1 GB, settled once, unless its whole claim is kept.
+- While a job waits for a card, a machine that has one it could use takes no job without `gpu` that another machine can take.
+- `risky` changes nothing but that a machine with a `share` takes none. (Until 28 December such a job had its card alone.)
+- Once a job has waited ten minutes, only what fits beside it starts before its turn, or what is surely over by then: by its limit, or
+  four times what is expected of it, and a minute to be prepared.
+- Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
+- A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
   had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".
 - Among places that finish within a tenth of each other, or five seconds, the one whose machine other waiting or usual work needs least; then one the
   pool would not switch off anyway; then the fullest, so that the emptiest runs dry.
 
-A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
+A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|aside|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
 "until": <unix or null>, "text": "<one sentence>"}`. A job no eligible machine in the record could serve, or whose project none takes, is refused at submission
 (`409 none-fits`), even during recovery or before its inputs are ready. If it becomes impossible later it waits with that reason.
 

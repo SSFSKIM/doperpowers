@@ -473,7 +473,10 @@ def outcome(job):
     if job["state"] == "cancelled" or kind == "cancelled":
         return "cancelled"
     if kind == "memory":
-        gb = needs.get("gb")
+        gb, card = needs.get("gb"), needs.get("gpu_gb")
+        if card and (end.get("gpu_gb") or 0) > card and (end.get("peak_gb") or 0) < (gb or 0):
+            return f"ended for taking more than its {number(card)} GB of the card's memory when the card ran short; run it again with " \
+                   f"--gpu-gb {math.ceil(end['gpu_gb'] * 1.25)}"
         return f"ended for taking more than its {number(gb)} GB; run it again with --gb {math.ceil(max((gb or 8) * 1.5, (end.get('peak_gb') or 0) * 1.25))}"
     if kind == "machine-memory":
         return f"ended because its machine had no memory left, though it stayed within its own {number(needs.get('gb'))} GB: others " \
@@ -483,9 +486,7 @@ def outcome(job):
     if kind == "room":
         return "ended because its machine had no more memory to give"
     if kind == "gpu-fault":
-        if needs.get("risky"):
-            return "ended by a fault on its GPU, which it had alone: the fault is its own"
-        return "ended by a fault on its GPU; run it again with --risky, which gives it the card alone"
+        return "ended by a fault on its GPU that its own work caused: a hang or a bad access, which a second run is likely to repeat"
     if job["state"] == "lost" and not job.get("began"):
         # Not "did not run": a machine can start a command and be lost before it says so.
         return f"lost, not known to have run: {(job.get('why') or 'the coordinator has not said why').rstrip('. ')}. " \

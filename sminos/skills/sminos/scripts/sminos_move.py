@@ -236,7 +236,8 @@ def reached(ref, name, given):
     try:
         return L.reach(ref, [given or "", name])[0]
     except L.NoRoute as e:
-        raise Refused("%s is not reached by ssh from here (%s); `--ssh <host>` names the ssh host it is" % (name, e))
+        raise Refused("%s is not reached by ssh from here (%s). Nothing was begun: a busy machine may answer when it is asked again, and "
+                      "`--ssh <host>` says which ssh host it is where that is another name" % (name, e))
 
 
 def begin(op):

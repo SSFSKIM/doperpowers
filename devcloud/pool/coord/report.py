@@ -178,7 +178,7 @@ def _share(needs, facts):
     """The largest part of the machine that the job's figures keep from others."""
     cards = facts.get("gpus") or []
     card = max((g["gb"] for g in cards), default=0)
-    gpu = (1 if needs.get("risky") else min(1, (needs.get("gpu_gb") or 4) / card)) / len(cards) if card and needs.get("gpu") else 0
+    gpu = min(1, (needs.get("gpu_gb") or 4) / card) / len(cards) if card and needs.get("gpu") else 0
     return max(needs["cores"] / (facts.get("cores") or 1), needs["gb"] / (facts.get("gb") or 1), gpu)
 
 
@@ -394,7 +394,7 @@ class _Past(_Calendar):
             if room != same:
                 same = room
                 gb, cores, _, held = room or (0, 0, 0, ())
-                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0) for i, use, free in held}, (), room is None))
+                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0, 0) for i, use, free in held}, (), room is None))
         for r, d in booked:
             self.hold(r.start, r.end, d, r.gpu)
 
@@ -412,7 +412,7 @@ class _Past(_Calendar):
                 break
             others = self.outside.get(int(max(start, span.start) // 60), 0)
             fits = (card is None or card in span.cards) and not span.blocker(d, card) and not (
-                d.alone and (others or any(free < 1 for free, _, _ in span.cards.values())))
+                d.alone and (others or any(free < 1 for free, *_ in span.cards.values())))
             if fits:        # as slow as at the worst moment of its run
                 slower = max(1, (self.cores - span.cores + others + d.cores) / self.cores) if others else 1
                 end = max(end or 0, start + seconds * slower)

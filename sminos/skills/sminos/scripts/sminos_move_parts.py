@@ -243,8 +243,9 @@ class cargo(metaclass=_Part):
         for c in got.get("checkouts") or ():
             here, there = c.get("here") or {}, c.get("there") or {}
             if here.get("commit") and here.get("commit") != there.get("commit"):
-                differs.append("The checkout %s, which other sessions use too, did not come: it is at %s here and was at %s "
-                               "there." % (c["path"], str(there.get("commit") or "no commit")[:9], here["commit"][:9]))
+                differs.append("The checkout %s, which other sessions use too, did not come: on %s it is at %s, on %s it was at %s."
+                               % (c["path"], getattr(link, "machine", "") or "the new machine", str(there.get("commit") or "no commit")[:9],
+                                  _S().host_name(), here["commit"][:9]))
             if here.get("changed") or here.get("untracked"):
                 differs.append("%d changed and %d untracked files of the checkout %s stayed on the old machine."
                                % (here.get("changed") or 0, here.get("untracked") or 0, c["path"]))

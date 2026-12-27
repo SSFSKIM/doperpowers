@@ -606,9 +606,9 @@ class Check(Stands):
             "ssh-untried": "Not tried from beta, since connecting runs a command there that may start a machine: paid.",
             "secrets": "beta lacks a stored secret the session uses: SOME_KEY."})
         self.assertIn("beta does not know these ssh hosts the session uses: good2.", [w["text"] for w in report["warnings"]])
-        self.assertIn("`ssh beta` led to this machine: run such commands here, without ssh.", report["differs"])
+        self.assertIn("`ssh beta` means this machine: where such a command fails here, run it without ssh.", report["differs"])
         text = check.words(report)
-        self.assertIn("`ssh beta` led to beta: run such commands there, without ssh.", text)
+        self.assertIn("`ssh beta` means beta: where such a command fails there, run it without ssh.", text)
         self.assertEqual(text.count("sometool"), 1)
         with mock.patch.object(check, "used", side_effect=OSError("cut")):
             report = self.run_check()

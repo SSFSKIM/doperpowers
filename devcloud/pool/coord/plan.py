@@ -16,6 +16,8 @@ GPU_PRIOR = .22  # median shared card use; see tests/pool_sim.py
 SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
+SURELY = 4      # times what is expected of it, within which a job without a limit is taken to end
+ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
 LAST = 10       # and of how many
@@ -36,19 +38,24 @@ class _Forecast:
         self.mean = {k: mean(v) for k, v in lengths.items() if isinstance(k, str) and len(v) >= 3}
         # A single unusually busy run shouldn't make a job exclusive.
         # Give the prior the weight of three observations.
-        self.used, self.usual = {}, {}
-        names, projects = defaultdict(list), defaultdict(list)
+        self.used, self.usual, self.usual_card = {}, {}, {}
+        names, projects, cards = defaultdict(list), defaultdict(list), defaultdict(list)
         for run in history:                 # the latest first
             names[run.project, run.name].append(run)
             if run.asked_gb and run.asked_cores and run.exit == 0 and run.seconds >= 5 and len(projects[run.project]) < 200:     # that did their work
                 projects[run.project].append((run.gb / run.asked_gb, run.cores / run.asked_cores))
+            if run.asked_gpu_gb and run.exit == 0 and run.seconds >= 5 and len(cards[run.project]) < 200:
+                cards[run.project].append(run.gpu_gb / run.asked_gpu_gb)
         for key, runs in names.items():
             if sum(r.exit == 0 for r in runs) >= KNOWN:
-                self.used[key] = max(r.gb for r in runs[:LAST]) * 1.25 + .25, median(r.cores for r in runs[:LAST]) * 1.2
+                self.used[key] = max(r.gb for r in runs[:LAST]) * 1.25 + .25, median(r.cores for r in runs[:LAST]) * 1.2, max(r.gpu_gb for r in runs[:LAST]) * 1.25 + .25
         for project, ratios in projects.items():
             if len(ratios) >= COMMON:
                 gb, cores = (sorted(x) for x in zip(*ratios))
                 self.usual[project] = max(.05, gb[len(gb) * 9 // 10] * 1.1), cores[len(cores) * 3 // 4]
+        for project, ratios in cards.items():
+            if len(ratios) >= COMMON:
+                self.usual_card[project] = max(.05, sorted(ratios)[len(ratios) * 3 // 4] * 1.1)
         self.gpu = {k: (median(v) * len(v) + 3 * GPU_PRIOR) / (len(v) + 3) for k, v in shares.items()}
 
     def estimate(self, job):
@@ -66,13 +73,18 @@ class _Forecast:
         return _Request(job, s["needs"], key, seconds, self.gpu.get(key), *self.expected(job, key))
 
     def expected(self, job, key):
-        """(GB, processors) to keep for it: what the runs before it used, not what it asks for. Its limit stays what it asks for; a job
+        """(GB, processors, GB of a card) to keep for it: what the runs before it used, not what it asks for. Its limit stays what it asks for; a job
         that outgrows this where there is no more is run again with all of it (`full`)."""
         needs = job.submission["needs"]
-        gb, cores = self.used.get(key) or [part * needs[k] for part, k in zip(self.usual.get(key[0], (1, 1)), ("gb", "cores"))]
+        most = needs.get("gpu_gb") or 4 if needs.get("gpu") else 0
+        gb, cores, card = self.used.get(key) or (*(part * needs[k] for part, k in zip(self.usual.get(key[0], (1, 1)), ("gb", "cores"))),
+                                                 self.usual_card.get(key[0], 1) * most)
         if job.state != "queued":
             gb = needs["gb"] if job.reserve_gb is None else job.reserve_gb
-        return needs["gb"] if job.full else min(needs["gb"], max(.25, gb)), min(needs["cores"], max(.25, cores))
+            card = most if job.reserve_gpu_gb is None else job.reserve_gpu_gb
+        if job.full:
+            gb, card = needs["gb"], most
+        return min(needs["gb"], max(.25, gb)), min(needs["cores"], max(.25, cores)), min(most, max(.25, card))
 
     def left(self, q, machine, elapsed):
         """How much longer a job runs that has run for `elapsed`: as those did that ran longer than that. Lengths are spread so widely
@@ -98,10 +110,12 @@ class _Request:
     share: float | None
     gb: float
     cores: float
+    gpu_gb: float
 
-    def priority(self):
-        # A bounded head start, not a separate short queue.
-        return (not self.job.first, self.job.submission.get("background", False),
+    def priority(self, emptied=0):
+        # Emptying a machine is what an exclusive job costs: those that waited already when one began there come right after it.
+        # Else a bounded head start, not a separate short queue.
+        return (not self.job.first, self.job.submission.get("background", False), not (self.needs.get("alone") and self.job.submitted < emptied),
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
@@ -119,10 +133,11 @@ class _Request:
                 cores = min(n["cores"], max(.25, j.use["cores"] * 1.2, cores if in_line else 0))
             if j.use.get("gpu") is not None:
                 gpu = j.use["gpu"]
-        # Neither kind of memory gets this discount. A job can still peak.
+        most = n.get("gpu_gb") or 4
+        card = max(self.gpu_gb, j.use.get("gpu_gb") or 0) if j.state == "running" else self.gpu_gb
         share = GPU_PRIOR if gpu is None else min(1, max(.1, gpu * 1.15))
         return _Demand(j.id, cores, gb, share if n.get("gpu") else 0,
-                       n.get("gpu_gb") or 4, n.get("risky", False), n.get("alone", False), aside)
+                       card, max(most, card), n.get("risky", False), n.get("alone", False), aside)
 
 
 @dataclass(slots=True)
@@ -132,6 +147,7 @@ class _Demand:
     gb: float
     gpu: float
     gpu_gb: float
+    gpu_most: float         # what it may grow to
     risky: bool
     alone: bool
     aside: bool = False
@@ -139,7 +155,8 @@ class _Demand:
 
 @dataclass(slots=True)
 class _Span:
-    """Free until the next change. A card holds (time free, GB free, occupants)."""
+    """Free until the next change. A card holds (time free, GB free, occupants, GB
+    that must stay free: the most that any one of them may still grow by beyond what is kept for it)."""
     start: float
     cores: float
     gb: float
@@ -157,8 +174,8 @@ class _Span:
         self.occupants += ((d, card),)
         # A card may have disappeared while its grant is still live.
         if card in self.cards:
-            free, gb, count = self.cards[card]
-            self.cards[card] = (free - (1 if d.risky else d.gpu), gb - d.gpu_gb, count + 1)
+            free, gb, count, grows = self.cards[card]
+            self.cards[card] = (free - d.gpu, gb - d.gpu_gb, count + 1, max(grows, d.gpu_most - d.gpu_gb))
 
     def room(self, d):
         return self.cores if d.aside else self.cores + self.aside
@@ -171,10 +188,10 @@ class _Span:
         if d.cores > self.room(d) + 1e-8:
             return "cores"
         if card is not None:
-            free, gb, count = self.cards[card]
-            if d.gpu_gb > gb:
+            free, gb, count, grows = self.cards[card]
+            if d.gpu_gb + max(grows, d.gpu_most - d.gpu_gb) > gb + 1e-8:
                 return "gpu-memory"
-            if count >= 10 or (1 if d.risky else d.gpu) > free + 1e-8:
+            if count >= 10 or d.gpu > free + 1e-8:
                 return "gpu"
         return None
 
@@ -269,7 +286,7 @@ class _Calendar:
             self.outside = 0
             self.projects, self.pinned, self.busy = {w["project"] for w in m.workspaces}, {w["id"]: w for w in m.workspaces}, {}
             self.idle = {k: w for k, w in self.pinned.items() if k not in reserved | m.reserved}
-            self.spans = [_Span(now, f["cores"], f["gb"] - f["reserve_gb"], {g["index"]: (1, g["gb"], 0) for g in f["gpus"]})]
+            self.spans = [_Span(now, f["cores"], f["gb"] - f["reserve_gb"], {g["index"]: (1, g["gb"], 0, 0) for g in f["gpus"]})]
             return
         elif not _heard(m, now) or not m.facts:
             self.failure = ("unreachable", "no recent report")
@@ -296,9 +313,9 @@ class _Calendar:
             report = card_load[i]
             pool = sum(q.job.use.get("gpu") or 0 for q in active if q.job.gpu == i)
             free = 1 - max(0, report["use"] - pool)
-            promised = sum(q.needs.get("gpu_gb") or 4 for q in active if q.job.gpu == i)
+            promised = sum(max(q.needs.get("gpu_gb") or 4, q.job.use.get("gpu_gb") or 0) for q in active if q.job.gpu == i)
             other = max(0, report["used_gb"] - min(promised, report["pool_gb"]))
-            cards[i] = (free, g["gb"] - other, 0)
+            cards[i] = (free, g["gb"] - other, 0, 0)
         self.spans = [_Span(now, cores, gb, cards, most=(f.get("share") or {}).get("jobs") or math.inf)]
         self.projects = {w["project"] for w in m.workspaces}
         reserved = reserved | m.reserved
@@ -335,15 +352,18 @@ class _Calendar:
             self.busy[p.workspace] = (d.job, p.finish)
         if age >= DRAIN_S and self.guard is None and p.start > self.now:
             # Repeatedly underestimated backfills could postpone this
-            # reservation forever. Require new work to fit *beside* it.
+            # reservation forever. Require new work to fit *beside* it, or
+            # to be over in time whatever happens.
             self.guard = p.start
 
     def blocked(self, d):
         if self.failure:
             return self.failure
+        if self.spans[0].occupants:     # what is measured beside them is theirs in part; it is looked at again once they are gone
+            return
         if d.alone and self.outside >= .25:
             return "cores", "processor load outside the pool"
-        if d.alone and any(free < 1 for free, _, _ in self.spans[-1].cards.values()):
+        if d.alone and any(free < 1 for free, *_ in self.spans[-1].cards.values()):
             return "gpu", "card in use outside the pool"
 
     def place(self, q, d, forecast):
@@ -378,17 +398,19 @@ class _Calendar:
         seconds += 10 * sum(item["machine"] != self.name for item in q.job.inputs)
         if not self.machine.facts.get("reserves"):      # its runner holds jobs to their limits alone
             d = replace(d, gb=q.needs["gb"])
+        if d.gpu and not self.machine.facts.get("gpu_reserves"):
+            d = replace(d, gpu_gb=d.gpu_most, gpu=1 if d.risky else d.gpu)      # nor does it let one that is risky share a card
         best, why = None, None
         for card in base.cards if d.gpu else (None,):
             if kind := base.blocker(d, card):
                 why = _reason(self.name, kind, f"{kind} unavailable with the current load outside the pool")
                 continue
-            p = self.first_gap(d, card, seconds, ws)
+            p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, SURELY * seconds))
             if not best or p.finish < best.finish:
                 best = p
         return best, why
 
-    def first_gap(self, d, card, seconds, ws):
+    def first_gap(self, d, card, seconds, ws, most):
         # A start need only be considered at a release. Cross a change
         # *inside* the proposed run only when the job fits on both sides.
         start, block, stretch = self.now, None, 1.0
@@ -396,7 +418,8 @@ class _Calendar:
             if self.outside and span.start == start:
                 capacity = self.machine.facts["cores"]
                 stretch = max(1, (capacity - span.room(d) + self.outside + d.cores) / capacity)
-            if span.start >= start + seconds * stretch and (self.guard is None or span.start > self.guard):
+            if span.start >= start + seconds * stretch and (
+                    self.guard is None or span.start > self.guard or start + most * stretch <= self.guard):
                 break
             if kind := span.blocker(d, card):
                 block = (kind, span)
@@ -461,7 +484,8 @@ def plan(now, jobs, machines, history):
 
     calendars = {m.name: _Calendar(m, now, active[m.name], reserved[m.name], forecast) for m in machines}
     queue, scarce = [], Counter()
-    for q in sorted(waiting, key=_Request.priority):
+    emptied = max((q.job.began or now for some in active.values() for q in some if q.needs.get("alone")), default=0)
+    for q in sorted(waiting, key=lambda q: q.priority(emptied)):
         d = q.demand(now)
         candidates, reason = _candidates(q, d, calendars, by_name, now)
         if len(candidates) == 1:
@@ -469,6 +493,8 @@ def plan(now, jobs, machines, history):
         queue.append((q, d, candidates, reason))
 
     decisions = []
+    wanted = {h.name for _, d, candidates, _ in queue if d.gpu for h in candidates
+              if any(not h.spans[-1].blocker(d, card) for card in h.spans[-1].cards)}
     for q, d, candidates, reason in queue:
         places = []
         for h in candidates:
@@ -479,6 +505,14 @@ def plan(now, jobs, machines, history):
                 reason = why
         if len(candidates) == 1:
             scarce[candidates[0].name] -= 1
+        if not d.gpu:       # the processors beside a card are for those that wait for the card
+            places = [p for p in places if p.host.name not in wanted] or places
+        if places and d.aside and not q.job.machine and now - q.job.submitted < ASIDE_S:
+            # It takes room beside work that somebody waits for, and holds no machine that could go.
+            places = [p for p in places if not p.host.machine.goes or any(not u.aside for u, _ in p.host.spans[0].occupants)]
+            if not places:
+                reason = _reason(None, "aside", "a background job takes room beside other jobs, or a machine of its own once it has waited two hours",
+                                 until=q.job.submitted + ASIDE_S)
         if not places:
             decisions.append(Decision(d.job, reason=reason))
             continue
@@ -489,5 +523,5 @@ def plan(now, jobs, machines, history):
                         for a in places if a is not p]
         start = p.start == now
         decisions.append(Decision(d.job, p.host.name if start else None, None if start else p.reason(d, now),
-                                  p.workspace, p.gpu, p.finish, alternatives, d.gb, p.stretch))
+                                  p.workspace, p.gpu, p.finish, alternatives, d.gb, d.gpu_gb if d.gpu else None, p.stretch))
     return decisions

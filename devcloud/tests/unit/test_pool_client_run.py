@@ -293,7 +293,7 @@ class RunTest(ClientBase):
                 ({"exit": None, "signal": 11, "why": "exit"}, 139, "killed by signal 11"),
                 ({"exit": None, "signal": 9, "why": "memory"}, 242, "more than its 16 GB; run it again with --gb 24"),
                 ({"exit": None, "signal": 15, "why": "limit"}, 242, "limit of 1m; run it again with a longer --limit"),
-                ({"exit": 1, "why": "gpu-fault"}, 242, "run it again with --risky"),
+                ({"exit": 1, "why": "gpu-fault"}, 242, "its own work caused"),
                 ({"exit": None, "why": "interrupted"}, 242, "restarted"),
                 ({"exit": None, "why": "cancelled"}, 242, "cancelled")):
             self.assertEqual(self.ending(end=end)[0], code)

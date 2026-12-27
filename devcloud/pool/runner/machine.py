@@ -43,6 +43,15 @@ def _bound(name, at=GROUPS):
         return None
 
 
+def own_group():
+    """The control group of the runner's service, or None where it has none to itself."""
+    try:
+        own = GROUPS / pathlib.Path("/proc/self/cgroup").read_text().strip().rpartition("0::/")[2]
+    except OSError:
+        return None
+    return own if own.name.endswith(".service") else None
+
+
 def _memory_bounds():
     """The control groups around this program that bound memory, a container's or one that keeps this user's sessions below
     the machine's: the jobs' groups lie in them too."""
@@ -121,7 +130,7 @@ class Crowd:
         self.value, self.at = None, None
 
     def look(self, groups, others_cores):
-        """`groups`: the jobs' control groups; `others_cores`: what jobs without one use."""
+        """`groups`: the control groups of the jobs, and of the runner, whose copying is for them; `others_cores`: what jobs without one use."""
         running = next(int(line.split()[1]) for line in pathlib.Path("/proc/stat").read_text().splitlines()
                        if line.startswith("procs_running")) - 1 - others_cores      # less this look itself
         jobs = set()
