@@ -31,6 +31,11 @@ machine, there is none for you to use; run the work as you did before.
   job of your project may lie there, as it would in your worktree; the end of the run
   says so. Where that must not be, begin the command with
   `git clean -xffdq &&`.
+- **A job may go to any machine, also one made a minute ago.** Only the
+  checkout, named outputs and what the repository's `devenv/pool.toml` prepares
+  are there; a file you once put into some machine's home directory isn't. Bring
+  such data as an output (`--out`, then `--after <id>:<path>`) or from where it
+  is published. `--on <machine>` works too, at the price of waiting for that one.
 - **State true figures.** The end of each run says what the job used. Too high
   makes it wait longer; memory is a limit, and a job over it is ended. Without
   figures it takes what the same job (`--name`, else the command) used before.
