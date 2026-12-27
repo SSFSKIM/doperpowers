@@ -38,6 +38,9 @@ import { acceptMedia, claimMedia, mediaLoaded, mediaPassedOn, mediaTurnEnded, me
 import { abandonedStep, admission, enterStep, holderLoaded, isHolderLoaded, leaveStep, mainTurnOver, mainTurnStarted, onHolderLine, promptRow, promptSettled, promptSubmitted, receiptsAdmitted, receiptsStopped, sessionStarted, stoppedStep, waitAtFence } from './bridge-holder'
 import { receiptRow, receiptsCarried } from './bridge-receipts'
 import { lookUpOnSend, movedReason, noteMoved, settleDelivery } from './bridge-moved'
+import { MOVE_OPS, beforeRequest, moveAnswer, movingRefusal, requestOver } from './move'
+import { moving } from './move-state'
+import { gateNow, knowGate } from './move-gate'
 import { sheetNudge } from './sheet'
 import type { Carried } from './bridge-receipts'
 
@@ -139,6 +142,11 @@ export { FOLLOW_REASON, PANEL_REASON, SELF_REASON, UNKNOWN_REASON, UNMEASURED_RE
  *   which is no bridge module): a session that left this process for the
  *   background host (← in the terminal), said on the stream with where it
  *   goes on, and each delivery refused with that.
+ * - move.tsx (which takes `$`, with move-state.tsx, move-rest.tsx and
+ *   move-gate.tsx, none of them bridge modules): the session's move to
+ *   another machine. The bridge asks it before each request of any loop, on
+ *   its `turn.step` hook, answers its `move-…` ops with it, and refuses what
+ *   it says is not to be taken in.
  *
  * The desk's ops (spec 2026-10-22-desk-control-surface-design.md): `read`
  * answers from `$` at once (`status`, `catalog`, and bridge-reads.tsx's
@@ -338,7 +346,7 @@ function recoverMainTurn(turnId: string) {
 export const TURN_UNKNOWN = 'turn state unknown since the bridge reloaded; retry after the next model request'
 const TURN_OPS = new Set(['steer', 'interrupt', 'compact'])
 /** The ops this bridge answers (DX5 `capabilities.ops`), and the reads (`read`'s kinds). */
-export const OPS = ['ping', 'steer', 'interrupt', 'stop', 'model', 'compact', 'deliver', 'answer', 'read', 'command', 'btw', 'stop-agent', 'tell', 'media', 'ask', 'dismiss', 'sheet']
+export const OPS = ['ping', 'steer', 'interrupt', 'stop', 'model', 'compact', 'deliver', 'answer', 'read', 'command', 'btw', 'stop-agent', 'tell', 'media', 'ask', 'dismiss', 'sheet', ...MOVE_OPS]
 export const READS = ['status', 'catalog', ...READ_KINDS]
 /**
  * The ops an observer refuses (O12 M3): every op that acts on the session.
@@ -440,9 +448,8 @@ async function runCommand($: EngineInterface, command: Command) {
     answer =
       isObserver() && CONTROL_OPS.has(command.op)
         ? { ok: false, error: OBSERVER_REASON, code: LANE_B }
-        : TURN_OPS.has(command.op) && (await isTurnStillUnknown())
-          ? { ok: false, error: TURN_UNKNOWN, code: 'turn-unknown' }
-          : await commandAnswer($, command)
+        : (movingRefusal(command.op) ??
+          (TURN_OPS.has(command.op) && (await isTurnStillUnknown()) ? { ok: false, error: TURN_UNKNOWN, code: 'turn-unknown' } : await commandAnswer($, command)))
     if (catalogOwner !== undefined && !await catalogStillOwned($, catalogOwner)) {
       answer = { ok: false, error: CATALOG_MOVED }
     }
@@ -498,6 +505,9 @@ function commandAnswer($: EngineInterface, command: Command): Answered | Promise
     case 'sheet':
       return sheetNudge(command.keys)
     default:
+      if (MOVE_OPS.has(command.op)) {
+        return moveAnswer($, command)
+      }
       return { ok: false, error: `unknown op: ${command.op}` }
   }
 }
@@ -2081,6 +2091,11 @@ export async function bridgeStart($: EngineInterface, e: SessionStartInput) {
   if ((await $.env.get('SMNS_INTERNAL')) !== undefined) {
     return
   }
+  // A session that lives on another machine now has none either (move-gate.tsx): nothing here speaks for it.
+  await knowGate($)
+  if (gateNow()?.kind === 'away') {
+    return
+  }
   // MAWS's lane B marker (O12 M3), read before anything is raised: until the
   // child's verdict on the parent check, the marker alone holds the bridge to
   // observing; a reload takes the verdict this process already has.
@@ -2389,6 +2404,15 @@ export function registerBridge(on: On) {
   // streams its Read instead of a request (bridge-media.tsx), and its chunks go
   // on the stream as any step's do.
   on('turn.step', { turnId: /^/ }, async function* ($, e, next) {
+    // First of all, whether the loop may go on here at all: a session being moved holds every loop at this place (move.tsx).
+    const may = await beforeRequest($, e, next.signal)
+    if (may.kind !== 'go') {
+      const stopped = may.kind === 'end' ? stoppedStep(e, may.text) : abandonedStep(e)
+      for await (const chunk of stopped) {
+        yield chunk
+      }
+      return await stopped.result
+    }
     const tag = { turnId: e.turnId, agentId: e.agentId ?? null, step: e.index }
     // A request of a loop older than the module, begun before the seed, may
     // have rows at or before it: it streams to nobody, and its rows reach a
@@ -2465,6 +2489,7 @@ export function registerBridge(on: On) {
         emit({ type: 'step', phase: 'start', ...tag, model: input.model, effort: input.effort ?? null, messageCount: e.messageCount })
       }
       if (isMain) {
+        moving.effort = typeof input.effort === 'string' ? input.effort : null
         state.steps++
       }
       // Only a step that makes a request reads what was appended before it.
@@ -2524,6 +2549,7 @@ export function registerBridge(on: On) {
       if (fenced !== undefined) {
         leaveStep(fenced)
       }
+      requestOver(e.agentId)
     }
   })
 

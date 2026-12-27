@@ -1465,6 +1465,7 @@ class Loop:
             if scope[0] == "recipient":
                 self.dirty(scope[1], LOG)
         self.ask_side("replies", "channels")
+        self.D.move_starts()   # here, not on the side thread: a session that stands still waits for it, and git may be on that
         self.policy_moved()
         try:
             self.watch.look(self.D.nudged_at())
@@ -2244,6 +2245,7 @@ class Loop:
                     D.bridge_duty()
                     D.override_duty()
                     D.spawn_duty()
+                    D.move_duty()
                     sminos.rotate_daemon_log()
                 elif isinstance(job, tuple) and job[0] in ("mirror", "archive"):
                     p = projects.get(job[1])

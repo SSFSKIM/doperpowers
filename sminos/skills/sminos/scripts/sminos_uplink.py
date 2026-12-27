@@ -163,6 +163,8 @@ SEND_QUEUE_MAX = 16 << 20  # a lane holding more unsent than this: the endpoint 
 UPLOAD_AHEAD = 4 << 20    # an upload pass queues no more while the lane holds this much unsent
 LANE_ENTRY = 256 * 1024    # RL10: the host and words passes queue lane entries of at most this many bytes
 WORDS_WAIT = 10.0         # RL10: how long a `words?` waits for its verdict; past it, a failed attempt (O12 M6)
+HEAR_AGAIN = 0.5          # s until a move heard while its own step was at work is looked at again
+MOVE_ASK = 3.0            # s after a `moved` went up before the hub's `have` is asked for, which says whether it was taken
 WORDS_EVERY = 10.0        # RL10: how often the words pass looks for owed words when nothing asked for one
 REACH_WAIT = 10.0         # RL10: how long a `reach?` waits for its answer; past it, owed still, no attempt (P5 O18)
 PRESS_WAIT = 10.0         # RL10: how long a `press?` waits for its answer; past it, owed still, nothing counted (H6)
@@ -619,6 +621,8 @@ def keep_org(frame, cred):
         org["hub_connected"] = frame["hub_connected"]
     if isinstance(frame.get("complete"), bool):
         org["complete"] = frame["complete"]
+    if isinstance(frame.get("hub_takes_moved"), bool):
+        org["hub_takes_moved"] = frame["hub_takes_moved"]   # the session move's X1: this frame's word alone
     locations = frame_locations(frame)
     if locations is None:
         locations = held_locations(path)
@@ -777,9 +781,13 @@ class Leaving:
 
 def _snapshot_index(events):
     """{writer: {kind: its newest stored event}} of SNAPSHOT_KINDS, for every
-    writer of a session (sminos.writer_session: plain and stream)."""
+    writer of a session (sminos.writer_session: plain and stream), and each
+    `moved` of it under its seq: the moves of a session are a chain, which
+    its last link alone does not tell (X1)."""
     out = {}
     for e in events:
+        if e["kind"] == "moved" and sminos.writer_session(e["writer"]):
+            out.setdefault(e["writer"], {})[e["seq"]] = e
         if e["kind"] in SNAPSHOT_KINDS and sminos.writer_session(e["writer"]):
             held = out.setdefault(e["writer"], {})
             if e["kind"] not in held or e["seq"] > held[e["kind"]]["seq"]:
@@ -787,7 +795,7 @@ def _snapshot_index(events):
     return out
 
 
-def snapshot_page(hl, after=None):
+def snapshot_page(hl, after=None, moved=False):
     """(events, next): one `snapshots` page of a project (O18 D7, Interfaces
     §B), the newest stored `joined` and `state` of each remote session
     writer (not this machine's under any of its names, HubLog.is_own), in
@@ -796,10 +804,19 @@ def snapshot_page(hl, after=None):
     writers, at most SNAPSHOT_PAGE events in at most LANE_ENTRY bytes (and
     at least one writer); `next` is its last writer while any remain, else
     None. Read from the merged log the readers keep (log_memo), so a
-    rebuild's pages scan the log once while no file of it moves."""
+    rebuild's pages scan the log once while no file of it moves. `moved`
+    (the welcome listed it): every stored `moved` too, this machine's own
+    among them but those the hub withheld, whose session stayed bound."""
     events = sminos._store_whole(hl.project, "log", shared=True)[1]
     index = sminos.log_memo(events, "snapshots", _snapshot_index)
-    writers = sorted(w for w in index if not hl.is_own(w) and not (isinstance(after, str) and w <= after))
+    withheld = hl.withheld() if moved and any(hl.is_own(w) for w in index) else {}
+
+    def of(w):
+        """The writer's events a page carries: {kind or seq: event}."""
+        return {k: e for k, e in index[w].items() if (moved if type(k) is int else not hl.is_own(w))
+                and not (type(k) is int and hl.is_own(w) and k in withheld.get(w, ()))}
+    index = {w: these for w in index if not (isinstance(after, str) and w <= after) and (these := of(w))}
+    writers = sorted(index)
     page, size = [], 1024   # room for the frame around them: its id, project and cursor
     for i, w in enumerate(writers):
         these = [{k: v for k, v in e.items() if k != "verified"}
@@ -951,6 +968,8 @@ class Link:
     pass (settle_marks), so a disk error never holds the network back.
     `wake` asks the main thread for a react now."""
 
+    hear_again = None   # when (monotonic) hear_moves looks again at one whose own step was at work
+
     def __init__(self, cred, logs, ended=lambda: False, wake=lambda: None, bridges=None, reqs=None, rpcs=None,
                  warmer=None, *, transport, feed, words_index=None, watch=None):
         self.cred = cred
@@ -968,6 +987,9 @@ class Link:
         self.visibility = False   # RL10: the endpoint's welcome advertised `access` (P5 O18 D9): member frames carry it
         self.takes_ledger = False    # RL10: the welcome listed `ledger-name`: a name learned late is sent on its own
         self.serves_channels = False  # RL10: the welcome listed `channels` (CH1, §7): a thread's frame carries its set
+        self.takes_moved = False  # RL10: it advertised `moved` (the session move's X1): its snapshots carry them
+        self.move_asks = {}       # a session that left this machine → [when (monotonic) its project's `have` is asked
+        #                           for again, the s until the one after] (confirm_moves)
         self.reach = False        # RL10: it advertised `reach` (P5 O18 D3): every peer push here waits for its answer
         self.press = False        # RL10: its own welcome listed `press` (H6's G5): a reply is asked about here alone
         self.press_said = set()   # H6: what the press pass said once in daemon.log (a reply that waits, and why)
@@ -1187,6 +1209,7 @@ class Link:
         self.reach = "reach" in caps
         self.press = "press" in caps   # this link's own, never the kept file's, which can be an earlier link's (G5)
         self.serves_channels = "channels" in caps
+        self.takes_moved = "moved" in caps
         self.takes_ledger = "ledger-name" in caps
         self.plane.states = "conversation" in caps
         try:
@@ -1482,7 +1505,7 @@ class Link:
         elif sminos.is_channel_id(pid):
             events, after = [], None
         else:
-            events, after = snapshot_page(hl, frame.get("after"))
+            events, after = snapshot_page(hl, frame.get("after"), self.takes_moved)
         self.session_lane.send([{"t": "snapshots", "id": ask, "project": pid, "events": events, "next": after,
                                  "done": after is None}])
 
@@ -1544,6 +1567,8 @@ class Link:
         hl = self.logs.get(frame.get("project"))
         if hl is not None and hl.project.id in self.opened:
             hl.on_have(frame)
+            if self.move_asks:
+                self.want.members = True   # the hub may have taken a session's move: it is no member here then
             self.upload(hl)
 
     def on_events(self, frame, _stream):
@@ -1678,9 +1703,13 @@ class Link:
             ago = time.time() - self.received if self.received is not None else 0.0
             kept = self.leaving.frame({p["id"] for p in frame["projects"] if isinstance(p, dict)
                                        and isinstance(p.get("id"), str)}, frame.get("complete"), ago)
+        moves = sminos.home_module().hub_takes_moved
+        took = moves()
         if not keep_org(frame, self.cred):
             log("an org frame without its projects and machines: passed by")
             return
+        if not took and moves():
+            self.want.projects |= {x["project"] for _, x, _ in sminos.home_module().untaken()}   # their `moved` waited
         locations = frame_locations(frame)
         if locations is not None:
             # Acknowledged once what the frame reset is kept too: now, or at the scan whose write keeps it
@@ -2432,6 +2461,13 @@ class Link:
                         # frame goes, and one sent before is withdrawn (`gone` below), until it reads again.
                         continue
                     current[sid] = frame
+        for sid, x, here in sminos.home_module().untaken():
+            # It lives on another machine since its move, which the hub has not confirmed: until then it stays among
+            # this machine's members as it left (X1), whatever the rows still say.
+            if x.get("member") and not here:
+                current[sid] = {k: v for k, v in x["member"].items()
+                                if (self.visibility or k not in ("access", "shares", "policyRev"))
+                                and (self.serves_channels or k != "channels")}
         if len(self.frames) > len(seen):
             self.frames = {sid: held for sid, held in self.frames.items() if sid in seen}   # those of rows gone
         frames = []
@@ -2461,6 +2497,42 @@ class Link:
         self.members_unsent = unsent
         if not unsent:
             self.members_whole = True
+
+    def confirm_moves(self, mono):
+        """The hub's `have` asked for (a project's `hello`), which is sent in answer to nothing else (X1): where a
+        session's move is being checked, and where its `moved` went up and is not confirmed. That after MOVE_ASK, then twice as long each time, up to a minute."""
+        for pid in sminos.home_module().have_asked():
+            if pid in self.opened:
+                self.log_lane.send([self.logs[pid].hello(self.follows.get(pid, False))])
+        left = {}
+        for sid, x, _ in sminos.home_module().untaken():
+            hl = self.logs.get(x["project"]) if x["project"] in self.opened else None
+            at = x.get("moved")
+            if hl is None or not at or hl.sent.get(at["writer"], 0) < at["seq"] or at["seq"] in hl.withheld().get(at["writer"], ()):
+                continue
+            due, wait = self.move_asks.get(sid) or (mono + MOVE_ASK, MOVE_ASK)
+            if mono >= due:
+                self.log_lane.send([hl.hello(self.follows.get(hl.project.id, False))])
+                wait = min(2 * wait, 60.0)
+                due = mono + wait
+            left[sid] = (due, wait)
+        self.move_asks = left
+
+    def hear_moves(self):
+        """The projects whose own events waited for the `moved` of a session that lives here now, and need not since
+        it is in this machine's log (sminos_home.held_from). One whose own step is at work is not waited for: this
+        thread answers what the endpoint asks."""
+        home = sminos.home_module()
+        out, self.hear_again = set(), None
+        for sid, m in home.awaiting():
+            if m["project"] in self.opened and home.heard(self.logs[m["project"]].project, sid, m["awaits"]):
+                try:
+                    home.moved_seen(sid, m["op"], wait=0.0)
+                except home.Refused:
+                    self.hear_again = time.monotonic() + HEAR_AGAIN
+                    continue
+                out.add(m["project"])
+        return out
 
     def fresh_frame(self, pid, m, records=None, where=None, holders=None):
         """The member frame of a plane row from its session's record as it
@@ -3163,9 +3235,16 @@ class Link:
             return
         for (pid, sid), r in sorted(owed.items()):
             key = (pid, sid, "press?")
-            if key in self.asked or sminos.hold_for(sid):
+            # A session that lives on another machine since its move: the endpoint here judges the reply still, by the
+            # owners it left with (the session move's X1), and it is passed on; no row or frame of it is asked for.
+            left = sminos.home_module().left_for(sid) is not None
+            if key in self.asked or not left and sminos.hold_for(sid):
                 continue
             project = known.get(pid)
+            if left and project is not None:
+                if sminos.reply_askable(r) and self.press and sminos.reply_end(r) == "":
+                    self.ask_press(key, project, sid, r, sminos._reply_member(project, sid, r))
+                continue
             if project is not None and sid not in (self.plane.member_rows.get(pid) or {}):
                 self.members_before(project, {sid})   # a session the plane has not read there yet: read for it
             if project is None or sid not in (self.plane.member_rows.get(pid) or {}):
@@ -3186,12 +3265,14 @@ class Link:
                 continue   # G14's ends the daemon's to settle; the link's own `press` read again (G5)
             if sminos.hold_now(sid):
                 continue   # read last, immediately before the frame goes (T1's M3)
-            ask, e = os.urandom(12).hex(), r["event"]
-            frame = {"t": "press?", "id": ask, "project": pid, "session": sid,
-                     "reply": {"key": r["key"], "text": e["text"], "at": r["press"]["at"],
-                               "proof": r["press"]["proof"]}}
-            self.hold_asks([(ask, {"key": key, "project": project, "member": self.plane.member_rows[pid][sid],
-                                   "event": e, "t": "press?", "reply": r["key"]}, frame)])
+            self.ask_press(key, project, sid, r, self.plane.member_rows[pid][sid])
+
+    def ask_press(self, key, project, sid, r, member):
+        ask, e = os.urandom(12).hex(), r["event"]
+        frame = {"t": "press?", "id": ask, "project": project.id, "session": sid,
+                 "reply": {"key": r["key"], "text": e["text"], "at": r["press"]["at"], "proof": r["press"]["proof"]}}
+        self.hold_asks([(ask, {"key": key, "project": project, "member": member,
+                               "event": e, "t": "press?", "reply": r["key"]}, frame)])
 
     def restated_due(self):
         """RL10: whether the restatement this connection's welcome began is
@@ -3601,6 +3682,7 @@ class Link:
         reqs = self.requests
         cands += [reqs.retry_at[sid] for sid in reqs.followed if sid not in reqs.readers and sid in reqs.retry_at]
         cands += [since + requests.HOLD_MAX for pid, since in reqs.holding.items() if pid in reqs.stale]
+        cands += [due for due, _ in self.move_asks.values()] + ([self.hear_again] if self.hear_again else [])
         due = self.rpcs.next_due()
         if due is not None:
             # The RPCs' own clock (wall time by default): how long until then, on this one.
@@ -3779,12 +3861,14 @@ class Link:
                 for pid in sorted(self.opened):
                     self.log_lane.send([self.logs[pid].hello(self.follows.get(pid, False))])
             projects = set(self.opened) if w.whole else (w.projects & self.opened)
+            projects |= self.hear_moves()
             for pid in sorted(projects):
                 ran.add(("project", pid))
                 if held:
                     self.defer(("project", pid))
                     continue
                 self.upload_pass(self.logs[pid])
+            self.confirm_moves(time.monotonic())
             self.failing = ""
         except EndStream:
             raise

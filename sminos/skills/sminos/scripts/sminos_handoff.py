@@ -12,10 +12,15 @@ import sminos as S
 
 
 TAIL = 128   # whole socket pushes, not events
+AGENTS_TAIL = 512   # messages to subagents
 
 
 def _path(project, session):
     return S.project_path(project, "pushes", S.reader_key(session) + ".jsonl")
+
+
+def _agents_path(project, session):
+    return S.project_path(project, "pushes", S.reader_key(session) + ".agents.jsonl")
 
 
 def note(project, session, events, uncertain=False):
@@ -37,6 +42,30 @@ def note(project, session, events, uncertain=False):
     with open(path, "rb") as f, open(path + ".tmp", "wb") as out:
         out.writelines(collections.deque(f, TAIL))
     os.replace(path + ".tmp", path)
+
+
+def note_agent(project, session, e):
+    """One the bridge took, or may have, for a subagent of the session: evidence for its move (sminos_landing) and
+    nothing else, so in a file of its own, where it takes no place of the notes a hand-off reads."""
+    path = _agents_path(project, session)
+    with open(path, "ab") as f:
+        f.write(b"\n" + json.dumps([e["writer"], e["seq"]]).encode())
+        if f.tell() < 65536:
+            return
+    with open(path, "rb") as f, open(path + ".tmp", "wb") as out:
+        out.writelines(collections.deque(f, AGENTS_TAIL))
+    os.replace(path + ".tmp", path)
+
+
+def handed(project, session):
+    """{(writer, seq)} noted as handed to a process of the session, its subagents' included."""
+    got = set(_recent(project, session))
+    with contextlib.suppress(FileNotFoundError), open(_agents_path(project, session), "rb") as f:
+        for line in f:
+            with contextlib.suppress(ValueError, TypeError):
+                writer, seq = json.loads(line)
+                got.add((writer, seq))
+    return got
 
 
 def _notes(project, session):
@@ -166,7 +195,7 @@ def _move(project, old, new, thread, deadline, end):
                 notes[e["writer"], e["seq"]] = S.recipient(e, old)
         for e in events:
             source = notes.get((e["writer"], e["seq"]))
-            if not source or not S.addressed_to(e, source):
+            if not source or not S.addressed_to(e, source, carried=True):
                 continue
             # A prejoined job can be named too. Only its still-open
             # position suffices: a closed one may only mean “no inbox”.

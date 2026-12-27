@@ -109,9 +109,43 @@ def passed_by(event, latest_joined):
             and latest_joined is not None and stamped(latest_joined))
 
 
+def home_of(event):
+    """The number of the home an event of a session's own was written at
+    (the session move's D7): its `home`, an integer from 1; 0 for one that
+    carries none, or another shape."""
+    n = (event or {}).get("home")
+    return n if type(n) is int and n > 0 else 0
+
+
+class Moved(dict):
+    """A session's `joined` in effect while its new home has not joined it
+    itself (Fold.add): the `joined` it left with, at the machine a `moved`
+    names. `event`: that `moved`, which in_effect answers, so a reader of
+    this machine's own files sees that the session left."""
+    __slots__ = ("event",)
+
+
+def moved_joined(event, joined):
+    """What a session's `moved` makes of its latest `joined` (None for none known): Moved. Its writer and seq stay
+    the `joined`'s, whose statement of channels stands until the new home states them."""
+    to = event.get("to") if isinstance(event.get("to"), dict) else {}
+    base = joined if joined is not None else {
+        "kind": "joined", "session": event.get("session"), "writer": event["writer"], "seq": event["seq"],
+        "ts": event["ts"], **({"thread": event["thread"]} if stamped(event) else {})}
+    out = Moved(base)
+    out["machine"], out["home"] = str(to.get("machine") or ""), home_of(event)
+    out.event = event
+    return out
+
+
 class Fold:
     """The reducer folded one event at a time: the one place membership's
-    state moves. Each session's own `joined` and `retired` events are added
+    state moves. A session is where its highest `home` says (`home`, per
+    session; the session move's D7): an event of a lower home changes
+    nothing, whenever it arrives and whatever its time, one of a higher
+    replaces what was in effect, and a `moved` puts the session at the
+    machine it names until that machine's own `joined` does (Moved).
+    Each session's own `joined` and `retired` events are added
     in its writer's order; `effect` holds, per session, the event in effect
     (the latest not passed by), `joined` its latest `joined`. in_effect is
     a fold of one session's events; a reader that reads a whole log in one
@@ -119,10 +153,10 @@ class Fold:
     _lineage_scan). `stated` holds, per session, its statement in effect
     (CH1's C2, state): what every reader takes as the declared channels it
     is in."""
-    __slots__ = ("effect", "joined", "stated")
+    __slots__ = ("effect", "joined", "stated", "home")
 
     def __init__(self):
-        self.effect, self.joined, self.stated = {}, {}, {}
+        self.effect, self.joined, self.stated, self.home = {}, {}, {}, {}
 
     def add(self, session, event):
         """Folds one own `joined` or `retired` of `session`: the event when
@@ -130,13 +164,30 @@ class Fold:
         ends the session's statement: a `joined` begins a membership that
         has stated nothing yet (a writer a thread returns to never speaks
         with an old statement), and a `retired` leaves no `joined` in effect
-        for a statement to follow."""
+        for a statement to follow. A move ends none: the channels the
+        session left with are its own until it states them at its new home
+        (carried_statement), through its `moved` and its `joined` there."""
+        home, at = home_of(event), self.home.get(session, 0)
+        if home < at:
+            return None   # an earlier home's word, late: the session lives elsewhere since
+        if event["kind"] == "moved":
+            if home == at:
+                return None   # its new home has spoken already (or this is a second copy of the event)
+            self.home[session] = home
+            stands = self.effect.get(session) is not None and self.effect[session] is self.joined.get(session)
+            self.effect[session] = self.joined[session] = moved_joined(event, self.joined.get(session))
+            if not stands:
+                self.stated.pop(session, None)
+            return event
+        if home > at:
+            self.home[session] = home
         if event["kind"] == "joined":
             self.joined[session] = event
         elif event.get("reason") == "ended" and passed_by(event, self.joined.get(session)):
             return None
         self.effect[session] = event
-        self.stated.pop(session, None)
+        if event["kind"] != "joined" or not carried_statement(self.stated.get(session), event):
+            self.stated.pop(session, None)
         return event
 
     def state(self, session, event):
@@ -146,11 +197,19 @@ class Fold:
         `joined`'s, and it has a statement's fields (is_statement); any other
         states nothing, and leaves the statement in effect as it was."""
         joined = self.joined.get(session)
+        if home_of(event) < self.home.get(session, 0):
+            return   # an earlier home's
         if joined is None or self.effect.get(session) is not joined or event.get("writer") != joined.get("writer") \
                 or not isinstance(event.get("seq"), int) or event["seq"] <= joined.get("seq", 0) \
                 or not is_statement(event):
             return
         self.stated[session] = event
+
+
+def carried_statement(statement, joined):
+    """Whether the statement in effect was made at an earlier home than the `joined` in effect: it stands, and the
+    machine the session lives on now still owes its own (sminos._keep_sets)."""
+    return statement is not None and home_of(statement) < home_of(joined)
 
 
 def is_statement(event):
@@ -181,18 +240,23 @@ def stated_set(event):
 def in_effect(events):
     """The event that decides a session's membership: among its own events,
     in its writer's order, the latest `joined` or `retired` that is not
-    passed by; None for a session with none. Folded from its latest
-    `joined` on (what came before it no longer decides anything)."""
+    passed by, or the `moved` that put it at another machine; None for a
+    session with none. Folded from its latest `joined` on (what came before
+    it no longer decides anything), unless one before it is of a later
+    home (this machine's clock gone back between two stays)."""
     start = 0
     for i in range(len(events) - 1, -1, -1):
         if events[i].get("kind") == "joined":
             start = i
             break
+    if start and any(home_of(e) > home_of(events[start]) for e in events[:start]):
+        start = 0
     fold = Fold()
     for e in events[start:]:
-        if e.get("kind") in ("joined", "retired"):
+        if e.get("kind") in ("joined", "retired", "moved"):
             fold.add("", e)
-    return fold.effect.get("")
+    last = fold.effect.get("")
+    return last.event if isinstance(last, Moved) else last
 
 
 def member(events):
@@ -444,6 +508,7 @@ def _human_held(aside=False):
         return []
     key = (st.st_ino, st.st_mtime_ns)
     held = _HUMAN.get(d)
+    away = sminos.marker_module().all_elsewhere()   # as sminos.seats leaves a thread out that is not here yet
     if held is None or held[0] != key:
         failed = []
         try:
@@ -455,7 +520,7 @@ def _human_held(aside=False):
             _HUMAN[d] = held
         else:
             _HUMAN.pop(d, None)
-    return held[1]
+    return [r for r in held[1] if r["current"] not in away] if away else held[1]
 
 
 def human_threads():
@@ -508,12 +573,13 @@ def _live_threads(fresh=False):
             stats.append(os.stat(d))
         except OSError:
             stats.append(None)
-    key = tuple((x.st_ino, x.st_mtime_ns) if x else None for x in stats)
+    moved = sminos.marker_module().generation()   # a session let in or out by its move (_human_held, sminos.seats)
+    key = (*((x.st_ino, x.st_mtime_ns) if x else None for x in stats), moved)
     if _LIVE_THREADS and _LIVE_THREADS[0] == key:
         return _LIVE_THREADS[1]
     live = _seat_threads() + _human_held()
     human = _HUMAN.get(dirs[0])
-    newest = max((x.st_mtime_ns for x in stats if x), default=0)
+    newest = max([x.st_mtime_ns for x in stats if x] + ([moved[1]] if moved else []), default=0)
     kept = (stats[0] is None or (human is not None and human[0] == key[0])) and before - newest >= RACY_NS
     _LIVE_THREADS[:] = [key, live] if kept else []
     return live
@@ -598,7 +664,8 @@ def _aside_index():
         st = os.stat(d)
     except OSError:
         return {}
-    key = (st.st_ino, st.st_mtime_ns)
+    moved = sminos.marker_module().generation()
+    key = (st.st_ino, st.st_mtime_ns, moved)
     if _ASIDE and _ASIDE[0] == key:
         return _ASIDE[1]
     index = {}
@@ -606,7 +673,7 @@ def _aside_index():
         for x in t["sessions"] + [t["current"]]:
             if x and t["thread"] not in index.setdefault(x, []):
                 index[x].append(t["thread"])
-    _ASIDE[:] = [key, index] if before - st.st_mtime_ns >= RACY_NS else []
+    _ASIDE[:] = [key, index] if before - max(st.st_mtime_ns, moved[1] if moved else 0) >= RACY_NS else []
     return index
 
 
@@ -778,7 +845,10 @@ def hold_of(session, fresh=False):
     a live pid alone is no evidence that its process still runs this
     session (a `/clear` moves the same process to another id), and the
     record is thread_of's own, read from the stores as they are, not the
-    index's (hold_now)."""
+    index's (hold_now). First, whatever runs: `move` for a session that is
+    being moved to another machine or lives there (sminos_marker.held)."""
+    if sminos.marker_module().held(session):
+        return Hold("move", (current_record(session, fresh) or {}).get("thread"))
     t = current_record(session, fresh)
     release = sminos.release_module()
     if release.mark_of(session) is not None or release.holding(session) is not None \
@@ -840,7 +910,8 @@ def _live_index():
         rt = os.stat(sminos.root())
     except OSError:
         rt = None
-    key = tuple((x.st_ino, x.st_mtime_ns) if x else None for x in (st, rt))
+    moved = sminos.marker_module().generation()   # as _live_threads'
+    key = (*((x.st_ino, x.st_mtime_ns) if x else None for x in (st, rt)), moved)
     if _LIVE and _LIVE[1] == key:
         _LIVE[0] = gen
         return _LIVE[2]
@@ -853,7 +924,7 @@ def _live_index():
     index = {}
     for cur, records in by_current.items():
         index[cur] = _live_rule(cur, records) or records[0]
-    newest = max((x.st_mtime_ns for x in (st, rt) if x), default=0)
+    newest = max([x.st_mtime_ns for x in (st, rt) if x] + ([moved[1]] if moved else []), default=0)
     _LIVE[:] = [gen, key, index] if before - newest >= RACY_NS else []
     return index
 
@@ -967,8 +1038,9 @@ def _change(tid, mutate, deadline=None, bump=False, both=False):
                 raw["sessions"] = [x for x in _stored_sessions(raw) if x != cur] + [cur]
                 for k in OCCUPANT_MARKS:
                     raw.pop(k, None)
+            frozen = sminos.frozen(s["current"])   # its move took the record already: nothing is written to it
             where = mutate(_of_seat(s), raw)
-            if where is False:
+            if where is False or frozen:
                 return False
             if where == "delete":
                 # The record, which carries the journal, last: a cut leaves the entry to replay.
@@ -993,8 +1065,9 @@ def _change(tid, mutate, deadline=None, bump=False, both=False):
             raw, was = _human_at(aside), "aside"
         if raw is None:
             return False
+        frozen = sminos.frozen(raw["current"])
         where = mutate(copy.deepcopy(raw), raw)
-        if where is False:
+        if where is False or frozen:
             return False
         if where is True:
             where = was
@@ -1621,6 +1694,8 @@ def ensure(session, seat=None, project=None, events=None, lock_until=None):
     have = thread_of(session)
     if have is not None and have["current"] == session:
         return have
+    if sminos.frozen(session):
+        return None   # its record is with its move, or at the machine it lives on: none is made beside it
     chain = list(reversed(sminos.lineage_of(project, session, events=events))) if project is not None else []
     cwd = sminos.launch_cwd(session, fallback=str((sminos.session_running(session) or {}).get("cwd") or ""))
     return _create_human(session, [s for s in chain if s != session] + [session], cwd, lock_until)

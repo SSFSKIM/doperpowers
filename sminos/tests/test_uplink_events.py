@@ -628,7 +628,7 @@ class Units(unittest.TestCase):
     def waiting_link(self):
         link, uplink, _ = self.link()
         link.generation, link.next_backstop, link.owed, link.asks = 1, time.monotonic() + 60, {}, {}
-        link.request_retry, link.words_kept, link.ask_retry = {}, {}, {}
+        link.request_retry, link.words_kept, link.ask_retry, link.move_asks = {}, {}, {}, {}
         link.warm_owed, link.nudge_at, link.status_said = False, None, None
         link.next_confirm = time.time() + 3600
         link.plane = types.SimpleNamespace(subs={}, warmer=types.SimpleNamespace(round=None, next_round=None),

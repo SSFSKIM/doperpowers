@@ -237,6 +237,13 @@ export type ReceiptReport =
 export type StoppedReceipt = { session: string; id: string; attempt: number; bodiless?: boolean }
 
 /**
+ * `move` (hooks/mods/move.tsx): the hold of a session being moved to another machine, null once it is let go, kept so
+ * that a reload of the module holds on: `op` the move, `to` the machine, the lease's length, and, on the engine's
+ * clock, when a call that runs is ended and until when a stop seals the hold. Only sminos writes or reads it.
+ */
+export type MoveKept = { op: string; to: string; leaseMs: number; limitAt: number; sealedUntil: number }
+
+/**
  * `bridgeSeat` (hooks/mods/bridge.tsx): the tier sminos sits in, as the
  * bridge's own `state.get` hook answers the bridge's read of it, a hook
  * hearing a call another hook of its plugin makes. Never stored, and answered
@@ -249,6 +256,6 @@ export type StoppedReceipt = { session: string; id: string; attempt: number; bod
  */
 declare module 'claude-code' {
   interface PluginState {
-    sminos: { ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept; writtenSinceStop: boolean | null }
+    sminos: { move: MoveKept | null; moveLive: string; ask: AskSnapshot; btw: string[]; bridgeAsk: BridgeAskKept; media: MediaSnapshot; lane: LaneVerdictKept; launch: LaunchKept; mode: ModeKept; holder: HolderKept; bridgeSeat: Tier; sheet: SheetKept; writtenSinceStop: boolean | null }
   }
 }

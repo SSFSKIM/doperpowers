@@ -138,6 +138,18 @@ def resolve(sid):
     or a refusal's words. Every read is strict and none writes: sminos.PositionsUnread where one that is there
     cannot be read, or a process's engine record (OSError)."""
     threads, records = sminos.threads_module(), sminos.records_module()
+    there = sminos.home_module().left_for(sid)   # it lives on another machine since a move: taken here, passed on
+    if there is not None:
+        project = sminos.known_project_strictly(there["project"])
+        if project is None:
+            return NO_PROJECT % _label(sid)
+        alias = str((sminos.home_module()._joined_args(project, sid) or {}).get("alias") or "")
+        if not sminos.home_module().member_there(project, sid):
+            on = sminos.home_module().now_at(sid)
+            return (ENDED if on == sid else GONE_ON) % _label(sid, alias)
+        return project, None, alias
+    if sminos.marker_module().moving(sid) in ("gated", "unknown"):
+        raise sminos.PositionsUnread(sminos.marker_module().silent(sid))   # no answer until its move is done
     rec = records.read_strictly(sid)
     t = threads.thread_of_strictly(sid)   # thread_of's rule over strict reads
     project = sminos.member_project_strictly(sid)

@@ -5,7 +5,7 @@ Function hooks of the sminos plugin: one module (`register.tsx`, named by
 sheet's band, the tasks' band, the threads' band, the ask's band, the question sheet, the tasks' and threads' reads, the ask, the address and the name, in that order. The engine loads it only where
 `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set and ignores it elsewhere; the
 shell hooks beside this folder (`smns-record.sh`, `smns-guide.sh`) run
-everywhere.
+everywhere. A session's move has its hooks around the bridge's: those that hold what comes in before it, those that hold calls just inside it.
 
 Across plugins, the order is the owner's settings': `prependPlugins` in
 `~/.claude/settings.json` names `to-human@doperpowers`, `sminos@doperpowers`
@@ -1180,6 +1180,59 @@ module's memory, so a reload of sminos between the send and that prompt
 loses the note (the message itself was sent). Tests
 `tests/mods/threads.test.ts`; `tests/test_list_spawned.py` for the verb; the
 producer's equality with the command, `tests/test_threads_status.py`.
+
+## move (`move.tsx`, `move-state.tsx`, `move-rest.tsx`, `move-gate.tsx`)
+
+What a session does while it is moved to another machine, whatever it was
+doing (`docs/doperpowers/specs/2026-12-26-session-move-design.md`, D3, D8, D9). In every
+session the module keeps a table of its loops (main, each subagent and fork at any
+depth, a workflow's agents): what phase each is in, its calls, the last row
+it kept, and what it was given and has not read. It asks for nothing until a
+mover does.
+
+**The hold** (`move-rest` over the bridge). Each loop stops before its next
+model request, which waits inside the hook with no budget running; a call
+not begun is answered as not run (one put to the person has not; one of an MCP tool else has, since a hook may
+do its work before the engine runs anything) and one that runs goes on until the limit,
+then is answered as ended, so that no transcript holds an open call. An answer
+the loop must have read before it counts as at rest (a hand-back, a queued end)
+lets one more request through; a monitor's event does not, and is given after the move. The hold is a lease: a mover that goes silent
+loses it and everything goes on. Prompts, messages and compactions that come
+meanwhile are refused to a sender that reads the refusal (the bridge answers
+`moving`) and kept on disk where none does, each until it is taken in. The engine
+writes main's last rows only as it draws the conversation's next one, which a held
+session may not do for minutes: a mover that finds them unwritten has the module
+put a line in the log, which brings them out.
+
+**The gate.** A session started again by a move does nothing while
+`$SMINOS_HOME/gate/<session>/closed` exists: no request, call, agent, compaction,
+bridge delivery, sheet start or shell hook. Opened, the module starts the agents that were at
+work or waiting, from the top down and each by its own parent so that its
+report goes where it would have gone, starts a stand-in where a background
+command still runs on the machine left, puts an agent that only waited back
+to waiting without a model request, and tells each what changed. A prompt the session had scheduled whose time came while
+no process of it ran is given once, with what was caught: the engine drops it without a word. An agent that shows no
+response is tried again, once by another way, and is otherwise named missing to
+main. Main's own word to go on is given again for some ten minutes where it is not taken in; the
+revival is done once it is in, or given up (`main: "failed"`), and then the session's next process gives it.
+`revival.json` is the word of one engine process and names it (`pid`): a process that finds another's starts
+again every agent that had not reported, since all that ran, whatever it had shown, ended with that one
+(until the mover has heard `done`, which leaves `settled`: from then on a new process is any other), and
+gives a report or a command's end again only where the loop that waited for it had not read it (`read`). A gate or a marker that is there and cannot be read is a closed one,
+read again until it can.
+
+**The guard.** A session whose marker (`$SMINOS_HOME/moved/<session>.json`) says it lives on
+another machine takes no prompt and makes no request here, and says where it is.
+
+Known limits:
+
+- A stand-in is a background command of the agent's: when the process it runs in ends, the
+  engine names it to nobody, as with any background command of a subagent's.
+- `/reload-plugins` is refused during a hold. A reload by any other route starts the module
+  without its table; the hold is taken up again from `$.state`, but loops at work
+  before it count as unknown, so the session does not come to rest and the mover gives the move up.
+- A prompt another plugin submits during a hold is dropped and not kept: the plugin reads the drop.
+- Code Mode's `REPL` tool is matched by the name the types give it; it was not in use on 2.1.358 to try.
 
 ## Developing
 

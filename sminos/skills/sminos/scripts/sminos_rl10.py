@@ -295,12 +295,13 @@ class Connection:
 # `complete`, resolves by them (§E.1 to §E.3) and acknowledges each kept `gen` (`locations-kept`), so the machine's
 # MAWS makes stored statements only for it. `channels` (CH1, the channels-and-threads design's X5): a lane A thread's
 # member frame carries its declared channels while the welcome lists it, which MAWS counts for the machine's `known`.
+# `moved` (the session move's X1): it reads and writes a session's `moved`, and its `snapshots` pages carry every one.
 # `ledger-name`: its RPC ledger has a name (sminos_rpc.Ledger), on the hello, on every `queried` and `tombstoned` for
 # a device while the ledger can be read, and, to an endpoint whose welcome lists it, in a `{t: 'ledger', name}` frame
 # when it becomes known only after the hello. An sminos without it also uses `failed` for an RPC that may have run.
 # `sends-entered`: a `query` of a `send` answered `{submitted: true}` answers what became of it since (sminos_rpc.
 # send_since), so asking again is worth it; its session's bridge child has to be as new.
-CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "sends-entered")
+CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "moved", "sends-entered")
 
 
 def hello_frame(token, version, policy, ledger=None):

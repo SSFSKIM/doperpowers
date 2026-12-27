@@ -91,6 +91,7 @@ continuation of the latest before it.
 """
 import contextlib
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -310,6 +311,15 @@ def _record(sid, prov, created=None, have=None):
     return rec
 
 
+def _write(sid, rec):
+    """The one write of a session's record, under the records' lock. OSError, nothing written, once the session's
+    move has taken the record, or for a session that lives elsewhere (sminos.frozen): what is written here then is
+    nobody's."""
+    if sminos.frozen(sid):
+        raise OSError("the record of session %s is not written: %s" % (sid[:8], sminos.moving_words(sid)))
+    sminos._write_record(record_path(sid), rec)
+
+
 def establish(sid, prov, deadline=None):
     """(record, changed): the session's record, written from `prov` (a
     provenance: PROVENANCE's fields, `source`, `basis`, maybe `former`) when
@@ -323,7 +333,7 @@ def establish(sid, prov, deadline=None):
         if not stronger(prov, have):
             return have, False
         rec = _record(sid, prov, have=have)
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec, True
 
 
@@ -348,10 +358,10 @@ def set_controller(sid, lane, since=None):
         raise ValueError("lane is A or B: %r" % (lane,))
     with _locked():
         rec = read(sid)
-        if rec is None:
+        if rec is None or sminos.frozen(sid):
             return False
         rec["controller"] = {"lane": lane, "since": since or sminos.now()}
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return True
 
 
@@ -381,7 +391,7 @@ def set_released(sid, release, at=None, deadline=None, expect=None):
             del rec["released"]
         else:
             return rec
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec
 
 
@@ -404,7 +414,7 @@ def set_policy(sid, mutate, deadline=None):
         if new == checked_policy(access, shares):
             return rec, False
         rec["access"], rec["shares"], rec["policyRev"] = new[0], new[1], rev + 1
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec, True
 
 
@@ -425,7 +435,7 @@ def add_owner(sid, member, proof, deadline=None):
         rec["owners"] = checked_owners(list(rec["owners"]) + [member])
         rec["ownersProof"] = (list(rec["ownersProof"]) if isinstance(rec.get("ownersProof"), list) else []) + [proof]
         rec["policyRev"] = sminos_audience.policy_of(rec)[2] + 1
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec, True
 
 
@@ -537,7 +547,7 @@ def claim(launch, sid, deadline=None):
             # (its spawner may have been private): the narrowest, as for a spawner whose record cannot be read.
             prov = {**default_provenance(), "access": "private", "shares": []}
         rec = _record(sid, {**prov, "basis": "launch"}, have=have)
-        sminos._write_record(record_path(sid), rec)
+        _write(sid, rec)
         return rec
 
 
@@ -766,13 +776,53 @@ def remote_spawner(src):
 def spawn_origin(rec):
     """(origin, the spawner's machine or ""): a record's origin with its
     spawner as the record holds it, a spawner on another machine
-    (remoteSpawner) as the origin's `spawnerSession` beside its machine."""
+    (remoteSpawner) as the origin's `spawnerSession` beside its machine:
+    the one it lives on now, for one that was moved from or to here."""
     origin = dict(rec["origin"]) if isinstance((rec or {}).get("origin"), dict) else {}
     pair = remote_spawner(rec or {}).get("remoteSpawner")
     if pair is None:
-        return origin, ""
-    origin["spawnerSession"] = pair["session"]
-    return origin, pair["machine"]
+        spawner, machine = origin.get("spawnerSession"), ""
+        if not isinstance(spawner, str):
+            return origin, ""
+    else:
+        spawner, machine = pair["session"], pair["machine"]
+        origin["spawnerSession"] = spawner
+    lives = sminos.home_module().machine_of(spawner)
+    return origin, machine if lives is None else lives
+
+
+def spawner_moved(rec, here):
+    """A record brought from the machine `here` names, made this machine's: its spawner in the form that says the same
+    from here (`remoteSpawner`, or the origin's own for one of this machine). A copy."""
+    origin, machine = spawn_origin(rec)
+    spawner = origin.pop("spawnerSession", None)
+    if not isinstance(spawner, str):
+        return rec
+    machine = machine or here
+    out = {k: v for k, v in rec.items() if k != "remoteSpawner"}
+    if sminos.is_self(machine):
+        return {**out, "origin": {**origin, "spawnerSession": spawner}}
+    return {**out, "origin": origin, "remoteSpawner": {"session": spawner, "machine": machine}}
+
+
+def spawner_went(session):
+    """Every record here that names the session as its spawner written again as it is: each of its children is looked
+    at afresh, and publishes the machine it lives on now (spawn_origin)."""
+    name = json.dumps(session).encode()
+    with _locked(time.time() + 5.0):
+        for path in glob.glob(os.path.join(glob.escape(records_dir()), "*.json")):
+            sid = os.path.basename(path)[:-5]
+            try:
+                with open(path, "rb") as f:
+                    if name not in f.read():
+                        continue
+                rec = read(sid)
+                if rec is not None and spawn_origin(rec)[0].get("spawnerSession") == session \
+                        and not sminos.frozen(sid):
+                    _write(sid, rec)
+            except OSError as e:
+                sminos.daemon_log("move: the record of %s, which %s started, was not looked at again: %s"
+                                  % (sid[:8], session[:8], e))
 
 
 def inherited(rec, former):

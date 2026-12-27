@@ -1,0 +1,1568 @@
+"""sminos_move_check — what `sminos move <thread> --to <machine> --check` looks
+at and says (D10 of docs/doperpowers/specs/2026-12-26-session-move-design.md).
+
+    run(session, to, link, parts, say=None, limit=120) the whole look, from the source; a report
+    words(report)                                      the report as the verb prints it
+    again(session, op, link, parts)                    what must still hold at the cut: refusals alone
+    there(req)                                         the destination's answer (the far verb `facts`)
+
+Nothing here changes either end. The report is JSON: `refusals` and
+`warnings`, each `{"code", "text"}`; `differs`, finished sentences for the
+notice the moved session reads; `cargo`; `facts`.
+
+**A look that did not end is not a good one.** The looks run side by side,
+each until the check's limit. One a move depends on (NEEDED) that failed, ran
+out of time or whose part this sminos lacks is a refusal; any other is a
+warning that says what was not looked at.
+
+**No look runs what a person's ssh setup runs.** A connection by a host's
+name can run a command first (`Match exec`, `ProxyCommand`), and such a
+command may start a machine somebody pays for; `ssh -G` runs them too. So the
+configuration is read here (`ssh_setup`), as ssh reads it but for those
+commands, and a host is tried (`try_host`) with the options found spelled out
+and no configuration at all. One whose setup runs a command is said not to
+have been tried. A try accepts no new host key and writes no known one.
+
+**What the session leaned on** is read from its own calls (`used`): each Bash
+command of main and its subagents, the newest first, within SCAN_S. Of a
+command only what the shell here runs counts (`bare`): text in quotes, a here
+document's body and a comment are left out, so a host reached from another
+host is not taken for one reached from here.
+"""
+
+import concurrent.futures
+import contextlib
+import datetime
+import fnmatch
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import sminos  # noqa: E402
+
+LIMIT = 120.0            # the whole check, a trial start at a busy machine included
+TRIAL_TAKEN = 20.0       # for that machine's daemon to take the trial up
+SCAN_S = 15.0            # reading the session's own calls
+SCAN_BYTES = 4 << 30     # and at most this much of them
+AGAIN_S = 90.0           # at the cut, beside the coming to rest: no answer calls the move off, and a machine short of
+                         # memory was measured to take over 30 s for one, more than once
+SKEW_WARN, SKEW_REFUSE = 5.0, 60.0
+GB = 10 ** 9
+DISK_LEFT = 5 * GB       # what stays free there after the cargo, or a tenth of a disk smaller than 50 GB
+DISK_LEFT_AGAIN = 2 * GB
+RECENT_S = 7 * 86400     # a host or tool last used before that is no loss to name
+LISTED = 8
+ASKED = 200              # names of one kind sent to the other end
+# The looks a move depends on, by what a person would call them.
+NEEDED = {
+    "home": "what sminos holds of the session",
+    "rest": "what the session is doing",
+    "there": "what the other machine is",
+    "home_there": "what sminos at the other machine is",
+    "cargo": "what would come along",
+    "gate": "the trial start at the other machine",
+}
+OPTIONAL = {
+    "running": "which background commands of the session run",
+    "used": "the machines and tools it uses",
+    "leaned": "which of the machines and tools it uses are there",
+}
+
+
+class Missing(Exception):
+    """A part of the move this sminos does not have."""
+
+
+class Late(Exception):
+    """A look another one waits for did not end in time."""
+
+
+# ------------------------------------------------------------------ the looks
+
+
+class Looks:
+    """The looks, each on a thread of its own, none waited for past the
+    deadline. A look that needs another's answer asks for it (`value`)."""
+
+    def __init__(self, limit, say=None):
+        self.deadline = time.monotonic() + limit
+        self.say = say or (lambda line: None)
+        self.held, self.took = {}, {}   # name → (its future, when it began); name → when it ended
+
+    def start(self, name, fn):
+        fut = concurrent.futures.Future()
+        self.held[name] = (fut, time.monotonic())
+        fut.add_done_callback(lambda _: self.took.__setitem__(name, time.monotonic()))
+
+        def go():
+            try:
+                fut.set_result(fn())
+            except BaseException as e:  # noqa: BLE001 — a verb's SystemExit is an answer here too
+                fut.set_exception(e if isinstance(e, Exception) else RuntimeError(str(e) or type(e).__name__))
+        threading.Thread(target=go, name="move-check-" + name, daemon=True).start()
+
+    def left(self):
+        return max(0.0, self.deadline - time.monotonic())
+
+    def value(self, name):
+        try:
+            return self.held[name][0].result(timeout=self.left())
+        except concurrent.futures.TimeoutError:
+            raise Late(name) from None
+
+    def settle(self):
+        """{name: ("ok", value, seconds) | ("failed", sentence, seconds) | ("missing", part) | ("late",)}."""
+        out = {}
+        for name, (fut, began) in self.held.items():
+            try:
+                got = ("ok", self.value(name))
+            except Late:
+                got = ("late",)
+            except (Missing, NotImplementedError) as e:
+                got = ("missing", str(e) or name)
+            except Exception as e:  # noqa: BLE001 — each look's failure is its own
+                got = ("failed", sentence(e))
+            out[name] = got
+            self.say("%s: %s (%.0f s)" % ({**NEEDED, **OPTIONAL}.get(name, name),
+                                          {"ok": "looked at", "late": "not finished", "missing": "missing",
+                                           "failed": "failed"}[got[0]], self.took.get(name, time.monotonic()) - began))
+        return out
+
+
+def sentence(e):
+    """An exception as a person reads it: a part's own words, or the error's."""
+    text = " ".join(str(e).split())
+    if type(e).__name__ in ("Refused", "NoRoute", "NoFar", "Broken", "LinkLost", "RuntimeError") and text:
+        return text
+    return "%s%s" % (type(e).__name__, ": " + text if text else "")
+
+
+def part_of(parts, name, verb):
+    fn = getattr(getattr(parts, name, None), verb, None)
+    if not callable(fn):
+        raise Missing("%s.%s" % (name, verb))
+    return fn
+
+
+# ------------------------------------------------------------------ this end
+
+
+def here(session):
+    """What this machine holds of the session, read at once: its name, its
+    engine's version, folders, options and memory, and where its transcript is."""
+    rec = sminos.running_now(session) or {}
+    row = sminos.wake_module().row_of(session) or {}
+    path = sminos.transcript_path(session)
+    dirs = [d for d in (rec.get("cwd"), row.get("worktreePath"), row.get("cwd")) if isinstance(d, str) and d]
+    return {
+        "name": str(rec.get("name") or row.get("name") or session[:8]),
+        "machine": sminos.host_name(),
+        "version": str(rec.get("version") or row.get("cliVersion") or ""),
+        "pid": rec.get("pid"),
+        "rss": rss_of([rec["pid"]]) if rec.get("pid") else 0,
+        "transcript": path,
+        "dirs": list(dict.fromkeys(dirs)),
+        "home": sminos.home_dir(),
+        "uid": os.getuid(),
+        "os": sys.platform,
+        "context": context_size(path),
+    }
+
+
+def context_size(path, tail=4 << 20):
+    """The tokens of main's last model request, 0 when the transcript's end holds none."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - tail))
+            lines = f.read().split(b"\n")
+    except OSError:
+        return 0
+    for line in reversed(lines):
+        if b'"usage"' not in line or b'"assistant"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+            u = row["message"]["usage"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        n = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        if n and not row.get("isSidechain"):
+            return n
+    return 0
+
+
+def trust_places(dirs):
+    """[{path, top, main}] of the folders Claude Code must trust: a worktree
+    is trusted through its main checkout too, and nothing above its own top is."""
+    out = []
+    for d in dirs:
+        top = main = ""
+        if os.path.isdir(d) and not sminos.git_refused(d):
+            got = run_quiet(["git", "-C", d, "rev-parse", "--path-format=absolute", "--show-toplevel",
+                             "--git-common-dir"], 10)
+            lines = got[1].splitlines() if got[0] == 0 else []
+            if len(lines) == 2:
+                top = lines[0]
+                main = os.path.dirname(lines[1]) if os.path.basename(lines[1]) == ".git" else ""
+        out.append({"path": d, "top": top, "main": main})
+    return out
+
+
+# ------------------------------------------------------------------ what the session leaned on
+
+_WRAPS = frozenset("sudo nohup exec command time env setsid caffeinate nice timeout gtimeout xargs stdbuf".split())
+_BUILTIN = frozenset("""cd echo printf test true false set unset export read local return exit wait kill trap shift
+    source eval let declare typeset if then else elif fi for while until do done case esac in function select break
+    continue pwd alias type hash ulimit umask jobs fg bg disown shopt getopts mapfile readarray break times""".split())
+_OPENS = frozenset("! if then else elif do while until".split())
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?(?:\n[\t ]*\2(?=\n|\)|$)|\Z)", re.S)
+_HOST = re.compile(r"(?:([A-Za-z0-9_.-]+)@)?([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)")
+_REMOTE_PATH = re.compile(r"(?:([A-Za-z0-9_.-]+)@)?([A-Za-z0-9][A-Za-z0-9_.-]*):(?!//)")
+_SSH_VALUE = frozenset("BbcDEeFIiJLlmOoPpQRSWw")   # ssh's options that take a value
+_SECRET = re.compile(r"claude-secrets/(?:[\w.-]+/)*([A-Za-z_][A-Za-z0-9_]{2,})")
+_MOUNT = re.compile(r"(?<![\w.*])/(?:Volumes|mnt|media)/[^\s'\"/;|&)]+")
+
+
+def bare(cmd):
+    """The words of a command that this shell itself runs: quoted text, here
+    documents and comments gone (a word they stood for is `?`), a command
+    substitution kept as a line of its own, wherever it stands."""
+    cmd = _HEREDOC.sub("\n", cmd)
+    out, stack, i, n = [], [], 0, len(cmd)   # stack: "q" in double quotes, "(" in a parenthesis
+    while i < n:
+        c = cmd[i]
+        quoted = bool(stack) and stack[-1] == "q"
+        if c == "\\" and i + 1 < n:
+            if not quoted:
+                out.append(" " if cmd[i + 1] == "\n" else cmd[i + 1])
+            i += 2
+            continue
+        if cmd.startswith("$((", i) and not quoted:
+            end = cmd.find("))", i)
+            out.append("?")
+            i = end + 2 if end >= 0 else n
+            continue
+        if cmd.startswith("$(", i):
+            stack.append("(")
+            out.append("\n")
+            i += 2
+            continue
+        if c == '"':
+            if quoted:
+                stack.pop()
+            else:
+                stack.append("q")
+                out.append("?")
+            i += 1
+            continue
+        if quoted:
+            i += 1
+            continue
+        if c == "'":
+            end = cmd.find("'", i + 1)
+            out.append("?")
+            i = end + 1 if end >= 0 else n
+            continue
+        if c == "#" and (i == 0 or cmd[i - 1] in " \t\n;"):
+            end = cmd.find("\n", i)
+            i = end if end >= 0 else n
+            continue
+        if c == "(":
+            stack.append("(")
+            out.append("\n")
+        elif c == ")":
+            if stack and stack[-1] == "(":
+                stack.pop()
+            out.append("\n")
+        else:
+            out.append("\n" if c in ";|&`{}" else c)
+        i += 1
+    return "".join(out)
+
+
+def read_command(cmd):
+    """(programs, hosts, secrets, mounts) one Bash command names: each program
+    the shell runs, `(user, host)` of each ssh, scp, sftp or rsync."""
+    programs, hosts = [], []
+    for part in bare(cmd[:20000]).split("\n"):
+        words = part.split()
+        wrapped = False
+        while words and (_ASSIGN.match(words[0]) or words[0] in _OPENS or words[0] in _WRAPS
+                         or (wrapped and (words[0].startswith("-") or re.fullmatch(r"[\d.]+[smhd]?", words[0])))):
+            wrapped = wrapped or words[0] in _WRAPS
+            words = words[1:]
+        if not words or not _NAME.fullmatch(words[0]):
+            continue
+        name = words[0]
+        if name not in _BUILTIN:
+            programs.append(name)
+        if name in ("ssh", "sftp"):
+            host = ssh_target(words[1:])
+            if host:
+                hosts.append(host)
+        elif name in ("scp", "rsync"):
+            hosts += [(m.group(1) or "", m.group(2)) for w in words[1:] if (m := _REMOTE_PATH.match(w))]
+    return programs, hosts, _SECRET.findall(cmd) if "claude-secrets/" in cmd else [], \
+        _MOUNT.findall(cmd) if ("/Volumes/" in cmd or "/mnt/" in cmd or "/media/" in cmd) else []
+
+
+def ssh_target(words):
+    """(user, host) of an ssh command's words, None when it names none plainly."""
+    user, i = "", 0
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            i += 1
+            break
+        if not w.startswith("-") or w == "-":
+            break
+        # A cluster of flags, the last of which may take a value, in the word or the next.
+        at = next((k for k, ch in enumerate(w[1:], 1) if ch in _SSH_VALUE), None)
+        if at is not None:
+            value = w[at + 1:] or (words[i + 1] if i + 1 < len(words) else "")
+            if w[at] == "l":
+                user = value
+            if not w[at + 1:]:
+                i += 1
+        i += 1
+    m = _HOST.fullmatch(words[i]) if i < len(words) else None
+    return (m.group(1) or user, m.group(2)) if m else None
+
+
+def newest_lines(path, until, budget, wanted, block=8 << 20):
+    """The lines of a file holding any of `wanted`, from its end backwards in
+    blocks: (lines, bytes read, whether all of it was read)."""
+    found, read, tail = [], 0, b""
+    with open(path, "rb") as f:
+        pos = f.seek(0, os.SEEK_END)
+        while pos > 0:
+            if time.monotonic() > until or read >= budget:
+                return found, read, False
+            size = min(block, pos)
+            pos -= size
+            f.seek(pos)
+            data = f.read(size) + tail
+            read += size
+            if pos > 0:
+                cut = data.find(b"\n")
+                if cut < 0:
+                    tail = data
+                    continue
+                tail, data = data[:cut + 1], data[cut + 1:]
+            for want in wanted:
+                at = data.find(want)
+                while at >= 0:
+                    start, end = data.rfind(b"\n", 0, at) + 1, data.find(b"\n", at)
+                    end = len(data) if end < 0 else end
+                    found.append(data[start:end])
+                    at = data.find(want, end)
+    return found, read, True
+
+
+def used(session, seconds=SCAN_S, transcript=None):
+    """What the session's own calls used, the newest first: `programs`,
+    `hosts`, `secrets`, `mounts` and `mcp`, each {name: [times, last used]},
+    with `read` of `total` bytes and whether that was the `whole`."""
+    until = time.monotonic() + seconds
+    main = sminos.transcript_path(session) if transcript is None else transcript
+    files = [main] if main else []
+    sub = []
+    for base, _, names in os.walk(os.path.join(main[:-len(".jsonl")], "subagents")) if main else ():
+        for n in names:
+            if n.endswith(".jsonl"):
+                p = os.path.join(base, n)
+                try:
+                    st = os.stat(p)   # through a link: an older session's agents the copy goes on using
+                except OSError:
+                    continue
+                sub.append((st.st_mtime, st.st_size, p))
+    sub.sort(reverse=True)
+    sizes = {p: s for _, s, p in sub}
+    if main:
+        sizes[main] = os.path.getsize(main)
+    out = {k: {} for k in ("programs", "hosts", "secrets", "mounts", "mcp")}
+    seen, read, commands, whole = set(), 0, 0, True
+
+    def note(kind, name, at):
+        got = out[kind].setdefault(name, [0, 0.0])
+        got[0] += 1
+        got[1] = max(got[1], at)
+
+    for i, path in enumerate(files + [p for _, _, p in sub]):
+        if time.monotonic() > until or read >= SCAN_BYTES:
+            whole = False
+            break
+        # Main's share is half of the bound, so that a long main conversation does not hide its agents.
+        budget = SCAN_BYTES // 2 if i == 0 else SCAN_BYTES - read
+        bound = min(until, time.monotonic() + seconds / 2) if i == 0 else until
+        try:
+            lines, n, all_of_it = newest_lines(path, bound, budget, (b'"name":"Bash"', b'"name":"mcp__'))
+        except OSError:
+            whole = False
+            continue
+        read += n
+        whole = whole and all_of_it
+        for line in lines:
+            try:
+                row = json.loads(line)
+                content = row["message"]["content"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            at = stamp(row.get("timestamp"))
+            for block in content if isinstance(content, list) else ():
+                if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("id") in seen:
+                    continue
+                seen.add(block.get("id"))
+                name = str(block.get("name") or "")
+                if name.startswith("mcp__"):
+                    note("mcp", name.split("__")[1], at)
+                    continue
+                cmd = (block.get("input") or {}).get("command")
+                if name != "Bash" or not isinstance(cmd, str):
+                    continue
+                commands += 1
+                programs, hosts, secrets, mounts = read_command(cmd)
+                for x in set(programs):
+                    note("programs", x, at)
+                for user, host in set(hosts):
+                    note("hosts", (user + "@" if user else "") + host, at)
+                for x in set(secrets):
+                    note("secrets", x, at)
+                for x in set(mounts):
+                    note("mounts", x, at)
+    return {**out, "commands": commands, "read": read, "total": sum(sizes.values()), "whole": whole}
+
+
+def stamp(text):
+    try:
+        return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def leaned_on(use, now=None):
+    """What of `used` is worth asking the other machine for: used in the last
+    week, programs twice or more and found here outside the system's own folders."""
+    now = time.time() if now is None else now
+    recent = {k: sorted((n for n, (_, at) in use[k].items() if now - at < RECENT_S), key=lambda n: -use[k][n][0])
+              for k in ("programs", "hosts", "secrets", "mounts", "mcp")}
+    path = shell_path()
+    tools = []
+    for n in recent["programs"]:
+        if use["programs"][n][0] < 2:
+            continue
+        at = shutil.which(n, path=path)
+        if at and not at.startswith(("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/")) and "/plugins/" not in at:
+            tools.append(n)
+    mounted = mounts_here()
+    return {
+        "tools": list(dict.fromkeys([t for t in ("git", "gh") if shutil.which(t, path=path)] + tools))[:ASKED],
+        "hosts": [h for h in recent["hosts"] if h.rpartition("@")[2] not in ("localhost", "127.0.0.1")][:ASKED],
+        "secrets": [k for k in recent["secrets"] if secret_here(k)][:ASKED],
+        "mounts": [m for m in recent["mounts"] if m in mounted][:ASKED],
+        "mcp": recent["mcp"][:ASKED],
+    }
+
+
+# ------------------------------------------------------------------ ssh, without running what its setup runs
+
+
+def ssh_setup(alias, path=None, system="/etc/ssh/ssh_config"):
+    """What ssh's configuration on this machine says of a host, read without
+    running anything: {named, options, runs}. `named`: a `Host` or `Match`
+    pattern other than a bare `*` names it; `runs`: connecting runs a command
+    (`Match exec`, `ProxyCommand`, `KnownHostsCommand`) or goes through a host
+    that must be looked up the same way."""
+    out = {"named": False, "options": {}, "runs": False}
+    options = out["options"]
+
+    def matches(patterns, value):
+        hit = False
+        for p in patterns:
+            if p.startswith("!"):
+                if fnmatch.fnmatchcase(value, p[1:]):
+                    return False
+            elif fnmatch.fnmatchcase(value, p):
+                hit = True
+        return hit
+
+    def names(patterns):
+        return any(p.strip("*") and not p.startswith("!") and fnmatch.fnmatchcase(alias, p) for p in patterns)
+
+    def match(words):
+        """(whether the block may apply, whether that turns on a command)."""
+        asks, i = False, 0
+        while i < len(words):
+            key = words[i].lower()
+            negated, key = key.startswith("!"), key.lstrip("!")
+            if key in ("all", "canonical", "final"):
+                i += 1
+                if key != "all" and not negated:
+                    return False, False
+                continue
+            value = words[i + 1] if i + 1 < len(words) else ""
+            i += 2
+            if key == "exec":
+                asks = True
+            elif key in ("host", "originalhost"):
+                target = alias if key == "originalhost" else options.get("hostname", alias)
+                if matches(value.split(","), target) == negated:
+                    return False, False
+                if not negated and names(value.split(",")):
+                    out["named"] = True
+            elif key == "localuser":
+                if matches(value.split(","), os.environ.get("USER", "")) == negated:
+                    return False, False
+            else:   # user, localnetwork, tagged, version …: rare, and not told here
+                return False, False
+        return True, asks
+
+    def read(file, depth, active):
+        try:
+            with open(file, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return
+        for line in lines:
+            m = re.match(r"\s*([A-Za-z]+)(?:\s*=\s*|\s+)(.*?)\s*$", line)
+            if not m or line.lstrip().startswith("#"):
+                continue
+            key, value = m.group(1).lower(), m.group(2)
+            words = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', value)]
+            if key == "host":
+                active = matches(words, alias)
+                if active and names(words):
+                    out["named"] = True
+            elif key == "match":
+                active, asks = match(words)
+                if active and asks:
+                    out["runs"] = True
+                    active = False   # what it sets holds only as its command answers
+            elif not active:
+                continue
+            elif key == "include" and depth < 16:
+                for w in words:
+                    w = os.path.expanduser(w)
+                    w = w if os.path.isabs(w) else os.path.join(sminos.home_dir(), ".ssh", w)
+                    for name in sorted(glob.glob(w)):
+                        read(name, depth + 1, active)
+            elif key in ("identityfile", "certificatefile"):
+                options.setdefault(key, []).append(value.strip('"'))
+            else:
+                options.setdefault(key, value.strip('"'))
+
+    read(path or os.path.join(sminos.home_dir(), ".ssh", "config"), 0, True)
+    if path is None:
+        read(system, 0, True)
+    if any(str(options.get(k, "none")).lower() != "none" for k in ("proxycommand", "proxyjump", "knownhostscommand")):
+        out["runs"] = True
+    return out
+
+
+_SSH_KEPT = {"hostname": "HostName", "port": "Port", "user": "User", "identitiesonly": "IdentitiesOnly",
+             "identityagent": "IdentityAgent", "hostkeyalias": "HostKeyAlias",
+             "userknownhostsfile": "UserKnownHostsFile", "globalknownhostsfile": "GlobalKnownHostsFile",
+             "hostkeyalgorithms": "HostKeyAlgorithms",
+             "pubkeyacceptedalgorithms": "PubkeyAcceptedAlgorithms", "addressfamily": "AddressFamily",
+             "kexalgorithms": "KexAlgorithms", "ciphers": "Ciphers", "macs": "MACs"}
+
+
+def try_host(name, setup=ssh_setup, timeout=12):
+    """How this machine reaches `[user@]host`, as {"state", "named"}: `ok`;
+    `command` (its setup runs one: not tried); `unknown` (the name leads
+    nowhere); `self` (it is this machine); `key` (it takes no key of this machine); `new` (its host key is
+    not known here, so a session's ssh would stop at the question); `silent`."""
+    user, _, host = name.rpartition("@")
+    got = setup(host)
+    options, named = got["options"], got["named"]
+    if got["runs"]:
+        return {"state": "command", "named": named}
+    if is_here((options.get("hostname") or host).replace("%h", host)):
+        return {"state": "self", "named": named}
+    argv = ["ssh", "-F", "none", "-T", "-x", "-a"]
+    for o in ("BatchMode=yes", "ConnectTimeout=5", "ConnectionAttempts=1", "StrictHostKeyChecking=yes",
+              "UpdateHostKeys=no", "ControlPath=none", "ClearAllForwardings=yes"):
+        argv += ["-o", o]
+    for key, word in _SSH_KEPT.items():
+        value = options.get(key)
+        if key == "user" and user:
+            value = user
+        if key == "hostname" and value:
+            value = value.replace("%h", host)
+        if value:
+            argv += ["-o", "%s=%s" % (word, value)]
+    for key, word in (("identityfile", "IdentityFile"), ("certificatefile", "CertificateFile")):
+        for value in options.get(key, ()):
+            argv += ["-o", "%s=%s" % (word, value)]
+    code, _, err = run_quiet(argv + ["--", host, "true"], timeout)
+    if code != 255 and code is not None:
+        return {"state": "ok", "named": named}
+    low = err.lower()
+    if "could not resolve" in low:
+        state = "unknown"
+    elif "host key verification failed" in low or "no matching host key" in low or "host key is known" in low:
+        state = "ok" if options.get("stricthostkeychecking", "").lower() in ("accept-new", "no", "off") else "new"
+    elif "permission denied" in low or "too many authentication" in low:
+        state = "key"
+    else:
+        state = "silent"
+    return {"state": state, "named": named}
+
+
+def is_here(host):
+    """Whether a host name's address is one of this machine's: an address of another cannot be bound."""
+    try:
+        found = socket.getaddrinfo(host, 22, type=socket.SOCK_DGRAM)
+    except (OSError, UnicodeError):
+        return False
+    for family, kind, proto, _, addr in found[:4]:
+        try:
+            with socket.socket(family, kind, proto) as s:
+                s.bind((addr[0], 0, *addr[2:]))
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def try_hosts(names, timeout=12):
+    return dict(zip(names, each(lambda n: try_host(n, timeout=timeout), names, 24)))
+
+
+def each(fn, items, workers):
+    """fn of each item, `workers` at a time, on threads a process that ends does not wait for (a pool's it does)."""
+    out, left, lock = [None] * len(items), iter(list(enumerate(items))), threading.Lock()
+
+    def go():
+        while True:
+            with lock:
+                i, item = next(left, (None, None))
+            if i is None:
+                return
+            out[i] = fn(item)
+    threads = [threading.Thread(target=go, daemon=True) for _ in range(min(workers, len(items)))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return out
+
+
+# ------------------------------------------------------------------ a machine's facts, asked at both ends
+
+
+def run_quiet(argv, timeout, cwd=None, env=None):
+    """(exit code, stdout, stderr) of a command, None for one that did not end or start."""
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                           timeout=timeout, cwd=cwd, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, "", str(e)
+    return p.returncode, p.stdout, p.stderr
+
+
+def shell_path():
+    """The PATH a session's Bash commands run with here: the newest shell
+    snapshot's (the engine sources one before each command), this process's behind it."""
+    path = os.environ.get("PATH", "")
+    snaps = glob.glob(os.path.join(glob.escape(sminos.config_dir({})), "shell-snapshots", "*.sh"))
+    for snap in sorted(snaps, key=lambda p: -(os.stat(p).st_mtime if os.path.exists(p) else 0))[:3]:
+        try:
+            with open(snap, encoding="utf-8", errors="replace") as f:
+                found = re.findall(r"^export PATH=(.+)$", f.read(), re.M)
+        except OSError:
+            continue
+        if found:
+            first = found[-1].strip().strip("'\"").replace("\\", "")
+            return first + os.pathsep + path
+    return path
+
+
+def rss_of(pids):
+    if not pids:
+        return 0
+    _, out, _ = run_quiet(["ps", "-o", "rss=", "-p", ",".join(str(int(p)) for p in pids)], 10)
+    return sum(int(x) for x in out.split() if x.isdigit()) * 1024
+
+
+def memory():
+    out = {"physical": 0, "swap_used": 0, "pressure": ""}
+    if sys.platform == "darwin":
+        _, text, _ = run_quiet(["sysctl", "-n", "hw.memsize", "kern.memorystatus_vm_pressure_level",
+                                "vm.swapusage"], 10)
+        lines = text.splitlines()
+        if len(lines) >= 3:
+            out["physical"] = int(lines[0])
+            out["pressure"] = {"1": "", "2": "warning", "4": "critical"}.get(lines[1].strip(), "")
+            m = re.search(r"used = ([\d.,]+)M", lines[2])
+            out["swap_used"] = int(float(m.group(1).replace(",", ".")) * (1 << 20)) if m else 0
+    else:
+        with open("/proc/meminfo") as f:
+            info = {k: int(v.split()[0]) * 1024 for k, v in (ln.split(":", 1) for ln in f if ":" in ln)}
+        out["physical"] = info.get("MemTotal", 0)
+        out["swap_used"] = info.get("SwapTotal", 0) - info.get("SwapFree", 0)
+        if out["physical"] and info.get("MemAvailable", out["physical"]) < out["physical"] * 0.08:
+            out["pressure"] = "warning"
+    return out
+
+
+def claude_sessions():
+    pids = [r["pid"] for r in sminos.peer_records() if sminos.peer_running(r) and not sminos.engine_spare(r)]
+    return {"count": len(pids), "rss": rss_of(pids)}
+
+
+def disk_of(path):
+    """Free and whole size of the disk a path is or would be on."""
+    at = os.path.abspath(path)
+    while not os.path.exists(at) and at != os.path.dirname(at):
+        at = os.path.dirname(at)
+    st = os.statvfs(at)
+    return {"free": st.f_bavail * st.f_frsize, "size": st.f_blocks * st.f_frsize, "device": os.stat(at).st_dev}
+
+
+def claude_config():
+    """Claude Code's own config file, {} where it has never run."""
+    trust = sminos.sibling_module("sminos_trust")
+    path = trust.config_file({})
+    return trust.read_config(path) if os.path.lexists(path) else {}
+
+
+def trusted(place, projects):
+    """Whether Claude Code was told to trust a folder, as it looks: the main
+    checkout's entry, else the folder's own or one above it up to its top."""
+    def yes(p):
+        entry = projects.get(p)
+        return isinstance(entry, dict) and entry.get("hasTrustDialogAccepted") is True
+    for p in dict.fromkeys([place["path"], os.path.realpath(place["path"])]):
+        top = place.get("top") or ""
+        while True:
+            if yes(p):
+                return True
+            if p == top or p == os.path.dirname(p):
+                break
+            p = os.path.dirname(p)
+    main = place.get("main") or ""
+    return bool(main) and (yes(main) or yes(os.path.realpath(main)))
+
+
+def settings_here():
+    try:
+        d = sminos.json_at(os.path.join(sminos.config_dir({}), "settings.json"))
+    except (OSError, ValueError):
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def plugins(settings=None):
+    """{plugin: version} of what the user's settings switch on."""
+    enabled = (settings if settings is not None else settings_here()).get("enabledPlugins") or {}
+    try:
+        held = sminos.json_at(os.path.join(sminos.config_dir({}), "plugins", "installed_plugins.json"))["plugins"]
+    except (OSError, ValueError, KeyError, TypeError):
+        held = {}
+    out = {}
+    for name, on in enabled.items():
+        entries = [e for e in held.get(name) or () if isinstance(e, dict) and e.get("scope") == "user"]
+        if on is True and entries:
+            out[name] = str(entries[-1].get("version") or "")
+    return out
+
+
+def route(settings, config):
+    """How model requests leave this machine, no secret in it: `via` the
+    host of a gateway (`this machine` for one on it) or the provider, and a hash of
+    the account signed in, which tells two ends apart and nothing more."""
+    env = {**{k: v for k, v in os.environ.items() if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))},
+           **{k: v for k, v in (settings.get("env") or {}).items() if isinstance(v, str)}}
+    via = "Anthropic"
+    m = re.match(r"[a-z]+://(?:[^/@]*@)?(\[[^\]]*\]|[^/:]+)", env.get("ANTHROPIC_BASE_URL") or "")
+    if m:
+        via = "this machine" if m.group(1) in ("127.0.0.1", "localhost", "[::1]") else m.group(1)
+    for key, name in (("CLAUDE_CODE_USE_BEDROCK", "Bedrock"), ("CLAUDE_CODE_USE_VERTEX", "Vertex")):
+        if env.get(key) not in (None, "", "0", "false"):
+            via = name
+    account = config.get("oauthAccount") if isinstance(config.get("oauthAccount"), dict) else {}
+    ident = "%s/%s" % (account.get("accountUuid") or "", account.get("organizationUuid") or "")
+    return {"via": via, "gateway": bool(m), "account":
+            hashlib.sha256(("sminos-move:" + ident).encode()).hexdigest()[:16] if ident != "/" else ""}
+
+
+def mcp_servers(config, dirs):
+    names = set(config.get("mcpServers") or {})
+    for d in dirs:
+        names |= set(((config.get("projects") or {}).get(d) or {}).get("mcpServers") or {})
+        try:
+            names |= set(sminos.json_at(os.path.join(d, ".mcp.json")).get("mcpServers") or {})
+        except (OSError, ValueError, AttributeError):
+            pass
+    return sorted(names)
+
+
+def secret_here(key):
+    base = os.path.join(sminos.home_dir(), ".config", "claude-secrets")
+    return any(key in names for _, _, names in os.walk(base))
+
+
+def mounts_here():
+    _, out, _ = run_quiet(["mount"], 10)
+    points = {m.group(1) for ln in out.splitlines() if (m := re.search(r" on (/.+?) (?:\(|type )", ln))}
+    return {p for p in points if p.startswith(("/Volumes/", "/mnt/", "/media/"))}
+
+
+def keychain_shut():
+    """A shell opened by ssh on a Mac cannot open the login keychain, which a
+    session there can: a sign-in kept in it reads as none."""
+    return sys.platform == "darwin" and bool(os.environ.get("SSH_CONNECTION"))
+
+
+def gh_signed_in():
+    """Whether `gh` has an account here; None where its token is in a keychain this shell cannot open."""
+    if run_quiet(["gh", "auth", "status"], 20, env={**os.environ, "PATH": shell_path()})[0] == 0:
+        return True
+    try:
+        base = os.environ.get("GH_CONFIG_DIR") or os.path.join(sminos.home_dir(), ".config", "gh")
+        with open(os.path.join(base, "hosts.yml"), encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return False
+    kept_there = re.search(r"^\s+user:\s*\S", text, re.M) and "oauth_token:" not in text
+    return None if keychain_shut() and kept_there else False
+
+
+def sminos_version():
+    return str(sminos.sibling_module("sminos_hublog").desk().get("sminos") or "")
+
+
+def move_version():
+    """The form of the journal and the far verbs, which both ends must share."""
+    return sminos.sibling_module("sminos_move_journal").MOVE_V
+
+
+def parts_here():
+    return sminos.sibling_module("sminos_move_worker").load_parts()
+
+
+def takes(facts):
+    """Whether this machine can be the session's home, from what `home.check` found at its present one."""
+    try:
+        return part_of(parts_here(), "home", "check_there")(facts)
+    except (Missing, NotImplementedError) as e:
+        return {"missing": str(e)}
+
+
+def trial(req):
+    """A throwaway session started and held here (`gate.prove`), for a caller at the other end of ssh: asked of this
+    machine's `daemon run` and waited for, since a Claude daemon first started from ssh's shell would run without the
+    login keychain (D2). It takes itself away whether or not somebody still waits."""
+    try:
+        part_of(parts_here(), "gate", "prove")
+    except Missing as e:
+        return {"missing": str(e)}
+    J = sminos.sibling_module("sminos_move_journal")
+    folder, name = trials(), os.urandom(8).hex()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    J.put(os.path.join(folder, name + ".json"), {"req": req, "at": time.time()}, durable=False)
+    J.nudge()
+    ends = time.monotonic() + LIMIT
+    taken = time.monotonic() + TRIAL_TAKEN
+    try:
+        while time.monotonic() < ends:
+            got = J.get(os.path.join(folder, name + ".said"))
+            if got is not None:
+                return got
+            if time.monotonic() > taken and os.path.exists(os.path.join(folder, name + ".json")):
+                return {"holds": False, "why": "the sminos daemon there did not take the trial up"}
+            time.sleep(0.1)
+        return {"holds": False, "why": "it did not end within %d s" % LIMIT}
+    finally:
+        for end in (".json", ".said"):
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(folder, name + end))
+
+
+def trials():
+    return os.path.join(sminos.root(), "moves", "trials")
+
+
+def trials_due(say=None):
+    """`daemon run`'s part of it: each trial asked for gets a process of its own, once. What was left there goes."""
+    for name in sorted(os.listdir(trials())) if os.path.isdir(trials()) else ():
+        path = os.path.join(trials(), name)
+        with contextlib.suppress(OSError):
+            if time.time() - os.stat(path).st_mtime > 600:
+                os.unlink(path)
+            elif name.endswith(".json"):
+                os.rename(path, path[:-5] + ".taken")
+                try:
+                    subprocess.Popen([sys.executable, os.path.realpath(__file__), "trial", path[:-5]], start_new_session=True,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError as e:
+                    if say:
+                        say("move: a trial session could not be started: %s" % e)
+
+
+def tried(req):
+    """The trial itself, in the first of `cwds` that is a folder here: the session's own comes with the move, so before
+    it, its repository's main checkout."""
+    cwd = next((d for d in req.get("cwds") or () if isinstance(d, str) and os.path.isdir(d)), None)
+    if cwd is None:
+        return {"holds": None, "why": "none of the session's folders is there yet"}
+    barred = may_run(req.get("options"))   # nothing starts on a machine whose own policy does not let it
+    if barred:
+        return {"holds": None, "refusals": [{"code": "policy", "text": t} for t in barred]}
+    try:
+        return part_of(parts_here(), "gate", "prove")(cwd, req.get("options") or {})
+    except Exception as e:  # noqa: BLE001 — the other end reads a sentence, whatever broke
+        return {"holds": False, "why": sentence(e)}
+
+
+def main(argv):
+    """`trial <request>`: as trials_due starts it."""
+    J = sminos.sibling_module("sminos_move_journal")
+    asked = argv[1] + ".taken"
+    said = tried((J.get(asked) or {}).get("req") or {})
+    os.unlink(asked)
+    J.put(argv[1] + ".said", said, durable=False)
+
+
+def there(req):
+    """The destination's answer about itself: what it is always, unless
+    `req["only"]` names parts, and what it was asked for: `paths` (free disk),
+    `trust` ([{path, top, main}]), `hosts`, `tools`, `secrets`, `mounts`, `dirs` (their
+    MCP servers), `prove` (trial), `takes` (home.check's facts). A part that could not be read is named in `unread`."""
+    began = time.time()
+    req = req if isinstance(req, dict) else {}
+    settings = settings_here()
+    config = {}
+    out = {"unread": {}}
+    try:
+        config = claude_config()
+    except Exception as e:  # noqa: BLE001 — its readers answer from what is left
+        out["unread"]["config"] = sentence(e)
+    policy = sminos.sibling_module("sminos_policy")
+    paths = [p for p in req.get("paths") or () if isinstance(p, str)] or [sminos.home_dir()]
+    path = shell_path()
+
+    def signed_in():
+        _, text, _ = run_quiet(["claude", "auth", "status"], 30, cwd=sminos.home_dir())
+        try:
+            yes = json.loads(text).get("loggedIn") is True
+        except (ValueError, AttributeError):
+            raise RuntimeError("`claude auth status` gave no answer")
+        return True if yes else None if keychain_shut() and config.get("oauthAccount") else False
+
+    def tools():
+        return {t: bool(shutil.which(t, path=path)) for t in req["tools"][:ASKED] if isinstance(t, str)}
+
+    def identity():
+        ident = sminos.sibling_module("sminos_rl10").cutover() or {}
+        return {"machine": sminos.host_name(), "ref": str(ident.get("ref") or ""), "org": str(ident.get("org") or "")}
+
+    looks = {
+        "identity": identity,
+        "move_v": move_version,
+        "sminos": sminos_version,
+        "claude": lambda: (re.match(r"[\d.]+", run_quiet(["claude", "--version"], 30)[1]) or [""])[0],
+        "signed_in": signed_in,
+        "daemon": lambda: sminos.sibling_module("sminos_agent_threads").daemon_runs(),
+        "policy": policy.machine_policy,
+        "disk": lambda: {p: disk_of(p) for p in paths[:ASKED]},
+        "memory": memory,
+        "sessions": claude_sessions,
+        "plugins": lambda: plugins(settings),
+        "route": lambda: route(settings, config),
+        "mcp": lambda: mcp_servers(config, [d for d in req.get("dirs") or () if isinstance(d, str)]),
+    }
+    asked = {
+        "trust": lambda: {t["path"]: trusted(t, config.get("projects") or {}) for t in req["trust"][:ASKED]},
+        "hosts": lambda: try_hosts([h for h in req["hosts"][:ASKED] if isinstance(h, str)]),
+        "tools": tools,
+        "gh": gh_signed_in,
+        "secrets": lambda: {k: secret_here(k) for k in req["secrets"][:ASKED] if isinstance(k, str)},
+        "mounts": lambda: {m: m in mounts_here() for m in req["mounts"][:ASKED]},
+        "prove": lambda: trial(req["prove"]),
+        "takes": lambda: takes(req["takes"]),
+    }
+    only = req.get("only")
+    wanted = {k: fn for k, fn in looks.items() if only is None or k in only}
+    wanted.update((k, fn) for k, fn in asked.items() if req.get(k))
+    names = list(wanted)
+
+    def one(name):
+        try:
+            return "", wanted[name]()
+        except Exception as e:  # noqa: BLE001 — each part's failure is its own
+            return sentence(e), None
+    for name, (why, value) in zip(names, each(one, names, 12)):
+        if why:
+            out["unread"][name] = why
+        elif name == "identity":
+            out.update(value)
+        else:
+            out[name] = value
+    out.update(home=sminos.home_dir(), uid=os.getuid(), os=sys.platform, clock=[began, time.time()])
+    return out
+
+
+# ------------------------------------------------------------------ the judgement
+
+
+class Findings:
+    def __init__(self):
+        self.refusals, self.warnings, self.differs = [], [], []
+
+    def refuse(self, code, text):
+        self._add(self.refusals, code, text)
+
+    def warn(self, code, text):
+        self._add(self.warnings, code, text)
+
+    def differ(self, text):
+        if text not in self.differs:
+            self.differs.append(text)
+
+    @staticmethod
+    def _add(where, code, text):
+        if not any(f["text"] == text for f in where):
+            where.append({"code": code, "text": text})
+
+    def fold(self, part, got):
+        """A part's findings: sentences, or {"code", "text"}."""
+        got = got if isinstance(got, dict) else {}
+        for key, add in (("refusals", self.refuse), ("warnings", self.warn)):
+            for f in got.get(key) or ():
+                if isinstance(f, dict):
+                    add(str(f.get("code") or part), str(f.get("text") or f.get("why") or f.get("code") or ""))
+                else:
+                    add(part, str(f))
+        for text in got.get("differs") or ():
+            self.differ(str(text))
+
+
+def skew_of(began, ended, clock):
+    """How far the other clock is from this one, as near 0 as what was seen
+    allows: its two readings were taken between this one's two."""
+    low, high = clock[1] - ended, clock[0] - began
+    return low if low > 0 else high if high < 0 else 0.0
+
+
+def judge_clock(f, to, there_, began, ended):
+    if not there_.get("clock"):
+        return
+    skew = skew_of(began, ended, there_["clock"])
+    if abs(skew) <= SKEW_WARN:
+        return
+    (f.refuse if abs(skew) > SKEW_REFUSE else f.warn)(
+        "clock", "%s's clock is %s %s: messages of two machines are put in order by their clocks, so some would seem "
+        "to come before what they answer. Set it by the network's time." % (
+            to, span(abs(skew)), "ahead" if skew > 0 else "behind"))
+
+
+def judge_disk(f, to, there_, need, left=DISK_LEFT):
+    """Refused where a disk there would be left with less than `left`, or than a tenth of a small one, by what of the cargo
+    comes to it: `need`, {its number, as text: bytes}."""
+    for path, d in {str(v["device"]): (p, v) for p, v in reversed((there_.get("disk") or {}).items())}.values():
+        floor, comes = min(left, d["size"] // 10), need.get(str(d["device"]), 0)
+        if d["free"] - comes < floor:
+            f.refuse("disk", "%s has %s free on the disk of %s, and the session needs %s there with %s to spare." % (
+                to, size(d["free"]), path, size(comes), size(floor)))
+
+
+def judge_policy(f, to, there_, mode=None):
+    """`mode`: the session's; None where it is not asked about here, since who looked at the session says that it is not known."""
+    policy = there_.get("policy")
+    if "policy" in (there_.get("unread") or {}):
+        return   # said with what else it could not say
+    if not isinstance(policy, dict):
+        return f.refuse("policy", "What %s allows from other machines could not be told." % to)
+    if policy.get("read_only"):
+        f.refuse("read-only", "%s takes nothing from other machines (its policy is read-only)." % to)
+    modes = sminos.PERMISSION_MODES
+    ceiling = policy.get("ceiling")
+    if ceiling not in modes:
+        f.refuse("ceiling", "Which permission mode %s allows from other machines at most could not be told (%s)." % (to, ceiling))
+    elif mode is not None and mode not in modes:
+        f.refuse("mode", "The session's permission mode (%s) is none that %s can hold to what it allows from other machines." % (
+            mode or "unknown", to))
+    elif mode is not None and modes.index(mode) > modes.index(ceiling):
+        f.refuse("ceiling", "The session runs in %s mode, and %s allows at most %s from other machines." % (
+            mode, to, ceiling))
+
+
+def may_run(options):
+    """At the destination, right before the engine is started: [sentence] on what this machine's policy, as it is now, does
+    not let a session of these options do."""
+    f = Findings()
+    judge_policy(f, sminos.host_name(), {"policy": sminos.sibling_module("sminos_policy").machine_policy()},
+                 (options or {}).get("permission_mode") or "")
+    return [r["text"] for r in f.refusals]
+
+
+def judge_there(f, to, mine, there_, options):
+    """What the machine itself, whatever the session used, allows and changes."""
+    if there_.get("move_v") != move_version():
+        f.refuse("version", "The sminos on %s (%s) moves sessions in another way than this one (%s): update both." % (
+            to, there_.get("sminos") or "unknown", sminos_version()))
+    if there_.get("home") != mine["home"]:
+        f.refuse("home", "The home folder is %s here and %s on %s: a session names its files by their whole path." % (
+            mine["home"], there_.get("home"), to))
+    if there_.get("uid") != mine["uid"]:
+        f.refuse("uid", "The user has another number on %s (%s, here %s), and Claude Code's temporary folder is named "
+                 "by it." % (to, there_.get("uid"), mine["uid"]))
+    if there_.get("daemon") is False:
+        f.refuse("daemon", "No sminos daemon runs on %s: `sminos daemon install` there." % to)
+    if there_.get("signed_in") is False:   # None: a keychain this look could not open
+        f.refuse("signed-in", "Claude Code is not signed in on %s." % to)
+    for path, yes in (there_.get("trust") or {}).items():
+        if not yes:
+            f.refuse("trust", "Claude Code on %s was not told to trust %s: open it there once, in that folder or its "
+                     "repository's main checkout, and say yes." % (to, short_path(path, mine["home"])))
+    judge_policy(f, to, there_, options.get("permission_mode"))
+    here_v, there_v = numbers(mine["version"]), numbers(there_.get("claude"))
+    if there_v and here_v and there_v < here_v:
+        f.warn("claude", "Claude Code on %s is older (%s, the session runs %s): update it first if you can." % (
+            to, there_["claude"], mine["version"]))
+    elif there_v and here_v and there_v > here_v:
+        f.differ("Claude Code is %s here; the session ran under %s before." % (there_["claude"], mine["version"]))
+    if there_.get("os") != mine["os"]:
+        f.differ("This machine runs %s, the old one %s." % (os_name(there_.get("os")), os_name(mine["os"])))
+    judge_memory(f, to, there_, mine["rss"])
+
+
+def judge_memory(f, to, there_, rss):
+    mem, running = there_.get("memory") or {}, there_.get("sessions") or {}
+    physical = mem.get("physical") or 0
+    tight = mem.get("pressure") or mem.get("swap_used", 0) > physical / 4 or \
+        running.get("rss", 0) + rss > physical * 0.6
+    if physical and tight:
+        f.warn("memory", "%s is short of memory: %d Claude sessions use %s of its %s, %s is swapped out%s. This session "
+               "takes about %s." % (to, running.get("count", 0), size(running.get("rss", 0)), size(physical, 1 << 30),
+                              size(mem.get("swap_used", 0)),
+                              ", and the system reports pressure (%s)" % mem["pressure"] if mem.get("pressure") else "",
+                              size(rss or 300 * 10 ** 6)))
+
+
+def judge_cache(f, to, mine, there_):
+    """The prompt cache is kept for one account: what the first request may cost."""
+    a, b = mine.get("route") or {}, there_.get("route") or {}
+    if not mine["context"] or not a or not b:
+        return
+    if a["gateway"] or b["gateway"]:
+        if a == b and a["via"] != "this machine":
+            return
+        why = "which account the gateway there uses cannot be seen from here"
+    elif a["via"] == b["via"] and a["account"] and a["account"] == b["account"]:
+        return
+    else:
+        why = "the two machines use different accounts"
+    f.warn("cache", "Its first request there may be charged in full (about %s tokens), and that of each agent at work: "
+           "the prompt cache is kept for one account, and %s." % ("{:,}".format(round(mine["context"], -3)), why))
+
+
+def judge_plugins(f, to, mine, there_, use):
+    a, b = mine.get("plugins") or {}, there_.get("plugins") or {}
+    if there_.get("plugins") is None:
+        return
+    gone = sorted(n.split("@")[0] for n in a if n not in b)
+    if gone:
+        f.warn("plugins", "%s lacks %s the session has here: %s." % (
+            to, "a plugin" if len(gone) == 1 else "plugins", some(gone)))
+        f.differ("%s not installed here: %s." % ("A plugin the session had is" if len(gone) == 1 else
+                                                 "Plugins the session had are", some(gone)))
+    other = sorted("%s %s (was %s)" % (n.split("@")[0], b[n], a[n]) for n in a if n in b and a[n] != b[n])
+    if other:
+        f.differ("Plugins of another version here: %s." % some(other))
+    lost = sorted(set(use.get("mcp") or ()) & set(mine.get("mcp") or ()) - set(there_.get("mcp") or ()))
+    if lost:
+        f.warn("mcp", "%s has not set up %s: %s." % (to, "an MCP server the session uses" if len(lost) == 1 else
+                                                     "MCP servers the session uses", some(lost)))
+        f.differ("MCP servers the session used that are not set up here: %s." % some(lost))
+
+
+def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host=""):
+    """What the session used and would miss there. `local`: this machine's
+    own tries of the hosts that did not do there: what is no better here is
+    no loss of the move's, and a host that merely does not answer there is one
+    only if it answers here (it may be switched off)."""
+    tools = got.get("tools") or {}
+    gone = [t for t in asked["tools"] if tools.get(t) is False]
+    if gone:
+        f.warn("tools", "Not installed on %s: %s." % (to, some(gone)))
+        f.differ("Programs the session used that are not installed here: %s." % some(gone))
+    if gh_lost:
+        f.warn("gh", "`gh` is not signed in on %s, so pull requests and pushes over https fail there." % to)
+        f.differ("`gh` is not signed in here.")
+    kinds, itself = {"unknown": [], "key": [], "new": [], "silent": [], "command": []}, []
+    for h, r in (got.get("hosts") or {}).items():
+        state = r.get("state")
+        host = h.rpartition("@")[2]
+        if state == "ok":
+            continue
+        if state == "self" or (link_host and host == link_host.rpartition("@")[2]):
+            itself.append(host)
+            continue
+        at_home = (local.get(h) or {}).get("state")
+        if state != "command" and at_home == state or state == "silent" and at_home != "ok":
+            continue
+        kinds.setdefault(state, []).append(h)
+    if itself:
+        f.differ("%s led to this machine: run such commands here, without ssh." % some("`ssh %s`" % h for h in itself))
+    order = lambda names: some(sorted(names, key=lambda n: -use["hosts"].get(n, [0])[0]))  # noqa: E731
+    for state, there_text, here_text in (
+            ("unknown", "%s does not know these ssh hosts the session uses: %s.",
+             "ssh hosts the session used that this machine does not know: %s."),
+            ("key", "These ssh hosts take no key of %s: %s.", "ssh hosts that take no key of this machine: %s."),
+            ("new", "%s has not met these ssh hosts, and its first connection stops at the host key: %s.",
+             "ssh hosts whose key this machine does not know yet: %s."),
+            ("silent", "These ssh hosts answer here and not from %s: %s.",
+             "ssh hosts that answered the old machine and not this one: %s.")):
+        if kinds[state]:
+            f.warn("ssh", there_text % (to, order(kinds[state])))
+            f.differ(here_text % order(kinds[state]))
+    if kinds["command"]:
+        f.warn("ssh-untried", "Not tried from %s, since connecting runs a command there that may start a machine: "
+               "%s." % (to, order(kinds["command"])))
+    for key, one, many in (("secrets", "a stored secret", "stored secrets"),
+                           ("mounts", "a network folder", "network folders")):
+        gone = [n for n, yes in (got.get(key) or {}).items() if not yes]
+        if gone:
+            f.warn(key, "%s lacks %s the session uses: %s." % (to, one if len(gone) == 1 else many, some(gone)))
+            f.differ("%s the session used and this machine lacks: %s." % (many[0].upper() + many[1:], some(gone)))
+
+
+# ------------------------------------------------------------------ the check
+
+
+def judge_back(f, to, rest, looked, back):
+    """What goes on running here needs a way back: it is followed from there. `looked`: the look at which commands do."""
+    if back:
+        return
+    running = (looked[1] if looked[0] == "ok" else {}).get("commands") or ()
+    if running:
+        f.refuse("back", "%d background command%s of the session run%s here and would go on, and %s cannot reach this machine by ssh to "
+                 "follow %s: %s. Let %s end first, or name a way back with `--ssh-back <host>`." % (
+                     len(running), *(("", "s") if len(running) == 1 else ("s", "")), to, "it" if len(running) == 1 else "them",
+                     some(("\u201c%s\u201d" % command_name(c) for c in running), 5), "it" if len(running) == 1 else "them"))
+    elif looked[0] != "ok" and rest.get("can_rest"):
+        f.refuse("back", "Which background commands of the session run here could not be told%s, and %s cannot reach this machine by "
+                 "ssh to follow them: name a way back with `--ssh-back <host>`, or try again." % (
+                     " (%s)" % looked[1].rstrip(".") if len(looked) > 1 else " in time", to))
+    else:
+        f.warn("back", "%s cannot reach this machine by ssh: files that stay here cannot be read from there, and the session can "
+               "only move while no background command of its own runs. `--ssh-back <host>` names a way." % to)
+
+
+def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back=""):
+    """`back`: the ssh name by which the other machine reaches this one, "" where none does."""
+    looks = Looks(limit, say)
+    f = Findings()
+    mine = here(session)
+    settings = settings_here()
+    try:
+        config = claude_config()
+    except Exception:  # noqa: BLE001 — only what it would have compared is lost
+        config = {}
+    places = trust_places(mine["dirs"])
+    mine.update(route=route(settings, config), plugins=plugins(settings), mcp=mcp_servers(config, mine["dirs"]))
+
+    def ask():
+        began = time.time()
+        tmp = "/private/tmp" if mine["os"] == "darwin" else "/tmp"
+        got = link.call("facts", {"paths": [mine["home"], tmp, *mine["dirs"]], "trust": places, "dirs": mine["dirs"]},
+                        looks.left())
+        return began, time.time(), got
+
+    def leaned():
+        use = looks.value("used")
+        asked = leaned_on(use)
+        got = link.call("facts", {"only": [], **asked, "gh": True}, looks.left())
+        odd = [h for h, r in (got.get("hosts") or {}).items() if r.get("state") not in ("ok", "command", "self")]
+        local = try_hosts(odd, timeout=min(12, max(1, looks.left())))
+        return asked, got, local, got.get("gh") is False and gh_signed_in() is not False
+
+    def there_says(verb, req):
+        got = link.call("facts", {"only": [], verb: req}, looks.left())
+        said = got.get(verb)
+        if not isinstance(said, dict):
+            raise RuntimeError((got.get("unread") or {}).get(verb) or "no answer")
+        if said.get("missing"):
+            raise Missing("%s at %s" % (said["missing"], to))
+        return said
+
+    def gate():
+        cwds = [d for p in places for d in (p["path"], p["main"]) if d]
+        return there_says("prove", {"cwds": cwds, "options": options_of(looks.value("rest"))})
+
+    def home_there():
+        facts = looks.value("home").get("facts")
+        return there_says("takes", facts) if facts else {}
+
+    looks.start("there", ask)
+    looks.start("home", lambda: part_of(parts, "home", "check")(session, to))
+    looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
+    looks.start("home_there", home_there)
+    looks.start("cargo", lambda: part_of(parts, "cargo", "plan")(session, link, folders))
+    looks.start("gate", gate)
+    looks.start("running", lambda: part_of(parts, "rest", "running")(session))
+    looks.start("used", lambda: used(session, min(SCAN_S, limit / 3), mine["transcript"]))
+    looks.start("leaned", leaned)
+    got = looks.settle()
+    value = {n: g[1] for n, g in got.items() if g[0] == "ok"}
+
+    for name, what in NEEDED.items():
+        state = got[name]
+        if name == "home_there" and got["home"][0] != "ok":
+            continue   # it rests on that one, which is said
+        if state[0] == "missing":
+            f.refuse("part", "This sminos cannot move sessions yet: %s." % state[1])
+        elif state[0] == "failed":
+            f.refuse(name, "%s could not be looked at: %s" % (what[0].upper() + what[1:], state[1]) + end_of(state[1]))
+        elif state[0] == "late" and not (name in ("home_there", "gate") and got["there"][0] != "ok"):
+            f.refuse(name, "%s was not looked at within %s: try again." % (what[0].upper() + what[1:], span(limit)))
+    can_rest = (value.get("rest") or {}).get("can_rest")
+    for name, what in OPTIONAL.items():
+        if got[name][0] != "ok" and not (name == "leaned" and got["used"][0] != "ok") and not (
+                name == "running" and not (back and can_rest)):   # judge_back's, or said with what the session is doing
+            f.warn(name, "It could not be told %s%s" % (
+                what, " in time." if got[name][0] == "late" else ": %s" % got[name][1] + end_of(got[name][1])))
+
+    for name in ("home", "home_there", "rest", "cargo", "gate"):
+        f.fold(name, value.get(name))
+    proved = value.get("gate")
+    if isinstance(proved, dict) and proved.get("holds") is None and not proved.get("refusals"):
+        # No refusal: the session itself is held to the same proof there before anything is decided.
+        f.warn("gate", "No trial session could be started on %s: %s" % (to, proved.get("why") or "no reason given")
+               + end_of(proved.get("why") or "given"))
+    if isinstance(proved, dict) and proved.get("holds") is False and not proved.get("refusals"):
+        f.refuse("gate", "A trial session on %s was not held back as a moved one must be: %s" % (
+            to, proved.get("why") or "no reason given") + end_of(proved.get("why") or "given"))
+    options = options_of(value.get("rest"))
+    cargo = cargo_of(value.get("cargo"))
+    facts = {"session": session, "name": mine["name"], "from": mine["machine"], "to": to, "here": mine,
+             "seconds": round(limit - looks.left(), 1), "rest": value.get("rest"), "running": value.get("running")}
+    judge_back(f, to, value.get("rest") or {}, got["running"], back)
+    if "there" in value:
+        began, ended, far = value["there"]
+        facts["there"] = far_machine = far
+        judge_there(f, to, mine, far, options)
+        judge_clock(f, to, far, began, ended)
+        judge_disk(f, to, far, cargo["need"])
+        judge_plugins(f, to, mine, far, value.get("used") or {})
+        for name, why in (far.get("unread") or {}).items():
+            needed = name in ("identity", "policy", "disk", "daemon", "move_v", "trust", "config")
+            (f.refuse if needed else f.warn)("there", "%s could not say its %s: %s" % (to, name.replace("_", " "), why) + end_of(why))
+    if "used" in value:
+        use = value["used"]
+        facts["used"] = {k: use[k] for k in ("commands", "read", "total", "whole")}
+        if not use["whole"] and use["commands"] < 1000:   # a few thousand of the newest tell what it uses
+            facts["used_cut"] = "Only its newest %d commands were looked through." % use["commands"]
+        if "leaned" in value:
+            asked, far, local, gh_lost = value["leaned"]
+            facts["leaned"] = {"asked": asked, "there": far, "here": local}
+            judge_leaned(f, to, asked, far, use, local, gh_lost, getattr(link, "host", ""))
+    if "there" in value:
+        judge_cache(f, to, mine, far_machine)
+    return {"refusals": f.refusals, "warnings": f.warnings, "differs": f.differs, "cargo": cargo, "facts": facts}
+
+
+def options_of(rest):
+    got = rest.get("options") if isinstance(rest, dict) else None
+    return got if isinstance(got, dict) else {}
+
+
+def cargo_of(plan):
+    """The plan's items with their sizes, whichever words the part used, largest first."""
+    plan = plan if isinstance(plan, dict) else {}
+    items = []
+    for it in plan.get("items") or ():
+        if isinstance(it, dict):
+            items.append({"what": str(it.get("what") or it.get("label") or it.get("kind") or it.get("path") or "files"),
+                          "path": str(it.get("path") or ""), "bytes": int(it.get("bytes") or it.get("size") or 0),
+                          "files": int(it.get("files") or 0)})
+    total = plan.get("bytes") if isinstance(plan.get("bytes"), int) else sum(i["bytes"] for i in items)
+    left = [str(x.get("text") or x.get("path") or x) if isinstance(x, dict) else str(x) for x in plan.get("left") or ()]
+    return {"bytes": total, "files": sum(i["files"] for i in items),
+            "items": sorted(items, key=lambda i: -i["bytes"]), "left": left, "large": plan.get("large") or [],
+            "need": plan.get("need") if isinstance(plan.get("need"), dict) else {},
+            "seconds": plan.get("seconds") if isinstance(plan.get("seconds"), (int, float)) else None}
+
+
+def insisted(link, body, looks):
+    """The other machine's facts, asked for as long as the looks may take: a link that is gone for a moment is no answer."""
+    while True:
+        try:
+            return link.call("facts", body, looks.left())
+        except Exception as e:  # noqa: BLE001 — told by name: whose class it is depends on how this was loaded
+            if type(e).__name__ != "NoRoute" or looks.left() < 5:
+                raise
+        time.sleep(2)
+
+
+def again(session, op, link, parts):
+    """What must be true once more at the cut, as refusals alone: the
+    session's owners, access, lane and openness (home.check), and that the other
+    machine still takes it, by the facts as they are now (home.check_there) and in
+    the mode it is in now, and has room for what is still written. Asked first as
+    the move begins, while the session works on and costs nothing by waiting: as
+    long as the check itself, then, since a machine short of memory was measured
+    to take half a minute for a new connection alone."""
+    rec = sminos.sibling_module("sminos_move_journal").read(op) or {}
+    looks = Looks(LIMIT if rec.get("state") == "checking" else AGAIN_S)
+    f = Findings()
+    to = (rec.get("peer") or {}).get("machine") or link.host
+    looks.start("home", lambda: part_of(parts, "home", "check")(session, to, op))
+
+    def home_there():
+        facts = looks.value("home").get("facts")
+        got = insisted(link, {"only": [], "takes": facts}, looks) if facts else {"takes": {}}
+        if not isinstance(got.get("takes"), dict):
+            raise RuntimeError((got.get("unread") or {}).get("takes") or "no answer")
+        if got["takes"].get("missing"):
+            raise Missing("%s at %s" % (got["takes"]["missing"], to))
+        ref = (rec.get("peer") or {}).get("ref")
+        if facts and ref and (facts.get("to") or {}).get("ref") != ref:
+            raise RuntimeError("it is not the machine this move began with: its enrollment changed")
+        return got["takes"]
+    looks.start("home_there", home_there)
+    looks.start("there", lambda: insisted(link, {"only": ["policy", "disk", "daemon"]}, looks))
+    looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
+    got = looks.settle()
+    for name, state in got.items():
+        if name == "rest":
+            continue   # for the mode alone, which the other machine judges itself before it starts anything (may_run)
+        if name == "home_there" and got["home"][0] != "ok":
+            continue   # it rests on that one, which is said
+        if state[0] == "missing":
+            f.refuse("part", "This sminos cannot move sessions yet: %s." % state[1])
+        elif state[0] != "ok":
+            f.refuse(name, "%s could not be looked at again before the cut%s." % (
+                NEEDED[name][0].upper() + NEEDED[name][1:],
+                ": " + state[1].rstrip(".") if state[0] == "failed" else ""))
+    if got["home"][0] == "ok":
+        f.fold("home", got["home"][1])
+    if got["home_there"][0] == "ok":
+        f.fold("home_there", got["home_there"][1])
+    if got["there"][0] == "ok":
+        far = got["there"][1]
+        for name, why in (far.get("unread") or {}).items():
+            if name in ("policy", "disk", "daemon"):
+                f.refuse("there", "%s could not say its %s: %s" % (to, name, why) + end_of(why))
+        judge_policy(f, to, far, options_of(got["rest"][1] if got["rest"][0] == "ok" else None).get("permission_mode"))
+        judge_disk(f, to, far, {}, left=DISK_LEFT_AGAIN)
+        if far.get("daemon") is False:
+            f.refuse("daemon", "The sminos daemon on %s no longer runs." % to)
+    return f.refusals
+
+
+# ------------------------------------------------------------------ words
+
+
+def words(report):
+    """The report as the verb prints it: the verdict, what stands in the
+    way, what comes and stays, what the session would miss."""
+    facts, cargo = report["facts"], report["cargo"]
+    name, to = facts["name"], facts["to"]
+    out = []
+    if report["refusals"]:
+        out.append("%s cannot move to %s now:" % (name, to))
+        out += ["  - " + r["text"] for r in report["refusals"]]
+    else:
+        out.append("%s can move to %s." % (name, to))
+    if cargo["items"] or cargo["bytes"]:
+        disk = next(iter((facts.get("there") or {}).get("disk", {}).values()), None)
+        room = " (%s is free there)" % size(disk["free"]) if disk else ""
+        out += ["", "%s comes along%s:" % (size(cargo["bytes"]), room)]
+        shown = [i for i in cargo["items"] if i["bytes"] >= max(cargo["bytes"] // 100, 1)][:LISTED]
+        out += ["  %9s  %s" % (size(i["bytes"]), i["what"]) for i in shown]
+        rest = cargo["bytes"] - sum(i["bytes"] for i in shown)
+        if rest > 0 and len(shown) < len(cargo["items"]):
+            out.append("  %9s  %d smaller things" % (size(rest), len(cargo["items"]) - len(shown)))
+        if cargo["large"]:
+            out.append("`--without <folder>` leaves one of the large ones: %s." % some(
+                ("%s (%s)" % (path, size(n)) for path, n, _ in cargo["large"]), 5))
+        if cargo["seconds"]:
+            out.append("Most of it is copied while the session works on, in about %s." % span(cargo["seconds"]))
+    stays = list(cargo["left"]) + commands_left(facts.get("running"))
+    if stays:
+        out += ["", "Stays on %s:" % facts["from"]] + ["  - " + s for s in stays[:LISTED]]
+        if len(stays) > LISTED:
+            out.append("  - and %d more" % (len(stays) - LISTED))
+    if report["warnings"]:
+        out += ["", "To know before:"] + ["  - " + w["text"] for w in report["warnings"]]
+    if facts.get("used_cut"):
+        out += ["", facts["used_cut"]]
+    # A difference already said as something to know is not said twice.
+    said = " ".join(w["text"] for w in report["warnings"])
+    more = [d for d in report["differs"] if ":" not in d or d.split(": ", 1)[1].rstrip(".") not in said]
+    more = [d for d in more if not (d.startswith("`gh`") and "`gh`" in said)]
+    if more:
+        out += ["", "Other than here:"] + ["  - " + from_here(d, to) for d in more]
+    return "\n".join(out)
+
+
+def from_here(text, to):
+    """A sentence of the notice, which is read at the destination, as this end says it."""
+    text = re.sub(r"\bthis machine\b", to, text, flags=re.I)
+    return re.sub(r"\bhere\b", "there", text)
+
+
+def command_name(c):
+    return " ".join(str(c.get("description") or c.get("command") or c.get("task") or "").split())[:100]
+
+
+def commands_left(running):
+    """The commands that go on running at the source (rest.running), as the loops' owners named them."""
+    return ["a running command, followed from there: %s" % command_name(c) for c in (running or {}).get("commands") or ()]
+
+
+def size(n, unit=None):
+    if unit:
+        return "%d GB" % round(n / unit)
+    if n >= GB:
+        return "%.1f GB" % (n / GB)
+    return "%d MB" % round(n / 10 ** 6) if n >= 10 ** 6 else "%d KB" % -(-n // 1000)
+
+
+def span(seconds):
+    return "%d s" % round(seconds) if seconds < 120 else "%d min" % round(seconds / 60) if seconds < 7200 \
+        else "%d h" % round(seconds / 3600)
+
+
+def some(names, most=LISTED):
+    names = list(names)
+    return ", ".join(names[:most]) + (" and %d more" % (len(names) - most) if len(names) > most else "")
+
+
+def end_of(text):
+    return "" if str(text).rstrip().endswith((".", "!", "?")) else "."
+
+
+def short_path(path, home):
+    return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+
+
+def numbers(version):
+    return tuple(int(x) for x in re.findall(r"\d+", str(version or ""))[:3])
+
+
+def os_name(platform):
+    return {"darwin": "macOS", "linux": "Linux"}.get(platform, str(platform))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

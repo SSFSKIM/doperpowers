@@ -257,11 +257,10 @@ LEDGER_RE = re.compile(r"[A-Za-z0-9_-]{22}")
 
 
 def as_pinned(want, f):
-    """`f` as the pinned conversation knows it: the RPC ledger's name (sminos's
-    `ledger-name`, on hello, queried and tombstoned) is newer than the copy
-    here, which is MAWS's to change. Taken out only where the copy says none
-    and the line's is a name; a copy that states it is held to whole. So is
-    the hello's `sends-entered`."""
+    """`f` as the pinned line knows it: the RPC ledger's name (sminos's
+    `ledger-name`, on hello, queried and tombstoned) is taken out only where
+    that line says none (the stranger's hello) and `f`'s is a name; a line
+    that states it is held to whole. So is the hello's `sends-entered`."""
     if "sends-entered" in (f.get("capabilities") or ()) and "sends-entered" not in want.get("capabilities", ()):
         f = {**f, "capabilities": [c for c in f["capabilities"] if c != "sends-entered"]}
     if f.get("t") not in ("hello", "queried", "tombstoned") or "ledger" in want \
@@ -549,9 +548,10 @@ def stage_machine():
               **{"from": "human", "to": [{"session": B["session:S1"], "alias": "main"}], "text": "run the tests"})
     append_at(P, sminos.writer_id(B["session:S1"]), "2026-10-27T18:02:12.001Z", "say",
               **{"from": "main", "to": "*", "text": "tests pass"})
-    # An entry an older daemon wrote, before RL10: no binding (case 10).
+    # An entry an older daemon wrote, before RL10: no binding (case 10), in the ledger the conversation names.
     now = time.time()
     sminos.write_json(os.path.join(os.environ["SMINOS_HOME"], "daemon", "rpcs.json"), {
+        sminos.sibling_module("sminos_rpc").LEDGER_NAME: B["ledger"],
         "ZHgyLWVyYS1vcC0wMDAwMDAwMQ": {"project": P.id, "rpc": "steer", "session": B["session:S1"], "created": now,
                                        "at": now, "nonce": "ZHgyLWVyYS1ub25jZQAAAA", "op_created": now,
                                        "outcome": {"state": "done", "result": {}}, "done_at": now, "acked": True}})

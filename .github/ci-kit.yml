@@ -73,6 +73,12 @@ gates:
     timeout: 20
     paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
 
+  # The suites of a session's move between machines (docs/doperpowers/specs/2026-12-26-session-move-design.md).
+  - name: sminos-suites-move
+    run: SMINOS_PART=suites-move bash sminos/tests/run-sminos-tests.sh
+    timeout: 20
+    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+
   # Cross-check between devcloud's `vm info` replies (devcloud/driver/info.py) and sminos's consumer
   # (sminos/tests/test_vm_info.py); sminos_on.py was retired in Phase 3 in favor of hub/RL2 peer RPC.
   - name: sminos-on-devcloud

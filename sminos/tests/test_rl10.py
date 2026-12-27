@@ -284,7 +284,7 @@ class Welcome(Machine):
         self.assertEqual(hello["token"], ep.token)
         self.assertEqual(hello["protocol"], {"major": 1, "minor": 0})
         self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc", "ledger-name",
-                                                 "sends-entered"],
+                                                 "moved", "sends-entered"],
                          "its archive copies only the admitted projection (O18 D9); it executes record.* (MAWS O8 M6b); "
                          "it keeps and acknowledges the org frame's locations (the project registry's §D); "
                          "it sends a thread's declared channels on its member frame (CH1, X5); its RPC ledger has a name; "

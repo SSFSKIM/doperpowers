@@ -16,6 +16,9 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_audience.py` — which writer stream an event goes under, from the endpoint's audience frames.
 - `sminos_bridge.py` — the bridge mod's child serving a session's endpoint socket, and `sminos watch`. The child is one per session for its life, so it runs without sminos.py: `work_done` hands what needs it to the executor, in a form (`WORK_V`) that older children and newer daemons must agree on.
 - `sminos_light.py` — the few functions of sminos.py the child runs on, any other name importing sminos.py; a function changed in one is changed in the other.
+- `sminos_home.py` — a session's move, contract X2: what sminos keeps of the session taken out at one machine and put in place at the other, step by step, and who asks after one that left. The one writer of its marker.
+- `sminos_marker.py` — that marker (`$SMINOS_HOME/moved/<session>.json`): where the session lives, read by anything, hooks included, with the standard library alone.
+- `sminos_landing.py` — which of the messages handed to a session its conversations hold, and its delivery record made to say so.
 - `sminos_http.py` — the request handler of the child's servers, http.server's interface without its 4 MB of imports.
 - `sminos_channels.py` — declared channels: registry, roster, placement, delivery, the `channel` verbs.
 - `sminos_channel_act.py` — `sminos channel act`, the door of the owner's channel acts from a surface; its docstring states how each act finds its own effect again.
@@ -31,7 +34,21 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_jobs.py` — subagents, background jobs and MCP status, from transcript rows and the bridge's and engine's facts.
 - `sminos_marks.py` — Python port of to-human's `<message>` parser (`tests/marks_parity.py`).
 - `sminos_media.py` — a desk upload's files, written link-safely under the session's directory.
+- `sminos_move.py` — `sminos move` and `moves`, verbs only where `SMINOS_MOVE_PREVIEW=1` is set, and the telling of whoever asked (`docs/doperpowers/specs/2026-12-26-session-move-design.md`).
+- `sminos_move_journal.py` — a move's journal under `$SMINOS_HOME/moves/`, one an end: its states, the one lock of its worker, the words others leave it, and its fault points. Read its docstring before adding a state or a step.
+- `sminos_move_worker.py` — the process that carries a move at each end, started by `daemon run` (`sminos_daemon.move_starts`) and by nothing else; its docstring says what each end may rest on. `tests/test_move_worker.py` cuts it at every fault point.
+- `sminos_move_parts.py` — the parts as the worker calls them, each bound to its module; a test puts its own in its place (`SMINOS_MOVE_PARTS`).
+- `sminos_move_link.py`, `sminos_move_far.py` — one end's calls to the other over ssh, and what a machine answers there (`$SMINOS_HOME/moves/far`, which `daemon run` writes).
+- `sminos_move_check.py` — what `sminos move --check` looks at and says, and the destination's answer about itself; its docstring says why ssh's configuration is read here and never run.
+- `sminos_move_rest.py` — a session's move, contract X3 before the stop: a working session brought to rest over its bridge, and its process ended without the engine's own shutdown, so that its background commands run on. Its docstring says why, and what a mover that died in `stop` calls.
+- `sminos_move_gate.py` — X3 after the start: the gate and its plan, the proof, what became of each agent, `prove` for the check.
+- `sminos_move_follow.py` — a stand-in: an agent's background Bash that follows a command left on the other machine. Standard library only, run by path; its docstring holds the order's format and what silence means.
 - `sminos_peer.py` — peer-machine RL2 RPC client (`rl10.json` `peer-hello` door, `spawn --on <host>`, remote `halt`/`retire`, `peer-query` + atomic `peer-tombstone` recovery) and isolated target executors (`--exec-spawn`, `--exec-stop`).
+- `sminos_move_cargo.py` — a session's move (`docs/doperpowers/specs/2026-12-26-session-move-design.md`), contract X4: plan, copy, fence, final and what follows, and the copier's source end. Its docstring lists the functions the mover calls. It and the four below import nothing of sminos.py and run on Python 3.9.
+- `sminos_move_find.py` — what a session is made of on this machine: the units of the cargo, its worktrees, the folders its calls name.
+- `sminos_move_git.py` — a worktree's git side when its session moves: commits the other clone lacks, branches, the two states compared.
+- `sminos_move_landing.py` — the destination's end (`sminos move-cargo`, private): the stage, what may be replaced (`judge`), and the placing that is whole or undone. Read its docstring before changing what a step does or when an entry counts as proved.
+- `sminos_move_wire.py` — both ends' frames, how a file is known, what of a folder never travels (`left_out`).
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
@@ -88,6 +105,7 @@ Each entry names an area where a plausible change breaks something across module
 - **Remote RPCs**: the `sminos_rpc` module docstring (ordered checks, the `opId` ledger). Add an RPC there.
 - **Cutover and enrollment**: the `sminos_rl10` docstring and `sminos_daemon.UplinkSupervisor` (how to undo a cutover). A hub project's git remote is its archive: `sminos_archive`'s docstring.
 - **Thread records**: `sminos_threads`' module docstring, `Fold`, `begin` / `finish`, `set_channels`, and the lock order at `claim_holds` and `claims_held`. Read them before changing membership, a record or a lock.
+- **A session that moves**: it is one machine's at a time, and `sminos_marker`'s docstring says which and what each state forbids. A new path that hands something to a session, starts, ends or sweeps it, or writes a record of it asks `held`, `moving` or `silent` there (`sminos.under_move`, `sminos.frozen`; the move's own work passes inside `sminos_home.at_work`); a new file kept under a session's or thread's id is named in `sminos_home._records` (it travels) or `_here_only` (it does not). Membership goes by the number of the home before anything else (`sminos_threads.Fold`).
 - **Waking a session**: `sminos.wake`, which `tests/test_wake_seat.py` holds to its `--resume` call.
 - **Channels**: the `sminos_channels` module docstring, `known_projects`, `speak`, `record_in_pools`, and `sminos_holder_deliveries.key_hash` (a receipt's key includes the session; a channel's debt is the thread's, `sminos_channels.owed`). `tests/channel_wire.py` and `test_channels_say.py`'s `SameAsBase` hold the wire and the project path.
 - **Engine files**: the comment block on the engine's config dirs in `sminos.py`, `session_config_dir`, `speaks_for`, `engine_spare`.
@@ -104,6 +122,6 @@ Each entry names an area where a plausible change breaks something across module
 ## Pinned files and commands
 
 - `tests/vectors/maws/*.json` and their pins are written by `tests/vectors/maws/sync.sh <MAWS checkout> <commit> [<file>]`; `tests/rl10-conversation.json` is MAWS's fixture, its source in `tests/rl10-conversation.source.json`. Re-copy them; an edit breaks parity with MAWS.
-- `bash sminos/tests/run-sminos-tests.sh` (from the repository root) runs the hermetic suite; `SMINOS_PART=core|suites-a|suites-b|suites-c|suites-d|channels` picks the part a CI gate runs (`.github/ci-kit.yml`).
+- `bash sminos/tests/run-sminos-tests.sh` (from the repository root) runs the hermetic suite; `SMINOS_PART=core|suites-a|suites-b|suites-c|suites-d|suites-move|channels` picks the part a CI gate runs (`.github/ci-kit.yml`).
 - `python3 -B sminos/tests/rl10_conformance.py sminos/skills/sminos/scripts sminos/tests/rl10-conversation.json` replays the RL10 conversation.
 - `sminos/tests/bench_scale.py` (`run`, `tick`, `opens`, `verbs`, each given the scripts directory) measures the daemon's idle cost; `.github/ci-kit.yml`'s `sminos-idle` has the gate's arguments.

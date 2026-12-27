@@ -1,0 +1,5 @@
+#!/bin/sh
+# `ssh` of everything the rig runs: a host named like a machine of the rig is reached at its real address, and the
+# command runs there in the rig's environment, as ssh into that machine finds a person's own home. `cut-ssh` in the
+# root cuts it. The rest passes to the real ssh.
+exec "$RIG_ROOT/bin/python3" -B "$RIG_ROOT/rig/shim.py" "$@"
