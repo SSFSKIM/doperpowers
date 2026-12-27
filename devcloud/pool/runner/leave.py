@@ -185,6 +185,14 @@ class Leaving:
     def send(self, a, path, until, still, most=None):
         """Brings an output to the coordinator's disk, unless it has more than `most` bytes: None, or why not. `still` raises
         when nobody wants it any more."""
+        while not a.sending.acquire(timeout=1):
+            still()
+        try:
+            return None if path in self.sent(a) else self.sent_away(a, path, until, still, most)
+        finally:
+            a.sending.release()
+
+    def sent_away(self, a, path, until, still, most):
         r, generation, failing = self.runner, self.runner.generation, None
         while at := outputs.held(r.attempts_at, a.key, path):       # one that is not is no loss: nobody could have it from here
             if not at.is_file() and not at.is_dir():                # nor a pipe or a socket, which would never end

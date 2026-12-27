@@ -1060,6 +1060,23 @@ class Store(unittest.TestCase):
         with self.assertRaises(loop.Stopped):
             fetch("bin", "cut", stopped)
 
+        def by_length(handler, at):         # as the coordinator sends a directory
+            _, _, length, pieces = outputs.packed(at)
+            data = b"".join(pieces)
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/x-tar")
+            handler.send_header("Content-Length", str(length))
+            handler.end_headers()
+            handler.wfile.write(data[:cut])
+            handler.close_connection = True
+        with mock.patch.object(outputs.Handler, "send", by_length):
+            for cut in (512, 1 << 20):      # after the first header it reads as a whole archive
+                with self.assertRaises((OSError, http.client.HTTPException)):
+                    fetch("bin", "cut")
+            cut = None
+            fetch("bin", "whole")
+        self.assertEqual((sorted(os.listdir(root / "whole")), (root / "cut").exists()), (["noise", "tool"], False))
+
     def test_a_number_of_a_process_is_not_the_process(self):
         r = self.runner()
         r.take(self.grant(r, 1, gpu=0))

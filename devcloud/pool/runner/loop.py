@@ -69,6 +69,9 @@ class Attempt:
         self.gpu_s, self.gpu_off_s, self.gpu_seen = card.get("used_s") or 0.0, card.get("off_s") or 0.0, None
         self.acked, self.acked_at = False, 0.0       # by the present generation of the coordinator, and when
         self.sent = record.read(at / "sent.json")    # {"generation", "paths"}: outputs that this coordinator has a copy of
+        self.sending = threading.Lock()              # one of the threads that send outputs away
+        self.moved = None                            # since when the coordinator sends nobody here for what it has now
+        self.to_go = 0                               # bytes of that, still here for those who were sent here before
         self.version, self.told = 1, 0
         self.shipper = None
         self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
@@ -1302,7 +1305,7 @@ class Runner:
         return float(self.config.get("disk_wanted_gb") or machine.disk_wanted(self.base))
 
     def roomy(self, times=1.0):
-        return machine.disk_free(self.base) >= times * self.disk_wanted()
+        return machine.disk_free(self.base) + sum(a.to_go for a in list(self.attempts.values())) / 1e9 >= times * self.disk_wanted()
 
     def send_off(self):
         """Outputs that are seldom asked for any more go to the coordinator's disk, from where whoever wants one gets it: the old
@@ -1322,27 +1325,39 @@ class Runner:
                 self.expire(a, ended + wire.KEEP_OUTPUT_S)
 
     def expire(self, a, there_until=None):
-        """The attempt's outputs go from here, and whoever asks for one is told so, or has it from the coordinator until then."""
+        """The attempt's outputs go, and whoever asks for one is told so, or has it from the coordinator until then: if that has
+        all of them, which may have changed since they were sent."""
         with a.kept_at:
-            if not a.outputs or a.key in self.keeping:
-                return
-            until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(there_until))
-            a.not_kept = {**a.not_kept, **dict.fromkeys(a.outputs, f"kept until {until}")}
-            a.outputs = []
-            wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
-            self.changed(a)
-            for _ in range(60 if there_until else 0):       # until the coordinator sends nobody here for it any more
-                if a.told == a.version:
-                    break
-                time.sleep(.5)
-            outputs.delete(a.at / "out")
+            size = outputs.bytes_in(a.at / "out") if there_until else 0
+            with self.lock:
+                if not a.outputs or a.key in self.keeping or there_until and not {*map(below, a.outputs)} <= {*self.leaving.sent(a)}:
+                    return
+                until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(there_until))
+                a.not_kept = {**a.not_kept, **dict.fromkeys(a.outputs, f"kept until {until}")}
+                a.outputs, a.moved, a.to_go = [], None, size
+                wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
+                self.changed(a)
+            if not there_until:
+                outputs.delete(a.at / "out")
+
+    def clear_moved(self):
+        """What the coordinator has now goes from here once nobody can still hold a ticket for it."""
+        for a in list(self.attempts.values()):
+            if a.state != "ended" or a.outputs or not a.acked or a.told != a.version or not (a.at / "out").exists():
+                continue
+            a.moved = a.moved or time.monotonic()
+            if time.monotonic() - a.moved > wire.TICKET_S + 60:
+                with a.kept_at:
+                    if not a.outputs:
+                        outputs.delete(a.at / "out")
+                        a.to_go = 0
 
     def housekeeping(self):
         self.drop_fetched(0)        # what a runner that was killed left here may be half of it
         for gone in [*self.retired_at.iterdir(), *(self.base / "ws").glob(".gone-*"), *(self.base / "repos").glob("*/.gone-*")]:
             outputs.delete(gone)
         while True:
-            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.make_room, self.send_off,
+            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.clear_moved, self.make_room, self.send_off,
                          lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
                 try:
                     work()

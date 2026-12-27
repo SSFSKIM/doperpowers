@@ -135,6 +135,10 @@ def held(attempts, attempt, path):
     return at
 
 
+def bytes_in(at):
+    return sum(os.lstat(os.path.join(place, name)).st_size for place, _, names in os.walk(at) for name in names)
+
+
 class Chunked:
     """A file to write to that sends HTTP chunks."""
 
@@ -437,8 +441,8 @@ def fetch(url, ticket, root, path, stopped):
             else:
                 with open(new, "wb") as f:
                     shutil.copyfileobj(body, f, CHUNK)
-                    if body is raw and f.tell() != int(answer.headers.get("Content-Length", f.tell())):
-                        raise OSError("the answer was cut short")
                     os.fchmod(f.fileno(), int(answer.headers.get("X-Mode", "644"), 8))
+        if answer.length:       # what Content-Length named and did not come: `read` says nothing of it, and a tar may seem whole
+            raise http.client.IncompleteRead(b"", answer.length)
         put(new, to, aside / "old")
         return raw.got
