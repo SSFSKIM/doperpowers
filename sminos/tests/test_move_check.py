@@ -23,6 +23,7 @@ import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from 
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
+import shutil
 import sys
 import time
 import types
@@ -146,10 +147,14 @@ class Stands(Machine):
         self.program("ssh", SSH)
         self.program("claude", "#!/bin/sh\n[ \"$1\" = auth ] && echo '{\"loggedIn\": true}' || echo '2.1.400 (Claude Code)'\n")
         self.program("gh", "#!/bin/sh\nexit 0\n")
-        patch = mock.patch.dict(os.environ, {"PATH": self.bin + ":/usr/bin:/bin:/usr/sbin:/sbin"})
-        patch.start()
-        self.addCleanup(patch.stop)
-        os.environ.pop("SSH_CONNECTION", None)
+        self.models = {"state": "answers", "at": "api.anthropic.com", "names": None, "why": ""}   # no test asks for a model outside
+        for patch in (mock.patch.dict(os.environ, {"PATH": self.bin + ":/usr/bin:/bin:/usr/sbin:/sbin"}),
+                      mock.patch.object(check.machine, "models", lambda settings: self.models),
+                      mock.patch.dict(check.machine.MANAGED, {sys.platform: os.path.join(self.home, "managed")})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        for name in [k for k in os.environ if k == "SSH_CONNECTION" or k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))]:
+            del os.environ[name]
 
     def program(self, name, text):
         path = os.path.join(self.bin, name)
@@ -237,7 +242,7 @@ class There(Stands):
             got = check.there({"paths": [tree], "trust": [{"path": tree, "top": tree, "main": self.root},
                                                           {"path": tree + "x", "top": tree + "x", "main": ""}],
                                "hosts": ["good", "nokey"], "tools": ["ssh", "nosuch"], "gh": True,
-                               "mounts": ["/Volumes/none"], "secrets": ["K"], "takes": {"a": "b"}})
+                               "mounts": ["/Volumes/none"], "secrets": ["K"], "takes": {"a": "b"}, "set_up": [self.root], "exist": [self.root, tree]})
         self.assertEqual(got["takes"], {"warnings": ["b"]})
         text = json.dumps(got)
         for secret in ("sesame", "user:pass", '"acc"', "who@example"):
@@ -252,8 +257,27 @@ class There(Stands):
         self.assertEqual(got["trust"], {tree: True, tree + "x": False})
         self.assertGreater(got["disk"][tree]["free"], 0)
         self.assertGreater(got["memory"]["physical"], 0)
+        self.assertEqual((got["set_up"], got["exist"]), ({self.root: False}, {self.root: True, tree: False}))
+        self.assertEqual((got["os"], got["system"]["os"], got["system"]["folds"], got["models"]), (
+            sys.platform, sys.platform, os.path.exists(os.environ["HOME"].swapcase()), self.models))
+        self.assertGreaterEqual(check.numbers(got["git"]), (2,))
+        self.assertTrue(os.access(got["shell"]["runs"], os.X_OK))
         self.assertEqual(got["move_v"], check.move_version())
         self.assertLessEqual(got["clock"][0], got["clock"][1])
+
+    def test_the_machine_s_own_settings_count(self):
+        """What an administrator set decides where model requests go, whatever the user's file says."""
+        own = os.path.join(self.home, "managed", "managed-settings.json")
+        check.sminos.write_json(os.path.join(os.environ["HOME"], ".claude", "settings.json"), {"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:1"}})
+        self.assertEqual(check.there({"only": ["route"]})["route"]["via"], "this machine")
+        kind = check.trial_kind({"cwds": [self.root]})
+        os.makedirs(os.path.dirname(own))
+        check.sminos.write_json(own, {"env": {"ANTHROPIC_BASE_URL": "http://gate.example:8/"}})
+        self.assertEqual(check.there({"only": ["route"]})["route"]["via"], "gate.example")
+        self.assertNotEqual(check.trial_kind({"cwds": [self.root]}), kind)
+        with open(own, "w") as f:
+            f.write("{")
+        self.assertIn("managed-settings.json does not read", check.there({"only": ["route"]})["unread"]["settings"])
 
     def test_trust(self):
         projects = {"/r": {"hasTrustDialogAccepted": True}, "/w/deep": {"hasTrustDialogAccepted": False}, "/": {}}
@@ -318,7 +342,10 @@ class Check(Stands):
             rest=types.SimpleNamespace(facts=lambda s: {"options": {"permission_mode": "auto"}, "can_rest": True}, running=lambda s: self.running),
             cargo=types.SimpleNamespace(plan=lambda s, link, folders=None: self.plan))
         self.far, self.leaned, self.proved, self.takes = {}, {}, lambda asked: {"holds": True}, lambda facts: {}
-        self.asked, self.running = [], {"commands": []}
+        self.asked, self.running, self.held = [], {"commands": []}, []
+        policy = mock.patch.object(check.sminos.sibling_module("sminos_policy"), "machine_policy", lambda: {"read_only": False, "ceiling": "auto"})
+        policy.start()
+        self.addCleanup(policy.stop)
 
     def answers(self, obj):
         self.asked.append(obj)
@@ -326,6 +353,8 @@ class Check(Stands):
             return {"prove": self.proved(obj["prove"]), "unread": {}}
         if "takes" in obj:
             return {"takes": self.takes(obj["takes"]), "unread": {}}
+        if "exist" in obj:
+            return {"exist": {p: p in self.held for p in obj["exist"]}, "unread": {}}
         if obj.get("only") == []:
             return {"tools": {t: True for t in obj["tools"]}, "hosts": {h: {"state": "ok", "named": True} for h in obj["hosts"]},
                     "secrets": {k: True for k in obj["secrets"]}, "gh": True, "unread": {}, **self.leaned}
@@ -335,7 +364,9 @@ class Check(Stands):
                 "disk": {"/": {"free": 50 * check.GB, "size": 500 * check.GB, "device": 1}},
                 "memory": {"physical": 64 * check.GB, "swap_used": 0, "pressure": ""}, "sessions": {"count": 2, "rss": check.GB},
                 "plugins": {}, "route": check.route({}, {}), "mcp": [], "home": sminos.home_dir(), "uid": os.getuid(),
-                "os": sys.platform, "trust": {t["path"]: True for t in obj.get("trust") or ()}, "clock": [now, now], **self.far}
+                "os": sys.platform, "trust": {t["path"]: True for t in obj.get("trust") or ()}, "clock": [now, now],
+                "system": check.system_here(), "shell": check.machine.shell({}), "git": "2.36.1", "ends_with_login": None,
+                "models": self.models, "set_up": {r: True for r in obj.get("set_up") or ()}, **self.far}
 
     def run_check(self, limit=20, back="alpha"):
         return check.run(self.sid, "beta", Link(self.answers), self.parts, limit=limit, back=back)
@@ -385,7 +416,8 @@ class Check(Stands):
     def test_the_other_machine_refuses(self):
         now = time.time()
         for far, code in (
-                ({"move_v": -1}, "version"), ({"home": "/elsewhere"}, "home"), ({"uid": -5}, "uid"), ({"daemon": False}, "daemon"),
+                ({"move_v": -1}, "version"), ({"git": "2.35.9"}, "git"), ({"git": ""}, "git"), ({"ends_with_login": True}, "login"),
+                ({"shell": {"named": "", "runs": ""}}, "shell"), ({"home": "/elsewhere"}, "home"), ({"uid": -5}, "uid"), ({"daemon": False}, "daemon"),
                 ({"signed_in": False}, "signed-in"), ({"trust": {"/x": False}}, "trust"),
                 ({"policy": {"read_only": True, "ceiling": "auto"}}, "read-only"),
                 ({"policy": {"read_only": False, "ceiling": "default"}}, "ceiling"),
@@ -400,6 +432,9 @@ class Check(Stands):
         self.far = {"unread": {"plugins": "ValueError"}}
         report = self.run_check()
         self.assertEqual((report["refusals"], [w["text"] for w in report["warnings"]]), ([], ["beta could not say its plugins: ValueError."]))
+        real = self.answers
+        with mock.patch.object(self, "answers", lambda obj: {k: v for k, v in real(obj).items() if k != "system"}):
+            self.assertEqual(self.refused(), ["version"], "an older sminos, which says less")
         with mock.patch.object(self, "answers", lambda obj: check.sminos.sibling_module("sminos_move_link").NoRoute("no way")):
             self.assertEqual(self.refused(), ["gate", "home_there", "there"])
 
@@ -534,6 +569,8 @@ class Check(Stands):
             f = check.Findings()
             check.judge_cache(f, "beta", {"route": a, "context": 123456}, {"route": b})
             self.assertEqual(len(f.warnings), said, (a, b))
+            check.judge_cache(f, "beta", {"route": a, "context": 123456}, {"route": b}, other=True)
+            self.assertIn("begins by naming the system", f.warnings[-1]["text"], "whichever account it is")
 
     def test_what_it_would_miss(self):
         self.program("gh", "#!/bin/sh\nexit 0\n")
@@ -558,9 +595,144 @@ class Check(Stands):
             report = self.run_check()
         self.assertEqual((report["refusals"], [w["code"] for w in report["warnings"]]), ([], ["used"]))
 
+    def of(self, system):
+        """The two ends as they are where they run: `here` and `there`, each "mac" or "linux"."""
+        kinds = {"mac": {"os": "darwin", "cpu": "arm64", "folds": True}, "linux": {"os": "linux", "cpu": "x86_64", "folds": False}}
+        here, there = (kinds[k] for k in system.split(" to "))
+        self.far = {**self.far, "os": there["os"], "system": there}
+        p = mock.patch.object(check, "system_here", lambda: {**here, "temp": "/private/tmp"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_another_kind_of_machine(self):
+        self.of("mac to linux")
+        self.plan["compiled"] = [{"path": sminos.home_dir() + "/w/.venv", "what": "a Python environment", "bytes": 2 * 10 ** 9},
+                                 {"path": "/x/target", "what": "a Rust build", "bytes": 5 * 10 ** 6}]
+        self.held = ["/x/target"]
+        report = self.run_check()
+        self.assertEqual(report["refusals"], [])
+        said = [w["text"] for w in report["warnings"] if w["code"] == "compiled"]
+        self.assertEqual(said, [
+            "Built for macOS on arm64, and of no use on beta until built anew there: ~/w/.venv (a Python environment, 2.0 GB), "
+            "/x/target (a Rust build, 5 MB). `--without <folder>` leaves one here.",
+            "beta has its own /x/target, which what comes along would take the place of: leave it here with `--without`."])
+        self.assertEqual(report["differs"][:3], [
+            "This machine runs Linux, the old one macOS: the command-line tools here are GNU's, not macOS's, and take other options "
+            "(`sed -i`, `date`, `stat`).", "File names that differ in case alone are different files here.",
+            "The processor here is another kind (x86_64, before arm64)."])
+        self.assertIn("beta runs Linux, the old one macOS: the command-line tools there are GNU's", check.words(report))
+        self.plan["compiled"], self.far = [], {}
+        self.of("linux to mac")
+        self.assertIn("the command-line tools here are macOS's, not GNU's", self.run_check()["differs"][0])
+        self.assertIn("File names that differ in case alone are one file here.", self.run_check()["differs"])
+
+    def test_programs_only_macos_has(self):
+        """/usr/bin is macOS's own there; on Linux it holds what a person installed as well."""
+        path = os.path.join(os.environ["HOME"], ".claude", "projects", "-w", self.sid + ".jsonl")
+        with open(path, "a") as f:
+            for _ in range(2):
+                f.write(json.dumps(call("env -i; id; sometool"), separators=(",", ":")) + "\n")
+        self.leaned = {"tools": {"sometool": False, "id": False}}
+        with mock.patch.object(check, "SYSTEMS_OWN", (os.path.dirname(shutil.which("id")) + "/",)):
+            for system, platform, said in (("mac to linux", "darwin", ["Programs of macOS's own that the session uses, not on beta: id.", "Not installed on beta: sometool."]),
+                                           ("linux to mac", "linux", ["Not installed on beta: sometool, id."])):
+                with mock.patch.object(check.sys, "platform", platform):
+                    self.assertEqual([w["text"] for w in self.run_judged(system)["warnings"] if w["code"] == "tools"], said)
+
+    def run_judged(self, system):
+        """The check's report where the two ends run other systems than this one, what is read off this one kept."""
+        self.of(system)
+        with mock.patch.object(check, "memory", lambda: {}), mock.patch.object(check, "keychain_shut", lambda: False):
+            return self.run_check()
+
+    def test_the_way_to_a_model(self):
+        for models, route, code, words in (
+                ({"state": "silent", "why": "no answer in time"}, {}, "refused", "the way to a model (gate.example) cannot be reached from there (no answer in time)"),
+                ({"state": "refused"}, {"gateway": True}, "refused", "its gateway (gate.example) does not take the key"),
+                ({"state": "unasked", "why": "Bedrock is asked in another way"}, {}, "said", "was not tried: Bedrock is asked in another way."),
+                ({"state": "answers"}, {"gateway": True}, "said", "Its gateway (gate.example) on beta answers, and does not say which models it has."),
+                ({"state": "answers"}, {}, "", "")):
+            with self.subTest(words):
+                self.far = {"models": {"at": "gate.example", "names": None, "why": "", **models},
+                            "route": {**check.route({}, {}), **route}}
+                for report in (self.run_check(), {"refusals": check.again(self.sid, "0" * 16, Link(self.answers), self.parts), "warnings": None}):
+                    said = {"refused": report["refusals"], "said": report["warnings"], "": []}[code]
+                    if report["warnings"] is not None or code == "refused":
+                        self.assertIn(words, " ".join(r["text"] for r in said if r["code"] == "model-route"))
+                    self.assertEqual(bool(report["refusals"]), code == "refused")
+
+    def test_models_that_only_this_machine_s_route_has(self):
+        self.models = {**self.models, "names": ["claude/star[1m]", "claude/sun", "claude-opus-9"]}
+        path = os.path.join(os.environ["HOME"], ".claude", "projects", "-w", self.sid + ".jsonl")
+        rows = [call("ls"), call("ls")]
+        for r, model in zip(rows, ("star", "claude-opus-9")):
+            r["message"]["model"] = model
+        with open(path, "a") as f:
+            f.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
+        direct = {"at": "x", "state": "answers", "names": None, "why": ""}
+        for theirs, gateway, lost in ((["claude/star[1m]", "claude/sun"], True, False), (["sun"], True, True), (None, False, True), (None, True, False)):
+            with self.subTest((theirs, gateway)):
+                self.far = {"models": {**direct, "names": theirs}, "route": {**check.route({}, {}), "gateway": gateway}}
+                self.parts.rest.facts = lambda s: {"options": {"permission_mode": "auto", "model": "claude-opus-9"}, "can_rest": True}
+                report = self.run_check()
+                self.assertEqual((report["refusals"], [w["text"] for w in report["warnings"] if w["code"] == "models"]),
+                                 ([], ["Agents of the session run on models that beta has no way to: star."] if lost else []))
+                self.parts.rest.facts = lambda s: {"options": {"permission_mode": "auto", "model": "claude/star[1m]"}, "can_rest": True}
+                self.assertEqual([r["text"] for r in self.run_check()["refusals"]],
+                                 ["The session runs on star, which beta has no way to."] if lost else [])
+
+    def test_a_route_through_another_machine_is_told(self):
+        for via, is_here, says in (("gate.example", False, "go through gate.example: it stands still whenever that machine is off"),
+                                   ("gate.example", True, "go through this machine: it stands still whenever this machine is off, asleep"), ("this machine", False, "")):
+            self.far = {"route": {"via": via, "gateway": True, "account": ""}, "models": {**self.models, "names": []}}
+            with mock.patch.object(check, "is_here", lambda host: is_here):
+                self.assertIn(says, " ".join(w["text"] for w in self.run_check()["warnings"] if w["code"] == "model-route"))
+
+    def test_the_shell(self):
+        zsh = {"named": "", "runs": "/bin/zsh"}
+        with mock.patch.object(check.machine, "shell", lambda settings: zsh):
+            self.far = {"shell": {"named": "/opt/x/bash", "runs": "/usr/bin/bash"}}
+            report = self.run_check()
+        self.assertEqual([w["text"] for w in report["warnings"]], [
+            "The shell that the settings on beta name is not there (/opt/x/bash): commands run in /usr/bin/bash instead."])
+        self.assertIn("Commands run in bash here, and ran in zsh before.", report["differs"])
+
+    def test_a_repository_s_environment(self):
+        os.makedirs(os.path.join(self.root, "devenv"))
+        with open(os.path.join(self.root, "devenv", "setup.sh"), "w"):
+            pass
+        self.assertEqual(self.run_check()["warnings"], [])
+        self.assertEqual(self.asked[0]["set_up"], [self.root])
+        self.far = {"set_up": {self.root: False}}
+        report = self.run_check()
+        self.assertEqual([w["code"] for w in report["warnings"]], ["set-up"])
+        self.assertTrue(any(d.startswith("`devenv up` has not run here for: ") for d in report["differs"]))
+
+    def test_a_session_that_could_not_come_back(self):
+        policy = check.sminos.sibling_module("sminos_policy")
+        for system, where in (("mac to linux", "refusals"), ("linux to mac", "warnings"), ("mac to mac", "warnings")):
+            with self.subTest(system):
+                self.of(system)
+                self.assertEqual([r["code"] for r in self.run_check()["refusals"]], [])
+                [r] = [r for r in self.run_check(back="")[where] if r["code"] == "back"]
+                self.assertIn("could not come back", r["text"])
+                for held, says in (({"read_only": True, "ceiling": "auto"}, "takes nothing from other machines"),
+                                   ({"read_only": False, "ceiling": "default"}, "allows at most default from other machines, and the session runs in auto mode")):
+                    with mock.patch.object(policy, "machine_policy", lambda: held):
+                        [r] = [r for r in self.run_check()[where] if r["code"] == "back"]
+                        self.assertIn(says, r["text"])
+
+    def test_what_a_linux_machine_is_mended_with(self):
+        self.of("mac to linux")
+        self.far.update(home="/home/me", trust={self.root: False}, uid=-5)
+        said = {r["code"]: r["text"] for r in self.run_check()["refusals"]}
+        for code in ("home", "uid"):
+            self.assertIn("`sudo useradd -m -u %d -d %s <name>`" % (os.getuid(), sminos.home_dir()), said[code])
+        self.assertIn("(`ssh -t beta 'cd %s && claude'` from here)" % check.short_path(self.root, sminos.home_dir()), said["trust"])
+
     def test_again(self):
         self.assertEqual(check.again(self.sid, "0" * 16, Link(self.answers), self.parts), [])
-        self.assertEqual(self.asked[-1]["only"], ["policy", "disk", "daemon"])
+        self.assertEqual(self.asked[-1]["only"], ["policy", "disk", "daemon", "route", "models"])
         self.far = {"policy": {"read_only": True, "ceiling": "auto"}, "disk": {"/": {"free": check.GB, "size": 500 * check.GB, "device": 1}}}
         self.parts.home.check = lambda s, to, op: {"refusals": ["Its owners changed."], "warnings": ["Not said now."]}
         self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)],

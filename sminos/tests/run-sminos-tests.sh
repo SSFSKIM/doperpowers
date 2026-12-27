@@ -614,6 +614,8 @@ run_suites_c() {
     fail "subagents a background move left behind: the notice, the link (test_left_behind.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_move_check.py"; then pass "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; else
     fail "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_machine.py"; then pass "what a machine gives a session: settings, a model that answers, its shell, linger (test_move_machine.py)"; else
+    fail "what a machine gives a session: settings, a model that answers, its shell, linger (test_move_machine.py)"; fi
   if python3 "$SCRIPT_DIR/test_subagents.py"; then
     pass "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"
   else fail "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"; fi

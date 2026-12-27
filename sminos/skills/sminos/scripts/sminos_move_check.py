@@ -51,6 +51,8 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import sminos  # noqa: E402
+import sminos_move_machine as machine  # noqa: E402
+import sminos_move_wire as wire  # noqa: E402
 
 LIMIT = 400.0            # the whole check, a trial start at a busy machine and its end included (sminos_move_gate.PROVE_S)
 TRIAL_TAKEN = 30.0       # for that machine's daemon to take the trial up
@@ -65,6 +67,8 @@ GB = 10 ** 9
 DISK_LEFT = 5 * GB       # what stays free there after the cargo, or a tenth of a disk smaller than 50 GB
 DISK_LEFT_AGAIN = 2 * GB
 RECENT_S = 7 * 86400     # a host or tool last used before that is no loss to name
+GIT = (2, 36)            # `worktree list -z`, which finding the session's worktrees rests on
+SYSTEMS_OWN = ("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/")
 LISTED = 8
 ASKED = 200              # names of one kind sent to the other end
 # The looks a move depends on, by what a person would call them.
@@ -79,7 +83,9 @@ NEEDED = {
 OPTIONAL = {
     "running": "which background commands of the session run",
     "used": "the machines and tools it uses",
+    "own_models": "which models this machine offers",
     "leaned": "which of the machines and tools it uses are there",
+    "held": "which of its folders with something compiled in them are there already",
 }
 
 
@@ -182,7 +188,6 @@ def here(session):
         "dirs": list(dict.fromkeys(dirs)),
         "home": sminos.home_dir(),
         "uid": os.getuid(),
-        "os": sys.platform,
         "context": context_size(path),
     }
 
@@ -382,7 +387,7 @@ def newest_lines(path, until, budget, wanted, block=8 << 20):
 
 def used(session, seconds=SCAN_S, transcript=None):
     """What the session's own calls used, the newest first: `programs`,
-    `hosts`, `secrets`, `mounts` and `mcp`, each {name: [times, last used]},
+    `hosts`, `secrets`, `mounts`, `mcp` and `models`, each {name: [times, last used]},
     with `read` of `total` bytes and whether that was the `whole`."""
     until = time.monotonic() + seconds
     main = sminos.transcript_path(session) if transcript is None else transcript
@@ -401,7 +406,7 @@ def used(session, seconds=SCAN_S, transcript=None):
     sizes = {p: s for _, s, p in sub}
     if main:
         sizes[main] = os.path.getsize(main)
-    out = {k: {} for k in ("programs", "hosts", "secrets", "mounts", "mcp")}
+    out = {k: {} for k in ("programs", "hosts", "secrets", "mounts", "mcp", "models")}
     seen, read, commands, whole = set(), 0, 0, True
 
     def note(kind, name, at):
@@ -434,6 +439,8 @@ def used(session, seconds=SCAN_S, transcript=None):
                 if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("id") in seen:
                     continue
                 seen.add(block.get("id"))
+                if row["message"].get("model"):
+                    note("models", str(row["message"]["model"]), at)
                 name = str(block.get("name") or "")
                 if name.startswith("mcp__"):
                     note("mcp", name.split("__")[1], at)
@@ -463,18 +470,20 @@ def stamp(text):
 
 def leaned_on(use, now=None):
     """What of `used` is worth asking the other machine for: used in the last
-    week, programs twice or more and found here outside the system's own folders."""
+    week, programs twice or more and found here. `own`: those of them that came with this system."""
     now = time.time() if now is None else now
     recent = {k: sorted((n for n, (_, at) in use[k].items() if now - at < RECENT_S), key=lambda n: -use[k][n][0])
-              for k in ("programs", "hosts", "secrets", "mounts", "mcp")}
+              for k in ("programs", "hosts", "secrets", "mounts", "mcp", "models")}
     path = shell_path()
-    tools = []
+    tools, own = [], []
     for n in recent["programs"]:
         if use["programs"][n][0] < 2:
             continue
         at = shutil.which(n, path=path)
-        if at and not at.startswith(("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/")) and "/plugins/" not in at:
+        if at and "/plugins/" not in at:
             tools.append(n)
+            if sys.platform == "darwin" and at.startswith(SYSTEMS_OWN):   # on Linux what a person installs is there too
+                own.append(n)
     mounted = mounts_here()
     return {
         "tools": list(dict.fromkeys([t for t in ("git", "gh") if shutil.which(t, path=path)] + tools))[:ASKED],
@@ -482,6 +491,8 @@ def leaned_on(use, now=None):
         "secrets": [k for k in recent["secrets"] if secret_here(k)][:ASKED],
         "mounts": [m for m in recent["mounts"] if m in mounted][:ASKED],
         "mcp": recent["mcp"][:ASKED],
+        "own": own,
+        "models": recent["models"],
     }
 
 
@@ -766,24 +777,16 @@ def trusted(place, projects):
     return bool(main) and (yes(main) or yes(os.path.realpath(main)))
 
 
-def settings_here():
-    try:
-        d = sminos.json_at(os.path.join(sminos.config_dir({}), "settings.json"))
-    except (OSError, ValueError):
-        d = {}
-    return d if isinstance(d, dict) else {}
-
-
-def plugins(settings=None):
-    """{plugin: version} of what the user's settings switch on."""
-    enabled = (settings if settings is not None else settings_here()).get("enabledPlugins") or {}
+def plugins(settings):
+    """{plugin: version} of what the settings switch on for every session here."""
+    enabled = settings.get("enabledPlugins") or {}
     try:
         held = sminos.json_at(os.path.join(sminos.config_dir({}), "plugins", "installed_plugins.json"))["plugins"]
     except (OSError, ValueError, KeyError, TypeError):
         held = {}
     out = {}
     for name, on in enabled.items():
-        entries = [e for e in held.get(name) or () if isinstance(e, dict) and e.get("scope") == "user"]
+        entries = [e for e in held.get(name) or () if isinstance(e, dict) and e.get("scope") in ("user", "managed")]
         if on is True and entries:
             out[name] = str(entries[-1].get("version") or "")
     return out
@@ -793,14 +796,13 @@ def route(settings, config):
     """How model requests leave this machine, no secret in it: `via` the
     host of a gateway (`this machine` for one on it) or the provider, and a hash of
     the account signed in, which tells two ends apart and nothing more."""
-    env = {**{k: v for k, v in os.environ.items() if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))},
-           **{k: v for k, v in (settings.get("env") or {}).items() if isinstance(v, str)}}
+    env = machine.environment(settings)
     via = "Anthropic"
     m = re.match(r"[a-z]+://(?:[^/@]*@)?(\[[^\]]*\]|[^/:]+)", env.get("ANTHROPIC_BASE_URL") or "")
     if m:
         via = "this machine" if m.group(1) in ("127.0.0.1", "localhost", "[::1]") else m.group(1)
-    for key, name in (("CLAUDE_CODE_USE_BEDROCK", "Bedrock"), ("CLAUDE_CODE_USE_VERTEX", "Vertex")):
-        if env.get(key) not in (None, "", "0", "false"):
+    for key, name in machine.ELSEWHERE.items():
+        if machine.is_on(env.get(key)):
             via = name
     account = config.get("oauthAccount") if isinstance(config.get("oauthAccount"), dict) else {}
     ident = "%s/%s" % (account.get("accountUuid") or "", account.get("organizationUuid") or "")
@@ -834,6 +836,16 @@ def keychain_shut():
     """A shell opened by ssh on a Mac cannot open the login keychain, which a
     session there can: a sign-in kept in it reads as none."""
     return sys.platform == "darwin" and bool(os.environ.get("SSH_CONNECTION"))
+
+
+def system_here():
+    """What kind of machine it is: wire.system's {os, cpu, …}, and `folds`: whether names that differ in case alone are one name in the
+    home folder."""
+    return {**wire.system(), "folds": wire.folds(sminos.home_dir())}
+
+
+def git_here():
+    return (re.search(r"\d[\d.]*", run_quiet(["git", "--version"], 10, env={**os.environ, "PATH": shell_path()})[1]) or [""])[0]
 
 
 def gh_signed_in():
@@ -930,7 +942,7 @@ def trial_kind(req):
         said += [[e.get(k) for k in STARTS] for e in (config, *(projects.get(d) or {} for d in folders))]
     except Exception:  # noqa: BLE001 — whatever is wrong with that file, the trial itself shows it
         return ""
-    for path in (claude, *(os.path.join(home, *p) for p in (("settings.json",), ("settings.local.json",), ("plugins", "installed_plugins.json"))),
+    for path in (claude, *machine.managed_files(), *(os.path.join(home, *p) for p in (("settings.json",), ("settings.local.json",), ("plugins", "installed_plugins.json"))),
                  *(os.path.join(d, *n) for d in folders for n in ((".mcp.json",), (".claude", "settings.json"), (".claude", "settings.local.json")))):
         try:
             st = os.stat(path)
@@ -1005,12 +1017,13 @@ def there(req):
     """The destination's answer about itself: what it is always, unless
     `req["only"]` names parts, and what it was asked for: `paths` (free disk),
     `trust` ([{path, top, main}]), `hosts`, `tools`, `secrets`, `mounts`, `dirs` (their
-    MCP servers), `prove` (trial), `takes` (home.check's facts). A part that could not be read is named in `unread`."""
+    MCP servers), `set_up` (repositories whose own environment is asked after), `exist` (paths), `prove` (trial),
+    `takes` (home.check's facts). A part that could not be read is named in `unread`."""
     began = time.time()
     req = req if isinstance(req, dict) else {}
-    settings = settings_here()
+    settings, broken = machine.settings(sminos.config_dir({}))
     config = {}
-    out = {"unread": {}}
+    out = {"unread": {"settings": "%s does not read" % some(broken)} if broken else {}}
     try:
         config = claude_config()
     except Exception as e:  # noqa: BLE001 — its readers answer from what is left
@@ -1047,7 +1060,12 @@ def there(req):
         "sessions": claude_sessions,
         "plugins": lambda: plugins(settings),
         "route": lambda: route(settings, config),
+        "models": lambda: machine.models(settings),
         "mcp": lambda: mcp_servers(config, [d for d in req.get("dirs") or () if isinstance(d, str)]),
+        "system": system_here,
+        "shell": lambda: machine.shell(settings),
+        "git": git_here,
+        "ends_with_login": machine.ends_with_login,
     }
     asked = {
         "trust": lambda: {t["path"]: trusted(t, config.get("projects") or {}) for t in req["trust"][:ASKED]},
@@ -1056,6 +1074,8 @@ def there(req):
         "gh": gh_signed_in,
         "secrets": lambda: {k: secret_here(k) for k in req["secrets"][:ASKED] if isinstance(k, str)},
         "mounts": lambda: {m: m in mounts_here() for m in req["mounts"][:ASKED]},
+        "set_up": lambda: machine.set_up([f for f in req["set_up"][:ASKED] if isinstance(f, str)]),
+        "exist": lambda: {p: os.path.lexists(p) for p in req["exist"][:ASKED] if isinstance(p, str)},
         "prove": lambda: trial(req["prove"]),
         "takes": lambda: takes(req["takes"]),
     }
@@ -1174,25 +1194,35 @@ def may_run(options):
     return [r["text"] for r in f.refusals]
 
 
-def judge_there(f, to, mine, there_, options):
+def judge_there(f, to, mine, there_, options, host=""):
     """What the machine itself, whatever the session used, allows and changes."""
     if there_.get("move_v") != move_version():
         f.refuse("version", "The sminos on %s (%s) moves sessions in another way than this one (%s): update both." % (
             to, there_.get("sminos") or "unknown", sminos_version()))
+    elif "system" not in there_ and "system" not in (there_.get("unread") or {}):
+        f.refuse("version", "The sminos on %s (%s) is older than this one (%s) and cannot say all that a move is judged by: "
+                 "update it." % (to, there_.get("sminos") or "unknown", sminos_version()))
+    is_linux = there_.get("os") == "linux"
+    fits = " A user that fits is made there with `sudo useradd -m -u %d -d %s <name>`." % (mine["uid"], mine["home"]) if is_linux else ""
     if there_.get("home") != mine["home"]:
-        f.refuse("home", "The home folder is %s here and %s on %s: a session names its files by their whole path." % (
-            mine["home"], there_.get("home"), to))
+        f.refuse("home", "The home folder is %s here and %s on %s: a session names its files by their whole path.%s" % (
+            mine["home"], there_.get("home"), to, fits))
     if there_.get("uid") != mine["uid"]:
         f.refuse("uid", "The user has another number on %s (%s, here %s), and Claude Code's temporary folder is named "
-                 "by it." % (to, there_.get("uid"), mine["uid"]))
+                 "by it.%s" % (to, there_.get("uid"), mine["uid"], fits))
     if there_.get("daemon") is False:
         f.refuse("daemon", "No sminos daemon runs on %s: `sminos daemon install` there." % to)
+    if there_.get("ends_with_login"):
+        f.refuse("login", "The sminos daemon on %s ends with the last login there, and nothing reaches the session after "
+                 "that: `sudo loginctl enable-linger $USER` there." % to)
     if there_.get("signed_in") is False:   # None: a keychain this look could not open
         f.refuse("signed-in", "Claude Code is not signed in on %s." % to)
     for path, yes in (there_.get("trust") or {}).items():
         if not yes:
             f.refuse("trust", "Claude Code on %s was not told to trust %s: open it there once, in that folder or its "
-                     "repository's main checkout, and say yes." % (to, short_path(path, mine["home"])))
+                     "repository's main checkout, and say yes%s." % (to, short_path(path, mine["home"]),
+                     " (`ssh -t %s 'cd %s && claude'` from here)" % (host, short_path(mine["mains"].get(path, path), mine["home"]))
+                     if is_linux and host else ""))
     judge_policy(f, to, there_, options.get("permission_mode"))
     here_v, there_v = numbers(mine["version"]), numbers(there_.get("claude"))
     if there_v and here_v and there_v < here_v:
@@ -1200,9 +1230,92 @@ def judge_there(f, to, mine, there_, options):
             to, there_["claude"], mine["version"]))
     elif there_v and here_v and there_v > here_v:
         f.differ("Claude Code is %s here; the session ran under %s before." % (there_["claude"], mine["version"]))
-    if there_.get("os") != mine["os"]:
-        f.differ("This machine runs %s, the old one %s." % (os_name(there_.get("os")), os_name(mine["os"])))
+    git = numbers(there_.get("git"))
+    if mine.get("in_git") and "git" in there_ and git < GIT:
+        f.refuse("git", "%s: moving a session's folders takes %s or newer." % (
+            "git on %s is too old (%s)" % (to, there_["git"]) if git else "%s has no git" % to, ".".join(map(str, GIT))))
+    runs, ran = there_.get("shell") or {}, mine.get("shell") or {}
+    if runs:
+        judge_shell(f, to, runs, ran)
     judge_memory(f, to, there_, mine["rss"])
+
+
+def judge_shell(f, to, runs, ran):
+    if not runs["runs"]:
+        return f.refuse("shell", "%s has neither bash nor zsh, and Claude Code runs a session's commands in one of them." % to)
+    kind, was = (os.path.basename(s.get("runs") or "") for s in (runs, ran))
+    if runs["named"] and runs["named"] != runs["runs"]:
+        f.warn("shell", "The shell that the settings on %s name is not there (%s): commands run in %s instead." % (to, runs["named"], runs["runs"]))
+    if was and kind != was:
+        f.differ("Commands run in %s here, and ran in %s before." % (kind, was))
+
+
+def judge_kind(f, to, mine, there_, plan, held):
+    """What another kind of machine changes for whoever works on it. `held`: which of the folders with something compiled in
+    them are there already."""
+    a, b = mine["system"], there_.get("system")
+    if not b:
+        return
+    was, now = os_name(a["os"]), os_name(b["os"])
+    if a["os"] != b["os"]:
+        f.differ("This machine runs %s, the old one %s: the command-line tools here are %s, not %s, and take other options "
+                 "(`sed -i`, `date`, `stat`)." % (now, was, *(("GNU's", "macOS's") if b["os"] == "linux" else ("macOS's", "GNU's"))))
+    if a["folds"] != b["folds"]:
+        f.differ("File names that differ in case alone are %s here." % ("one file" if b["folds"] else "different files"))
+    if a["cpu"] != b["cpu"]:
+        f.differ("The processor here is another kind (%s, before %s)." % (b["cpu"], a["cpu"]))
+    built = plan.get("compiled") or ()
+    if built:
+        kind = "%s on %s" % (was, a["cpu"])
+        show = lambda c: "%s (%s, %s)" % (short_path(c["path"], mine["home"]), c["what"], size(c["bytes"]))  # noqa: E731
+        f.warn("compiled", "Built for %s, and of no use on %s until built anew there: %s. `--without <folder>` leaves one here." % (
+            kind, to, some(map(show, built), 5)))
+        its = [short_path(c["path"], mine["home"]) for c in built if held.get(c["path"])]
+        if its:
+            f.warn("compiled", "%s has its own %s, which what comes along would take the place of: leave %s here with `--without`." % (
+                to, some(its, 5), "it" if len(its) == 1 else "them"))
+        f.differ("Built for %s, and to be built anew here before use: %s." % (kind, some((short_path(c["path"], mine["home"]) for c in built), 5)))
+
+
+def plain_model(name):
+    """A model by the name a transcript has for it: a route may list `claude/<name>[1m]`."""
+    return str(name or "").partition("[")[0].rpartition("/")[2]
+
+
+def judge_models(f, to, there_, mine=None, model=None, used_=()):
+    """The model route of that machine. A session that came to one without an answer would be there and never speak again. `mine`: this
+    end's facts, for what its route offers more: a route lists what it adds to Anthropic's models, not always those too."""
+    route_, got = there_.get("route") or {}, there_.get("models")
+    if not got:
+        return
+    at = "%s (%s)" % ("its gateway" if route_.get("gateway") else "the way to a model", got["at"]) if got["at"] else "the way to a model"
+    if got["state"] == "silent":
+        return f.refuse("model-route", "No model answers a session on %s: %s cannot be reached from there (%s). Mend that, or try again." % (
+            to, at, got["why"] or "no answer"))
+    if got["state"] == "refused":
+        return f.refuse("model-route", "No model answers a session on %s: %s does not take the key that the settings there hold." % (to, at))
+    if got["state"] == "unasked":
+        f.warn("model-route", "Whether a model answers a session on %s was not tried: %s." % (to, got["why"]))
+    elif got["names"] is None and route_.get("gateway"):
+        f.warn("model-route", "%s on %s answers, and does not say which models it has." % (at[0].upper() + at[1:], to))
+    if mine is None:
+        return
+    offered = (mine.get("models") or {}).get("names") or ()
+    if got["names"] is None and (route_.get("gateway") or got["state"] != "answers"):
+        offered = ()   # said above, or nothing known of it
+    lost = {plain_model(m) for m in offered} - {plain_model(m) for m in got["names"] or ()}
+    lost = {m for m in lost if not m.startswith("claude-")}
+    if plain_model(model) in lost:
+        f.refuse("model", "The session runs on %s, which %s has no way to." % (plain_model(model), to))
+    others = sorted({plain_model(m) for m in used_} & lost - {plain_model(model)})
+    if others:
+        f.warn("models", "Agents of the session run on models that %s has no way to: %s." % (to, some(others)))
+        f.differ("Models the session's agents ran on that this machine has no way to: %s." % some(others))
+    via, was = route_.get("via"), (mine.get("route") or {}).get("via")
+    if route_.get("gateway") and via not in ("this machine", was):
+        f.warn("model-route", "Model requests of a session on %s go through %s: it stands still whenever %s." % (
+            to, "this machine" if route_.get("is_here") else via, "this machine is off, asleep or cut off" if route_.get("is_here") else
+            "that machine is off or cannot be reached"))
 
 
 def judge_memory(f, to, there_, rss):
@@ -1218,21 +1331,23 @@ def judge_memory(f, to, there_, rss):
                               size(rss or 300 * 10 ** 6)))
 
 
-def judge_cache(f, to, mine, there_):
+def judge_cache(f, to, mine, there_, other=False):
     """The prompt cache is kept for one account: what the first request may cost."""
     a, b = mine.get("route") or {}, there_.get("route") or {}
     if not mine["context"] or not a or not b:
         return
-    if a["gateway"] or b["gateway"]:
+    if other:
+        why = "every request begins by naming the system, which is another there"
+    elif a["gateway"] or b["gateway"]:
         if a == b and a["via"] != "this machine":
             return
-        why = "which account the gateway there uses cannot be seen from here"
+        why = "the prompt cache is kept for one account, and which one the gateway there uses cannot be seen from here"
     elif a["via"] == b["via"] and a["account"] and a["account"] == b["account"]:
         return
     else:
-        why = "the two machines use different accounts"
+        why = "the prompt cache is kept for one account, and the two machines use different ones"
     f.warn("cache", "Its first request there may be charged in full (about %s tokens), and that of each agent at work: "
-           "the prompt cache is kept for one account, and %s." % ("{:,}".format(round(mine["context"], -3)), why))
+           "%s." % ("{:,}".format(round(mine["context"], -3)), why))
 
 
 def judge_plugins(f, to, mine, there_, use):
@@ -1255,13 +1370,18 @@ def judge_plugins(f, to, mine, there_, use):
         f.differ("MCP servers the session used that are not set up here: %s." % some(lost))
 
 
-def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host=""):
+def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host="", other=False):
     """What the session used and would miss there. `local`: this machine's
     own tries of the hosts that did not do there: what is no better here is
     no loss of the move's, and a host that merely does not answer there is one
-    only if it answers here (it may be switched off)."""
+    only if it answers here (it may be switched off). `other`: that machine runs another system."""
     tools = got.get("tools") or {}
     gone = [t for t in asked["tools"] if tools.get(t) is False]
+    own = [t for t in gone if other and t in asked["own"]]
+    if own:
+        f.warn("tools", "Programs of macOS's own that the session uses, not on %s: %s." % (to, some(own)))
+        f.differ("Programs of macOS's own that the session used, not on this machine: %s." % some(own))
+    gone = [t for t in gone if t not in own]
     if gone:
         f.warn("tools", "Not installed on %s: %s." % (to, some(gone)))
         f.differ("Programs the session used that are not installed here: %s." % some(gone))
@@ -1309,8 +1429,17 @@ def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host=""):
 # ------------------------------------------------------------------ the check
 
 
-def judge_back(f, to, rest, looked, back):
-    """What goes on running here needs a way back: it is followed from there. `looked`: the look at which commands do."""
+def judge_back(f, to, rest, looked, back, home, leaves=False):
+    """What goes on running here needs a way back: it is followed from there. `looked`: the look at which commands do. And the session
+    itself needs one to come home, and `home`, this machine, to take it in again. `leaves`: it goes from a person's Mac to another
+    kind of machine, where not being able to return refuses."""
+    policy, modes = sminos.sibling_module("sminos_policy").machine_policy(), sminos.PERMISSION_MODES
+    mode, most = options_of(rest).get("permission_mode"), policy.get("ceiling")
+    barred = "it takes nothing from other machines (its policy is read-only)" if policy.get("read_only") else \
+        "it allows at most %s from other machines, and the session runs in %s mode" % (most, mode) \
+        if mode in modes and most in modes and modes.index(mode) > modes.index(most) else ""
+    if barred:
+        (f.refuse if leaves else f.warn)("back", "The session could not come back to %s as things are: %s." % (home, barred))
     if back:
         return
     running = (looked[1] if looked[0] == "ok" else {}).get("commands") or ()
@@ -1323,9 +1452,13 @@ def judge_back(f, to, rest, looked, back):
         f.refuse("back", "Which background commands of the session run here could not be told%s, and %s cannot reach this machine by "
                  "ssh to follow them: name a way back with `--ssh-back <host>`, or try again." % (
                      " (%s)" % looked[1].rstrip(".") if len(looked) > 1 else " in time", to))
+    elif leaves:
+        f.refuse("back", "%s cannot reach this machine by ssh, so the session could not come back: put the public key of the user there "
+                 "into ~/.ssh/authorized_keys here and connect once from there by hand, or name a way with `--ssh-back <host>`." % to)
     else:
-        f.warn("back", "%s cannot reach this machine by ssh: files that stay here cannot be read from there, and the session can "
-               "only move while no background command of its own runs. `--ssh-back <host>` names a way." % to)
+        f.warn("back", "%s cannot reach this machine by ssh: files that stay here cannot be read from there, the session can "
+               "only move while no background command of its own runs, and it could not come back by itself. `--ssh-back <host>` names a "
+               "way." % to)
 
 
 def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", began=None):
@@ -1336,25 +1469,33 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         began(looks)
     f = Findings()
     mine = here(session)
-    settings = settings_here()
+    settings, _ = machine.settings(sminos.config_dir({}))
     try:
         config = claude_config()
     except Exception:  # noqa: BLE001 — only what it would have compared is lost
         config = {}
     places = trust_places(mine["dirs"])
-    mine.update(route=route(settings, config), plugins=plugins(settings), mcp=mcp_servers(config, mine["dirs"]))
+    mine.update(route=route(settings, config), plugins=plugins(settings), mcp=mcp_servers(config, mine["dirs"]),
+                system=system_here(), shell=machine.shell(settings), in_git=any(p["top"] for p in places),
+                mains={p["path"]: p["main"] or p["top"] or p["path"] for p in places})
+    repos = [r for r in dict.fromkeys(p["main"] or p["top"] for p in places) if r and machine.needs_set_up(r)]
 
     def ask():
         began = time.time()
-        tmp = "/private/tmp" if mine["os"] == "darwin" else "/tmp"
-        got = link.call("facts", {"paths": [mine["home"], tmp, *mine["dirs"]], "trust": places, "dirs": mine["dirs"]},
-                        looks.left())
-        return began, time.time(), got
+        got = link.call("facts", {"paths": [mine["home"], mine["system"]["temp"], *mine["dirs"]], "trust": places, "dirs": mine["dirs"],
+                                  "set_up": repos}, looks.left())
+        ended, way = time.time(), got.get("route") or {}
+        way["is_here"] = bool(way.get("gateway")) and way["via"] != "this machine" and is_here(way["via"])
+        return began, ended, got
+
+    def held():
+        built = [c["path"] for c in looks.value("cargo").get("compiled") or ()]
+        return link.call("facts", {"only": [], "exist": built}, looks.left()).get("exist") or {} if built else {}
 
     def leaned():
         use = looks.value("used")
         asked = leaned_on(use)
-        got = link.call("facts", {"only": [], **asked, "gh": True}, looks.left())
+        got = link.call("facts", {"only": [], **{k: asked[k] for k in ("tools", "hosts", "secrets", "mounts")}, "gh": True}, looks.left())
         odd = [h for h, r in (got.get("hosts") or {}).items() if r.get("state") not in ("ok", "command", "self")]
         local = try_hosts(odd, timeout=min(12, max(1, looks.left())))
         return asked, got, local, got.get("gh") is False and gh_signed_in() is not False
@@ -1381,6 +1522,8 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
     looks.start("home_there", home_there)
     looks.start("cargo", lambda: part_of(parts, "cargo", "plan")(session, link, folders))
+    looks.start("held", held)
+    looks.start("own_models", lambda: machine.models(settings))
     looks.start("gate", gate)
     looks.start("running", lambda: part_of(parts, "rest", "running")(session))
     looks.start("used", lambda: used(session, min(SCAN_S, limit / 3), mine["transcript"]))
@@ -1399,8 +1542,9 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         elif state[0] == "late" and not (name in ("home_there", "gate") and got["there"][0] != "ok"):
             f.refuse(name, "%s was not looked at within %s: try again." % (what[0].upper() + what[1:], span(limit)))
     can_rest = (value.get("rest") or {}).get("can_rest")
+    mine["models"] = value.get("own_models")
     for name, what in OPTIONAL.items():
-        if got[name][0] != "ok" and not (name == "leaned" and got["used"][0] != "ok") and not (
+        if got[name][0] != "ok" and not any(name == n and got[on][0] != "ok" for n, on in (("leaned", "used"), ("held", "cargo"))) and not (
                 name == "running" and not (back and can_rest)):   # judge_back's, or said with what the session is doing
             f.warn(name, "It could not be told %s%s" % (
                 what, " in time." if got[name][0] == "late" else ": %s" % got[name][1] + end_of(got[name][1])))
@@ -1419,14 +1563,21 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
     cargo = cargo_of(value.get("cargo"))
     facts = {"session": session, "name": mine["name"], "from": mine["machine"], "to": to, "here": mine,
              "seconds": round(limit - looks.left(), 1), "ssh": {"there": getattr(link, "host", ""), "back": back}, "rest": value.get("rest"), "running": value.get("running")}
-    judge_back(f, to, value.get("rest") or {}, got["running"], back)
+    other = "there" in value and value["there"][2].get("os") != mine["system"]["os"]
+    judge_back(f, to, value.get("rest") or {}, got["running"], back, mine["machine"], leaves=other and mine["system"]["os"] == "darwin")
     if "there" in value:
         began, ended, far = value["there"]
         facts["there"] = far_machine = far
-        judge_there(f, to, mine, far, options)
+        judge_kind(f, to, mine, far, value.get("cargo") or {}, value.get("held") or {})
+        judge_there(f, to, mine, far, options, getattr(link, "host", ""))
+        judge_models(f, to, far, mine, options.get("model"), (value.get("used") or {}).get("models") or ())
         judge_clock(f, to, far, began, ended)
         judge_disk(f, to, far, cargo["need"])
         judge_plugins(f, to, mine, far, value.get("used") or {})
+        bare_ = [short_path(r, mine["home"]) for r, yes in (far.get("set_up") or {}).items() if not yes]
+        if bare_:
+            f.warn("set-up", "`devenv up` has not run on %s for %s: what building and running it takes may be missing there." % (to, some(bare_)))
+            f.differ("`devenv up` has not run here for: %s." % some(bare_))
         for name, why in (far.get("unread") or {}).items():
             needed = name in ("identity", "policy", "disk", "daemon", "move_v", "trust", "config")
             (f.refuse if needed else f.warn)("there", "%s could not say its %s: %s" % (to, name.replace("_", " "), why) + end_of(why))
@@ -1438,9 +1589,9 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         if "leaned" in value:
             asked, far, local, gh_lost = value["leaned"]
             facts["leaned"] = {"asked": asked, "there": far, "here": local}
-            judge_leaned(f, to, asked, far, use, local, gh_lost, getattr(link, "host", ""))
+            judge_leaned(f, to, asked, far, use, local, gh_lost, getattr(link, "host", ""), other)
     if "there" in value:
-        judge_cache(f, to, mine, far_machine)
+        judge_cache(f, to, mine, far_machine, other)
     return {"refusals": f.refusals, "warnings": f.warnings, "differs": f.differs, "cargo": cargo, "facts": facts}
 
 
@@ -1481,7 +1632,7 @@ def again(session, op, link, parts):
     """What must be true once more at the cut, as refusals alone: the
     session's owners, access, lane and openness (home.check), and that the other
     machine still takes it, by the facts as they are now (home.check_there) and in
-    the mode it is in now, and has room for what is still written. Asked first as
+    the mode it is in now, has a model that answers, and has room for what is still written. Asked first as
     the move begins, while the session works on and costs nothing by waiting: as
     long as the check itself, then, since a machine short of memory was measured
     to take half a minute for a new connection alone."""
@@ -1503,7 +1654,7 @@ def again(session, op, link, parts):
             raise RuntimeError("it is not the machine this move began with: its enrollment changed")
         return got["takes"]
     looks.start("home_there", home_there)
-    looks.start("there", lambda: insisted(link, {"only": ["policy", "disk", "daemon"]}, looks))
+    looks.start("there", lambda: insisted(link, {"only": ["policy", "disk", "daemon", "route", "models"]}, looks))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
     got = looks.settle()
     for name, state in got.items():
@@ -1528,6 +1679,7 @@ def again(session, op, link, parts):
                 f.refuse("there", "%s could not say its %s: %s" % (to, name, why) + end_of(why))
         judge_policy(f, to, far, options_of(got["rest"][1] if got["rest"][0] == "ok" else None).get("permission_mode"))
         judge_disk(f, to, far, {}, left=DISK_LEFT_AGAIN)
+        judge_models(f, to, far)
         if far.get("daemon") is False:
             f.refuse("daemon", "The sminos daemon on %s no longer runs." % to)
     return f.refusals

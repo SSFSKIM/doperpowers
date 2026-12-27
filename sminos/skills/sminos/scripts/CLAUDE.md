@@ -40,6 +40,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_move_parts.py` — the parts as the worker calls them, each bound to its module; a test puts its own in its place (`SMINOS_MOVE_PARTS`).
 - `sminos_move_link.py`, `sminos_move_far.py` — one end's calls to the other over ssh, and what a machine answers there (`$SMINOS_HOME/moves/far`, which `daemon run` writes).
 - `sminos_move_check.py` — what `sminos move --check` looks at and says, and the destination's answer about itself; its docstring says why ssh's configuration is read here and never run.
+- `sminos_move_machine.py` — what a machine gives a session beside its files, asked at both ends by the check: the settings in force (an administrator's over the user's), whether a model answers from it, its shell, what a login's end takes with it on Linux.
 - `sminos_move_rest.py` — a session's move, contract X3 before the stop: a working session brought to rest over its bridge, and its process ended without the engine's own shutdown, so that its background commands run on. Its docstring says why, and what a mover that died in `stop` calls.
 - `sminos_move_gate.py` — X3 after the start: the gate and its plan, the proof, what became of each agent, `prove` for the check.
 - `sminos_move_follow.py` — a stand-in: an agent's background Bash that follows a command left on the other machine. Standard library only, run by path; its docstring holds the order's format and what silence means.
