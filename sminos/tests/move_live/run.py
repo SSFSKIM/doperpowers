@@ -95,6 +95,8 @@ class Fault:
             self.said["off"] = time.time()
             time.sleep(30)       # what the machines do on their own word, before they hear the others again
             rig.cut("log", [], False)
+        if self.what == "kill-engine":      # a move that never got there leaves nothing to wait for
+            self.dst.sh("sleep 2; touch %s" % shlex.quote(os.path.join(self.dst.root, "run", "over-" + self.sid)))
         if self.thread:
             self.thread.join()
         if self.what == "fault":

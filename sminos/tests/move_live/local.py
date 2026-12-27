@@ -230,15 +230,17 @@ def kill_reviving(sid, when="", bound=1500):
     on them (sminos_move_gate's revival.json) is there and not yet done (`middle`: and says something of an
     agent already), or with `reported` as soon as it is. What was
     killed, and how far it was."""
-    path = os.path.join(ROOT, "s", "gate", sid, "revival.json")
+    path, over = os.path.join(ROOT, "s", "gate", sid, "revival.json"), os.path.join(ROOT, "run", "over-" + sid)
 
     def ask():
+        if os.path.exists(over):
+            return (0, {})
         now = C.read(path) or {}
         rec = next((r for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid), None)
         return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") \
             and (when != "middle" or now.get("agents")) else None
     got = C.until(ask, float(bound), 0.05)
-    if not got:
+    if not got or not got[0]:
         return {"killed": None}
     os.kill(got[0], signal.SIGKILL)
     return {"killed": got[0], "at": time.time(), "agents": {k: v.get("state") for k, v in (got[1].get("agents") or {}).items()},
