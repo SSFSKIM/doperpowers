@@ -277,6 +277,8 @@ class Journal(Home):
         said, ended = [{"silent": True, "why": "no answer"}] * 3 + [{"open": True}], []
         engine = types.SimpleNamespace(running=lambda s: {"pid": 7, "start": "x", "short": "s", "at": 1.0, "run": "r"}, end=lambda s, p: ended.append(p), absent=lambda s: bool(ended))
         gate = types.SimpleNamespace(proof=lambda s, op: said.pop(0) if len(said) > 1 else said[0], revival=lambda s, op: {"open": True, "running": True})
+        looks, runs = [1], engine.running
+        engine.running = lambda s: None if len(looks) == 2 and not looks.append(1) else (looks.append(1), runs(s))[1]   # one record that did not read
         b = W.Destination(j, types.SimpleNamespace(engine=engine, gate=gate))
         with mock.patch.dict(W.TIMES, {"start_wait": 2, "poll": 0.01}):
             self.assertEqual((b.bring_up({}, {}), ended), ({"open": True}, []))
@@ -285,6 +287,39 @@ class Journal(Home):
             with mock.patch.object(b, "nobody", side_effect=J.Refused("ended")), self.assertRaisesRegex(J.Refused, "ended"):
                 b.bring_up({}, {})   # its time is over: it is started again
             self.assertEqual(len(ended), 1)
+
+    def test_a_start_whose_process_is_not_read_at_once_is_still_this_move_s(self):
+        self.new(side=J.DESTINATION)
+        j = self.held()
+        now = {"pid": 7, "start": "x", "short": "s", "at": time.time(), "run": "r"}
+        up, looks = [], []
+
+        def running(s):
+            looks.append(1)
+            return now if up and len(looks) > 3 else None
+        engine = types.SimpleNamespace(running=running, absent=lambda s: not up, prepare=lambda *a: None, start=lambda *a: up.append(1) or {"session": S})
+        parts = types.SimpleNamespace(engine=engine, cargo=types.SimpleNamespace(fresh=lambda *a: None, verify=lambda *a: {"equal": True, "differs": []}),
+                                      check=types.SimpleNamespace(may_run=lambda o: []),
+                                      gate=types.SimpleNamespace(write=lambda *a: None, age=lambda s: None, proof=lambda s, op: {"holds": True}))
+        b = W.Destination(j, parts)
+        b.verified = True
+        with mock.patch.dict(W.TIMES, {"poll": 0.01}):
+            self.assertTrue(b.bring_up({}, {"cwd": "/", "settings": ""}, {})["holds"])
+            self.assertEqual((j.rec["launched"], b.here()), (now, (now, True)))
+
+    def test_an_agent_s_time_counts_until_the_session_is_let_go(self):
+        self.new(peer={"machine": "b", "ref": "r", "ssh": "b", "back": "a"}, limit=600)
+        soon, said = time.time() * 1000 + 100_000, []
+        a = W.Source(self.held(), types.SimpleNamespace(rest=types.SimpleNamespace(
+            hold=lambda *x, **k: None, state=lambda s, op: said.pop(0))))
+        a.hold()
+        self.addCleanup(a.lease.end)
+        said[:] = [{"at_rest": True, "stall_at": soon}, {"at_rest": True, "stall_at": None}, {"at_rest": True, "stall_at": None}]
+        self.assertIsNotNone(a.at_rest())
+        with mock.patch.dict(W.TIMES, {"stall_left": 200}):
+            self.assertIsNone(a.at_rest(), "the agent was ended for it, and no later answer tells of it")
+            a.hold()
+            self.assertIsNotNone(a.at_rest())
 
     def test_what_comes_up_is_held_to_this_machine_s_policy(self):
         """By the word of what runs, not only by what it was started with."""

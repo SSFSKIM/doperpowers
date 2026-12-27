@@ -213,7 +213,7 @@ class gate(metaclass=_Part):
                 view.get("phase") in ("reviving", "live"):
             return {"open": True}
         try:
-            got = g.proof(session, op)
+            got = g.proof(session, op, who)
         except Exception as e:  # noqa: BLE001
             return {"holds": False, "why": str(e)}
         row = _S().sibling_module("sminos_wake").row_of(session) or {}
@@ -445,6 +445,13 @@ class engine:
         if not isinstance(row, dict):
             raise Refused("the engine keeps no readable record of this session's launch")
         return row
+
+    @staticmethod
+    def flags(session):
+        """The options as the engine's record of the job has them: it writes a switch of the mode there as it is made, also
+        one made at the terminal of a session that stands still (measured on 2.1.327 and since)."""
+        flags = [f for f in engine._row(session).get("respawnFlags") or [] if isinstance(f, str)]
+        return {key: flag_of(flags, name) for name, key in FLAGS}
 
     @staticmethod
     def launch(session):

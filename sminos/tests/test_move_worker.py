@@ -70,6 +70,8 @@ MORE = {
     "its last row never reaches the disk": ({"unwritten": 9}, None, "undone"),
     "an agent of it stands still for long": ({"stalls": 2}, None, "done"),
     "its agents stand still for long each time": ({"stalls": 9}, None, "undone"),
+    "its mode is switched as it stops": ({"switched": 1}, None, "done"),
+    "its mode is switched as it stops, and B fails": ({"switched": 1, "start": True}, None, "undone"),
     "what the stop found does not read at first": ({"stop_unread": 2}, None, "undone"),
     "the word that it is over does not hold at once": ({"settle_refuses": 2}, None, "done"),
     "B has no way back": ({"no_way_back": True}, None, "done"),

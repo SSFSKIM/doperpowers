@@ -86,7 +86,9 @@ class Engine(Wakers):
             f.write("{\"at\": 1}")
         launch = engine.launch(sid)
         os.unlink(engine._job(sid, ".pending-wakeup"))
+        self.assertEqual(engine.flags(sid), {"model": "haiku", "effort": "", "permission_mode": "auto"})
         engine.prepare(sid, {"model": "opus", "effort": "high", "permission_mode": "plan"}, launch["wakeup"])
+        self.assertEqual(engine.flags(sid), {"model": "opus", "effort": "high", "permission_mode": "plan"})
         after = wake.row_of(sid)
         self.assertEqual(sorted(after["respawnFlags"]), sorted(["--permission-mode", "plan", "--model", "opus", "--effort", "high"]))
         self.assertEqual({k: v for k, v in after.items() if k != "respawnFlags"},
@@ -185,9 +187,11 @@ class Engine(Wakers):
             w.bring_up({}, {})
         j.save("launched", launched={"pid": 1, "start": "x", "short": sid[:8], "at": 0.0, "run": ""}, process={"pid": 1, "start": "x"})
         with mock.patch.dict(W.TIMES, {"torn_wait": 0.05, "poll": 0.01, "settle": 0}), mock.patch.object(engine, "absent", lambda s: False):
-            with mock.patch.object(w, "here", lambda: (j.rec["launched"], True)), mock.patch.object(engine, "end"), \
-                    self.assertRaisesRegex(J.Refused, "cannot be told yet"):
-                w.end()
+            with mock.patch.object(w, "here", lambda: (j.rec["launched"], True)), mock.patch.object(engine, "end"):
+                with self.assertRaisesRegex(J.Refused, "cannot be told yet"):
+                    w.end()
+                with mock.patch.object(engine, "running", lambda s: j.rec["launched"]), self.assertRaisesRegex(J.Refused, "does not end"):
+                    w.end()   # its record did not read as it was to be ended, and the supervisor's next one is ours as well
             self.assertIsNotNone(j.rec["launched"], "it is given up only once it is gone")
             with mock.patch.object(parts.rest, "thaw", lambda s, op: "running", create=True), mock.patch.object(w, "unhold"), \
                     self.assertRaisesRegex(J.Refused, "cannot be told yet"):
@@ -306,7 +310,7 @@ class Flags(unittest.TestCase):
                 raise J.Refused("the session's bridge gave no answer")
             return {"session": "s", "gate": dict(answer), "permissionMode": "auto"}
 
-        def proof(s, op):
+        def proof(s, op, who):
             if answer.get("phase") != "closed":
                 raise J.Refused("the session does not hold")
             return {"who": ask(s, "", {}), "process": None}

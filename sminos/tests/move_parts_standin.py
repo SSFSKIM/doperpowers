@@ -22,6 +22,11 @@ from sminos_move_journal import Refused  # noqa: E402
 OPTIONS = {"model": "opus", "effort": "high", "permission_mode": "auto"}
 
 
+def options_now(w):
+    """What the session runs with: somebody at its terminal may have switched its mode as it was stopped."""
+    return {**OPTIONS, **w.get("row", {})}
+
+
 def me():
     return os.path.basename(os.environ["SMINOS_HOME"])
 
@@ -111,8 +116,8 @@ class check:
 
     @staticmethod
     def may_run(options):
-        assert options["permission_mode"] == OPTIONS["permission_mode"], options
         with world() as w:
+            assert options["permission_mode"] == options_now(w)["permission_mode"], options
             return ["b allows at most default mode"] if goes_wrong(w, "ceiling") else []
 
 
@@ -327,6 +332,8 @@ class rest:
                 raise Refused("the session was not stopped while its hold was sealed")
             if not a["hold"] or a["hold"]["until"] < time.time():
                 raise Refused("the session went on again")
+            if goes_wrong(w, "switched"):
+                w["row"] = {"permission_mode": "default"}
             a["proc"] = a["hold"] = None
             event(w, "a", "closed")
             w["stopped"] = {"last": len(a["disk"]), "rest": {"loops": ["main"], "commands": [] if w["scenario"].get("no_way_back") else [{"task": "one"}]}}
@@ -368,7 +375,7 @@ class gate:
                 return {}
             last = -1 if goes_wrong(w, "bad_proof") else len(x["disk"])
             return {"session": session, "holds": x["proc"]["gated"], "open": x["proc"]["open"], "last": last,
-                    "options": {**OPTIONS, **x["proc"].get("odd", {})}}
+                    "options": {**options_now(w), **x["proc"].get("odd", {})}}
 
     @staticmethod
     def open(session, op):
@@ -444,6 +451,12 @@ class engine:
             return w[me()]["proc"]
 
     @staticmethod
+    def flags(session):
+        with world(False) as w:
+            assert w["a"]["fence"] is None, "its record was looked for where it is not"
+            return {"permission_mode": options_now(w)["permission_mode"], "model": "", "effort": ""}
+
+    @staticmethod
     def launch(session):
         return {"cwd": "/", "settings": "", "wakeup": "soon"}
 
@@ -460,7 +473,7 @@ class engine:
     @staticmethod
     def prepare(session, options, wakeup):
         with world(False) as w:   # what somebody changed since it went on is not taken back
-            assert (options, wakeup) == ((None, None) if str(w[me()]["plan"]).startswith("opened") else (OPTIONS, "soon")), (options, wakeup)
+            assert (options, wakeup) == ((None, None) if str(w[me()]["plan"]).startswith("opened") else (options_now(w), "soon")), (options, wakeup)
 
     @staticmethod
     def start(session, cwd, settings):
