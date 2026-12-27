@@ -20953,7 +20953,10 @@ def _wake_live(tid, session, saved, on_live, short):
 def _wake_wait(session, short):
     """W7, for poll_uuid's bound, on the job this launch's banner named
     (`short`), its owner read first: "copy" once its entry names another
-    session; "live" once the engine's record shows a process holding the
+    session, under a short that is not this one's (the engine gives a copy
+    an id of its own; a waiting process it takes for the session goes by
+    that process's first id until it has loaded, seconds on a loaded
+    machine); "live" once the engine's record shows a process holding the
     session and the entry is this session's (or, while the list shows no
     session for it, the short is the session's own); "failed" once the
     entry, this session's, reads failed and no process holds the session
@@ -20963,7 +20966,7 @@ def _wake_wait(session, short):
     for i in range(max(tries, 1)):
         readable, entry = job_of(short)
         owner = str((entry or {}).get("sessionId") or "")
-        if owner and owner != session:
+        if owner and owner != session and short != session[:8]:
             return "copy"
         running = running_now(session) is not None
         if running and (owner == session or (not owner and short == session[:8])):
