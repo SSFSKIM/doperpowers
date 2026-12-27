@@ -559,6 +559,8 @@ export type BridgeState = {
   agentListsInFlight: Set<Promise<readonly ListedAgent[]>>
   /** Deliveries submitted whose prompt row has not been kept yet, oldest first (`delivered` `entered`). */
   submissions: Submission[]
+  /** The deliveries whose row is being appended now (appendDelivery). */
+  appending: { key: DeliveryKey }[]
   /** The engine answered a read for this session once: a later "no session is bound" is the session leaving, not a start. */
   wasBound: boolean
   /** The session left this process (bridge-moved.tsx); undefined while it is here. */
@@ -723,6 +725,7 @@ const fresh = (): BridgeState => ({
   compactions: 0,
   agentListsInFlight: new Set(),
   submissions: [],
+  appending: [],
   wasBound: false,
   waiting: [],
   isHoldWatched: false,

@@ -1211,6 +1211,7 @@ class Link:
         self.serves_channels = "channels" in caps
         self.takes_moved = "moved" in caps
         self.takes_ledger = "ledger-name" in caps
+        self.plane.states = "conversation" in caps
         try:
             audience.keep_capabilities(caps)
         except OSError as e:

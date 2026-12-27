@@ -460,6 +460,42 @@ class StatusTest(Base):
         self.assertTrue(until(lambda: subscribers() == 0, 3.0), "the silent subscription let go")
 
 
+class RestTest(Base):
+    """The status line's `rest`, which a device's mark stands on (sminos_point)."""
+
+    def test_rest_is_no_turn_and_nothing_given_that_has_not_entered(self):
+        c = self.child()
+        rest = lambda: call(c.sock, "GET", "/status")[1].get("rest")
+        self.assertIsNone(rest(), "a mod that does not say what waits (an older one)")
+        key = {"project": "p", "writer": "m/a", "seq": 7}
+        beat = lambda turn=None, waits=(): c.post({"type": "heartbeat", "t": 0, "state": {
+            **MODE, "mainTurn": turn, "waits": list(waits)}})
+        beat()
+        self.assertIs(rest(), True)
+        s = Stream(c.sock, "?only=status")
+        self.addCleanup(s.close)
+        self.assertTrue(until(lambda: s.lines))
+        c.post({"type": "delivered", "key": key, "outcome": "submitted"})
+        self.assertIs(rest(), False, "given to the engine, not in the conversation yet")
+        self.assertTrue(until(lambda: s.of("status")), "and pushed")
+        c.post({"type": "delivered", "key": key, "outcome": "held", "hold": "panel"})
+        self.assertIs(rest(), False)
+        for outcome in ("entered", "refused"):
+            c.post({"type": "delivered", "key": key, "outcome": "submitted"})
+            c.post({"type": "delivered", "key": key, "outcome": outcome, "reason": "x"})
+            self.assertIs(rest(), True, outcome)
+        c.post({"type": "turn", "phase": "start", "turnId": "t1", "agentId": None, "t": 0})
+        self.assertIs(rest(), False)
+        c.post({"type": "turn", "phase": "complete", "turnId": "t1", "agentId": None, "t": 0})
+        self.assertIs(rest(), True)
+        beat(waits=[key])
+        self.assertIs(rest(), False, "a beat says the whole of it")
+        beat()
+        self.assertIs(rest(), True)
+        c.post({"type": "session", "phase": "moved"})
+        self.assertIs(rest(), False, "the session left this process")
+
+
 class DialogTest(Base):
     """E4: the terminal's answer, observed only while a dialog is drawn, bound to that dialog."""
 

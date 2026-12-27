@@ -526,6 +526,17 @@ def _turn_of(fields):
     return turn if turn is None or (isinstance(turn, str) and turn) else TURN_UNSAID
 
 
+def _waits_of(fields):
+    """The deliveries a resync or a heartbeat's state names as given to the engine and not yet in the conversation
+    (`waits`), by _wait; None from a mod that does not say (an older one)."""
+    waits = fields.get("waits") if isinstance(fields, dict) else None
+    return {_wait(k) for k in waits if isinstance(k, dict)} if isinstance(waits, list) else None
+
+
+def _wait(key):
+    return "%s:%s" % (_mark(key), key.get("seq"))
+
+
 def _refused(kept, key, reason, code=None):
     """`kept` with a refusal of the delivery `key` added, once per key, the
     last REFUSED_KEPT, its reason cut to REASON_MAX, with `code` when it may
@@ -1048,6 +1059,7 @@ class Bridge:
         # carried it (MODE_FIELDS, sminos 1.27.14's report): the daemon's
         # probe reads it here for the session's presence (P5 O9).
         self.mode = {}
+        self.waits = None        # the deliveries given to the engine and not yet in the conversation (_waits_of)
         self.turn = TURN_UNSAID  # the running main turn's id, None when none runs (`turn` on the status line)
         self.child = None        # [its socket's inode, its pid]: this child, as a reload's start names it
         self.usage = None
@@ -1195,15 +1207,22 @@ class Bridge:
     def status_line(self):
         """What the daemon's presence reads of this child (sminos_plane.Bridges): who serves, its launch and lane,
         what its mod can do, the session's permission mode as the mod last reported it, its main turn (absent
-        while not known). Under the lock."""
+        while not known), whether it is at rest (_rest). Under the lock."""
         return {"type": "status", "session": self.session, "pid": os.getpid(), "protocol": PROTOCOL,
                 **({"launch": self.launch} if self.launch is not None else {}),
                 **({"lane": self.lane} if self.lane is not None else {}),
                 **({"capabilities": self.capabilities} if self.capabilities is not None else {}),
-                **self.mode, **self._turn()}
+                **self.mode, **self._turn(), **self._rest()}
 
     def _turn(self):
         return {} if self.turn is TURN_UNSAID else {"turn": self.turn}
+
+    def _rest(self):
+        """`rest`: whether no turn runs, nothing given to the engine waits to enter, and the session has not left this
+        process (sminos_point's mark stands on it). Absent while the mod does not say one of these."""
+        if self.turn is TURN_UNSAID or self.waits is None:
+            return {}
+        return {"rest": self.turn is None and not self.waits and "moved" not in (self.session_info or {})}
 
     def push_status(self, lease=False):
         """Under the lock: the status line said to its subscribers when it changed, and, with `lease` (a mod's
@@ -1280,6 +1299,11 @@ class Bridge:
 
     def _apply(self, e):
         kind, phase = e.get("type"), e.get("phase")
+        if kind == "delivered" and self.waits is not None and isinstance(e.get("key"), dict):
+            if e.get("outcome") == "submitted":
+                self.waits.add(_wait(e["key"]))
+            elif e.get("outcome") in ("entered", "refused"):
+                self.waits.discard(_wait(e["key"]))
         if kind == "chunk":
             # A message's blocks are only ever whole up to its upTo: a chunk
             # that does not follow the last one (a post lost, a start missed)
@@ -1347,6 +1371,7 @@ class Bridge:
             self.capabilities = e["capabilities"] if isinstance(e.get("capabilities"), dict) else None
             self.mode = _mode_of(e)
             self.turn = _turn_of(e)
+            self.waits = _waits_of(e)
             self.turns = {t.get("turnId"): dict(t) for t in e.get("turns") or []}
             streaming = {}
             for entry in e.get("streaming") or []:
@@ -1464,6 +1489,7 @@ class Bridge:
         elif kind == "heartbeat":
             self.mode = _mode_of(e.get("state"))
             self.turn = _turn_of(e.get("state"))
+            self.waits = _waits_of(e.get("state"))
         elif kind == "result":
             r = e.get("result") if isinstance(e.get("result"), dict) else {}
             # An op answered at once, its outcome to follow, keeps its nonce
@@ -1853,7 +1879,7 @@ class Bridge:
                     **({"launch": self.launch} if self.launch is not None else {}),
                     **({"capabilities": self.capabilities} if self.capabilities is not None else {}),
                     **({"holder": self.holder.status()} if self.holder is not None else {}),
-                    **self.mode, **self._turn()}
+                    **self.mode, **self._turn(), **self._rest()}
 
     def superseded(self):
         """POST /superseded: a newer child says it moved its socket onto the path. Believed only as the path

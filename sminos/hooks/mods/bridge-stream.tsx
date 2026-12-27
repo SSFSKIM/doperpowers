@@ -318,12 +318,23 @@ export function modeFields() {
   return r === undefined ? {} : { permissionMode: r.mode, permissionModeAt: r.at, permissionModeFrom: r.from }
 }
 
+/**
+ * The deliveries given to the engine whose words are not known to be in the
+ * conversation yet, whole, in each resync and each heartbeat's state: the
+ * child keeps them between two of these from `delivered`, and a delivery let
+ * go without one (a hook rewrote its words) leaves with the next beat.
+ */
+export function waitFields() {
+  return { waits: [...state.appending, ...state.submissions.filter((s) => s.isSettled !== true)].map(({ key }) => ({ ...key })) }
+}
+
 function wholeResync(): BridgeEvent {
   return {
     type: 'resync',
     turns: [...state.turns.values()],
     // The main turn (null: none runs), left out while unknown, as a heartbeat says it (turnState).
     ...(!state.isTurnUnknown && { mainTurn: state.mainTurn ?? null }),
+    ...waitFields(),
     // Each message also names the blocks a row settled, so a child taking it
     // over ignores their late chunks as this one does.
     streaming: [...state.messages.values()].map((m) => ({ ...shownMessage(m), settled: [...m.settled].sort((a, b) => a - b) })),
@@ -369,6 +380,7 @@ export function forgetLive() {
   // Its agents were set aside first (bridge-agents.tsx, forgetAgents).
   state.agents.clear()
   state.submissions = []
+  state.appending = []
   // The old conversation's prompts: no hold is named for them in the new one.
   state.waiting = []
   state.holdEpoch++
