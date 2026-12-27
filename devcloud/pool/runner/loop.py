@@ -150,8 +150,12 @@ class Runner:
         self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs"}
         self.facts["cores"] = min(self.facts["cores"], self.part.get("cores", math.inf))
         self.facts["gb"] = min(self.facts["gb"], self.part.get("gb", math.inf) + self.facts["reserve_gb"])
+        if self.part:
+            self.facts["share"] = {"jobs": self.part.get("jobs")}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
-        self.login_ca, self.still = None, False
+        self.login_ca, self.still = None, (self.store / "still").exists()
+        if self.still and not self.config.get("rule"):
+            self.stand_still(False)
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
         self.attempts, self.fetching = {}, {}
@@ -612,7 +616,7 @@ class Runner:
             return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
         if self.part and (needs.get("alone") or needs.get("risky")):
             return Refused("the pool has only a part of this machine, where nothing runs --alone or --risky")
-        if len(others) >= self.part.get("jobs", math.inf):
+        if len(others) >= (self.part.get("jobs") or math.inf):
             return Refused(f"the pool has only a part of this machine, for {self.part['jobs']} jobs at a time")
         most = self.facts["gb"] - self.facts["reserve_gb"]
         if needs["gb"] > most:
@@ -838,7 +842,7 @@ class Runner:
             aside_cores = sum(a.use["cores"] for a in self.attempts.values() if a.state == "running" and a.asked.get("background"))
             free_gb = machine.free_gb()
             if self.part:
-                free_gb = min(free_gb, self.facts["gb"] - sum(a.use["gb"] for a in self.attempts.values() if a.state == "running"))
+                free_gb = max(0, min(free_gb, self.facts["gb"] - sum(a.use["gb"] for a in self.attempts.values() if a.state == "running")))
             cards = [self.card(c) for c in self.cards]
             facts = {**self.facts, "gpus": [{"index": c["index"], "name": c["name"], "gb": self.card_gb(c)} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
@@ -939,12 +943,19 @@ class Runner:
             try:
                 ran = subprocess.run(["bash", "-c", self.config["rule"]], cwd=self.base, stdin=subprocess.DEVNULL, capture_output=True,
                                      text=True, timeout=20)
-                self.still = ran.returncode == STILL
+                self.stand_still(ran.returncode == STILL)
                 if ran.returncode:
                     return (ran.stdout + ran.stderr).strip()[:300] or "the machine's own rule says no"
             except (OSError, subprocess.TimeoutExpired) as error:
                 return f"the machine's own rule gave no answer: {error}"
         return None
+
+    def stand_still(self, still):
+        """The jobs' supervisors have them stop where they are, or go on (supervise.py), by a file that also outlives this runner: what
+        the rule said last holds until it says something else."""
+        if still != self.still:
+            (self.store / "still").touch() if still else (self.store / "still").unlink(missing_ok=True)
+            self.still = still
 
     def queue_lock(self):
         """The path of the lock that is to be held here, "" for none."""
@@ -1045,20 +1056,9 @@ class Runner:
                 if (now["open"], now["why"]) != (self.now["open"], self.now["why"]):
                     self.news.set()
                 self.now = now
-                self.stand_still()
             self.ballast()
             looks += 1
             time.sleep(wire.REPORT_S / 3)
-
-    def stand_still(self):
-        """The jobs' processes stop where they are, or go on. They keep their memory, and their time limits wait with them."""
-        for a in list(self.attempts.values()):
-            group = (record.read(a.at / "box.json") or {}).get("group") if a.state == "running" else None
-            try:
-                if group and (at := pathlib.Path(group) / "cgroup.freeze").read_text().strip() != str(int(self.still)):
-                    at.write_text(str(int(self.still)))
-            except OSError:
-                pass            # it has just ended
 
     def share_memory(self, new=None):
         """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. So a job may grow by its
@@ -1068,6 +1068,8 @@ class Runner:
             jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new] + ([new] if new else [])
             uses = {a: a.use["gb"] for a in jobs}
             free = machine.free_gb() - self.facts["reserve_gb"] / 2 - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs)
+            if self.part:
+                free = min(free, self.facts["gb"] - self.facts["reserve_gb"] - sum(max(a.reserve_gb, uses[a]) for a in jobs))
             beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < a.asked["needs"]["gb"]]
             moves, bound = [], None
             for a in beyond:

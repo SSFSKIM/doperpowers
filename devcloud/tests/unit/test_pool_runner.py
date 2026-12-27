@@ -633,6 +633,14 @@ class JobsInUnits(Jobs):
         at.unlink()
         end = c.over(1)["end"]
         self.assertEqual((end["why"], ticks.stat().st_size), ("exit", 100))
+        # One that is cancelled meanwhile ends, and a runner that has no answer yet lets nothing go on.
+        c.grant(2, f"touch {self.base}/two; sleep 60", c.state({"a": "1"}))
+        c.until((self.base / "two").exists, "the second job")
+        at.touch()
+        c.until(lambda: not c.now["open"], "the rule in a report")
+        time.sleep(1)
+        c.stop(2)
+        self.assertEqual(c.over(2)["end"]["why"], "cancelled")
 
 
 def begin(at, now):
@@ -751,6 +759,20 @@ class Store(unittest.TestCase):
         self.assertIn("not to share", why(attempt(11, False, gpu=0, gpu_gb=1.0, risky=True)))
         self.assertIn("does not answer", why(attempt(12, False, gpu=1, gpu_gb=1.0)))
 
+    def test_what_the_rule_said_last_holds_until_it_says_something_else(self):
+        config, still = self.base / "config.json", self.base / "store/still"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "rule": f"exit $(cat {self.base}/answer)"}))
+        for answer, stands in ((75, True), (1, False), (75, True)):
+            (self.base / "answer").write_text(str(answer))
+            r = self.runner()
+            self.assertTrue(r.closed())
+            self.assertEqual(still.exists(), stands)
+            r.alone.close()
+        r = self.runner()
+        with mock.patch.object(loop.subprocess, "run", side_effect=loop.subprocess.TimeoutExpired("rule", 20)):
+            self.assertIn("no answer", r.closed())
+        self.assertTrue(still.exists())
+
     def test_a_part_of_a_machine(self):
         config = self.base / "config.json"
         config.write_text(json.dumps({**json.loads(config.read_text()), "reserve_gb": 1, "share": {"cores": 1, "gb": 2, "gpu_gb": 8, "jobs": 2}}))
@@ -772,6 +794,11 @@ class Store(unittest.TestCase):
                 return (r.no_room(a) or workspace.Refused("")).why
         self.assertEqual((r.facts["cores"], r.facts["gb"], seen()), (1, 3, (8, 0, 0)))
         self.assertLessEqual(r.report(True)[0]["now"]["free_gb"], 3)
+        hog = attempt(9)
+        hog.state = "running"
+        record.replace(hog.at / "use.json", {"cores": 1, "gb": 5})
+        self.assertEqual(r.report(True)[0]["now"]["free_gb"], 0)
+        hog.placed, hog.state = False, "ended"
         r.cards[0]["used_gb"] = 20.0         # the others have begun on the pool's part
         self.assertEqual(seen(), (8, 4.0, 0))
         r.cards[0]["used_gb"] = 6.0

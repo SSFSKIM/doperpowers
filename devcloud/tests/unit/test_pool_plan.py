@@ -62,6 +62,15 @@ class Placement(unittest.TestCase):
         self.assertEqual(self.decide(jobs, [m], [h])[2].machine, "a")
         self.assertEqual(self.decide(jobs, [m], [h] * 20)[2].reason["kind"], "gpu")
 
+    def test_a_part_of_a_machine_takes_so_many_and_none_that_wants_it_whole(self):
+        part = host(cards=[12])
+        part.facts["share"] = {"jobs": 2}
+        run = active(job(1, gpu_gb=1), card=0, gpu=.1)
+        d = self.decide([run, job(2), job(3), job(4, alone=True), job(5, gpu_gb=1, risky=True)], [part])
+        self.assertEqual((d[2].machine, d[3].machine), ("a", None))
+        self.assertEqual((set(d[3].reason["holders"]), d[3].reason["until"]), ({1, 2}, NOW + 150))
+        self.assertEqual([d[i].reason["kind"] for i in (4, 5)], ["none-fits"] * 2)
+
     def test_disappearing_gpu_does_not_lose_the_rest_of_the_grant(self):
         run = active(job(1, gb=14, gpu_gb=4), card=0)
         d = self.decide([run, job(2, gb=4)], [host()])

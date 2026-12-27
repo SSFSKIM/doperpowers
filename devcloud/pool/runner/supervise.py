@@ -72,12 +72,9 @@ class Group:
         except (OSError, IndexError, ValueError):
             return None
 
-    def still(self):
-        """Whether the runner has it stand still (loop.stand_still)."""
-        try:
-            return (self.at / "cgroup.freeze").read_text().strip() == "1"
-        except OSError:
-            return False
+    def stand(self, still):
+        """Its processes stop where they are, or go on. They keep their memory."""
+        self.set("cgroup.freeze", int(still))
 
     def bound(self):
         return int((self.at / "memory.max").read_text()) / procs.GB
@@ -148,6 +145,9 @@ class Watched:
     def over(self, limit):
         return "memory" if self.size > limit and sum(procs.each(procs.exact_gb, self.family.known).values()) > limit else ""
 
+    def stand(self, still):
+        self.family.signal(signal.SIGSTOP if still else signal.SIGCONT)
+
     def terminate(self):
         self.family.signal(signal.SIGTERM)
 
@@ -161,6 +161,7 @@ class Supervisor:
         self.start = time.time()
         self.peak, self.cpu, self.recent = 0.0, 0.0, []
         self.told = None              # why the job is being ended
+        self.still = False            # it stands still
         self.waker, wakes = os.pipe()
         for fd in (self.waker, wakes):
             os.set_blocking(fd, False)
@@ -232,8 +233,9 @@ class Supervisor:
         now = begun
         while True:
             before, now = now, time.monotonic()
-            if isinstance(self.box, Group) and self.box.still():
-                deadline += now - before
+            if self.still:
+                deadline += now - before        # its time limit waits with it
+            self.stand()
             status = self.reap(main.pid)
             if status is not None:
                 main.returncode = 0           # so that Popen does not wait for it again
@@ -262,6 +264,18 @@ class Supervisor:
                 os.read(self.waker, 4096)
             except BlockingIOError:
                 pass
+
+    def stand(self):
+        """Whether it is to stand still is the runner's word (loop.stand_still). It is asked for here, once the command has started and
+        while this process can still end it."""
+        still = (self.at.parent.parent / "still").exists()
+        if still == self.still:
+            return
+        self.still = still
+        try:
+            self.box.stand(still)
+        except OSError as error:
+            print(f"the job cannot stand still: {error}", file=sys.stderr, flush=True)
 
     def over(self):
         """Why its memory ended it, or nothing. `room`: not for its own limit, but for a lower bound, since the runner had no more to

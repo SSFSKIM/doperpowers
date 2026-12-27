@@ -40,6 +40,8 @@ def admin(argv):
 def serve(path, address):
     with open(path / "service.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for left in path.glob("tmp*"):       # copies that an earlier life was making
+            shutil.rmtree(left, ignore_errors=True)
         with closing(Store(path)) as store:
             store.url = f"http://{f'[{address[0]}]' if ':' in address[0] else address[0]}:{address[1]}"
             clouds = Clouds(store)

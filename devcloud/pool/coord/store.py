@@ -972,6 +972,8 @@ class Store(fleet.Fleet):
         ids = [r["id"] for r in active]
         if active and (needs.get("alone") or any(n.get("alone") for n in limits)):
             return reason("alone", "Exclusive use.", host, ids)
+        if len(active) >= ((facts.get("share") or {}).get("jobs") or math.inf):
+            return reason("alone", "The pool's part of the machine has as many jobs as it may.", host, ids)
         kept = [needs["gb"] if d.reserve_gb is None else d.reserve_gb, *(
             n["gb"] if (g := _kept(r)) is None else g for r, n in zip(active, limits))]
         if sum(kept) > facts["gb"] - facts["reserve_gb"]:
