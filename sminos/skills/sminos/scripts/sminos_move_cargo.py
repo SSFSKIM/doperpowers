@@ -881,6 +881,8 @@ def ask_look(source, far, found, only=None):
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
                        "reserved": reserved, "tips": sorted(gitside.named(w["repo"]))})
     said, unsure = far.call({"do": "look", "session": source.session, "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
+    if "system" not in said:
+        raise Refused("the other machine's sminos is older than this one: update it there first")
     for u in units:
         if u["rule"] == "own":   # the same size at both ends: whether it is the same file only its content says
             for rel, (_, _, now) in (said["units"][u["key"]].get("drift") or {}).items():
