@@ -152,7 +152,13 @@ describe('coming to rest', () => {
     loopOf(A).phase = 'turn'
     await h.raise('turn.complete', { turnId: loopOf(A).turnId, agentId: A, reason: 'answer' }, () => ({}))
     expect(await at()).toMatchObject({ isAtRest: false })
-    await h.pass(61_000, 5_000)
+    await h.pass(50_000, 5_000)
+    // Another turn of it has its own time.
+    await h.raise('turn.start', { turnId: 'later', agentId: A, text: '' }, () => ({}))
+    await h.raise('turn.complete', { turnId: 'later', agentId: A, reason: 'answer' }, () => ({}))
+    await h.pass(20_000, 5_000)
+    expect(await at()).toMatchObject({ isAtRest: false })
+    await h.pass(41_000, 5_000)
     expect(await at()).toMatchObject({ isAtRest: true })
   })
 
@@ -601,47 +607,17 @@ describe('behind the gate', () => {
     expect(revivalOf(h)).toMatchObject({ tree: true, agents: { [D]: { state: 'missing' }, [C]: { state: 'released' } } })
   })
 
-  test('one that waited and is written to before its turn is ended for it answers that itself', async () => {
+  test('an agent that is still brought back is sent nothing by others, and its sender hears so', async () => {
     const h = moveHarness({ files: gated() })
     h.preparing.set(D, 20_000)
     await h.start()
     await open(h)
     expect(h.requests).toContain('main')
-    h.queues.add(D)
-    await h.raise('session.send', { to: D, text: 'and how far are you?' }, () => ({ isDelivered: true }))
-    await h.pass(30_000)
-    expect(h.requests).toContain(D)
-    expect(h.rows.filter((r) => r.text === PARKED).map((r) => r.agentId)).toEqual([A, B])
-    expect(revivalOf(h).tree).toBe(true)
-    // And in the process after this one, where this ends first: with the words themselves, until a row holds them.
-    const unread = Object.fromEntries(h.files)
-    await h.append('delivery', 'and how far are you?', D)
-    const read = Object.fromEntries(h.files)
-    const next = async (files: Record<string, string>) => {
-      const two = moveHarness({ files, pid: 4001 })
-      await two.start()
-      await two.pass(3_000)
-      expect(two.requests).toContain(D)
-      return two.spawned.find((s) => s.id === D)?.prompt
-    }
-    expect(await next(unread)).toBe('D: moved\n\nand how far are you?')
-    expect(await next(read)).toBe('D: moved')
-  })
-
-  test('a message that does not arrive starts nothing, and is waited for before a turn is ended', async () => {
-    const h = moveHarness({ files: gated() })
-    await h.start()
-    let answer: (r: unknown) => void = () => undefined
-    h.preparing.set(D, 3_000)
-    await open(h)
-    const sent = h.raise('session.send', { to: D, text: 'are you there?' }, () => new Promise((resolve) => (answer = resolve)))
-    await h.pass(10_000)
-    expect(loopOf(D).phase).toBe('held')
-    answer({ isDelivered: false })
-    await sent
-    await h.pass(2_000)
-    expect(h.requests).toEqual(['main', C])
-    expect(revivalOf(h)).toMatchObject({ tree: true, agents: { [D]: { state: 'waiting' } } })
+    const send = () => h.raise('session.send', { to: D, text: 'how far are you?' }, () => ({ isDelivered: true }))
+    expect(await send()).toMatchObject({ isDelivered: false, reason: expect.stringContaining('once more in a minute') })
+    await h.pass(25_000)
+    expect(h.rows.filter((r) => r.text === PARKED).map((r) => r.agentId)).toEqual([A, B, D])
+    expect(await send()).toEqual({ isDelivered: true })
   })
 
   test('main reads of the move first, though that is dropped once and somebody speaks meanwhile', async () => {
@@ -798,12 +774,14 @@ describe('behind the gate', () => {
     expect(texts(two)).toEqual(['main: moved'])
     // The time of another passes while nobody runs once more: that one is given, and not one the engine ran meanwhile.
     const again = revivalOf(h)
-    h.files.set(gateFile('gate.json'), JSON.stringify(plan({ agents: [], commands: [], caught: [{ text: 'do ranThere', origin: 'scheduled-trigger' }], scheduled: [...scheduled, at('soon', 1_001_500), at('ranSince', 1_001_500)] })))
-    const three = moveHarness({ files: Object.fromEntries([...h.files, [gateFile('revival.json'), JSON.stringify({ ...again, main: 'prompted', isMainOver: true, dueThrough: 1_001_000, ran: ['do ranSince'], done: false })]]), pid: 4001 })
+    h.files.set(gateFile('gate.json'), JSON.stringify(plan({ agents: [], commands: [], caught: [{ text: 'do ranThere', origin: 'scheduled-trigger' }], scheduled: [...scheduled, at('soon', 1_001_500), { ...at('soon2', 1_001_600), prompt: 'do soon' }, at('ranSince', 1_001_500)] })))
+    // What the engine runs itself before all is done is kept as caught, and so known.
+    h.files.set(gateFile('caught.json'), JSON.stringify([...JSON.parse(h.files.get(gateFile('caught.json')) as string), { text: 'do ranSince', origin: 'scheduled-trigger' }]))
+    const three = moveHarness({ files: Object.fromEntries([...h.files, [gateFile('revival.json'), JSON.stringify({ ...again, main: 'prompted', isMainOver: true, dueThrough: 1_001_000, done: false })]]), pid: 4001 })
     await three.pass(10_000)
     await three.start()
     await three.pass(2_000)
-    expect(texts(three)).toEqual(['do soon'])
+    expect(texts(three)).toEqual(['do ranSince', 'do soon', 'do soon'])
   })
 
   test('a state the mover waits for is written until it is there', async () => {

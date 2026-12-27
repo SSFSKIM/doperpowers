@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { MAIN, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, writeList, writeWhole } from './move-state'
-import type { Loop, Scheduled } from './move-state'
+import type { Scheduled } from './move-state'
 import { NOT_REPORTED, NO_REPORT, owe } from './move-rest'
 import { runCli } from './run'
 
@@ -60,8 +60,7 @@ export type Plan = {
   scheduled?: Scheduled[]
 }
 
-/** `isSpoken`: somebody wrote to it while it was started again, which it has to answer; `said`: of that, what no row of it holds yet. */
-export type AgentFate = { state: 'starting' | 'held' | 'parked' | 'released' | 'on' | 'waiting' | 'missing'; tries: number; why?: string; detour?: string; hasReported?: boolean; isNamed?: boolean; isSpoken?: boolean; said?: string[] }
+export type AgentFate = { state: 'starting' | 'held' | 'parked' | 'released' | 'on' | 'waiting' | 'missing'; tries: number; why?: string; detour?: string; hasReported?: boolean; isNamed?: boolean }
 export type Revival = {
   op: string
   /** The tree is live: every agent is started under its parent, the stand-ins run. Messages may flow. */
@@ -82,8 +81,6 @@ export type Revival = {
   read?: string[]
   /** The scheduled prompts whose time passed up to this moment, while no process of the session ran, are among what was caught. */
   dueThrough?: number
-  /** Those the engine ran itself since. */
-  ran?: string[]
   /** How many of what was caught, the plan's first, then the gate's, are given. */
   caughtGiven?: number
 }
@@ -102,10 +99,6 @@ type GateState = {
   due?: Set<string>
   /** The loops let go on while the rest of the tree is still brought back, main among them. */
   on: Set<string>
-  /** The agents somebody wrote to since they were started: that message is theirs to answer, so none is parked. */
-  spoken: Set<string>
-  /** How many messages to an agent are on their way now: whether they arrive decides whether it may be parked. */
-  sending: Map<string, number>
   /** Main has its word of the move, or did not take it in three times: what others say comes after it. */
   isMainTold: boolean
   /** That word, as it is submitted. */
@@ -132,7 +125,7 @@ type GateState = {
   pid?: number
   failures: number
 }
-const fresh = (): GateState => ({ on: new Set(), spoken: new Set(), sending: new Map(), isMainTold: false, parked: new Set(), wereParked: new Set(), revived: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), rerouted: new Set(), isReviving: false, isGiving: false, failures: 0 })
+const fresh = (): GateState => ({ on: new Set(), isMainTold: false, parked: new Set(), wereParked: new Set(), revived: new Set(), own: new Set(), standIns: new Map(), detours: new Map(), rerouted: new Set(), isReviving: false, isGiving: false, failures: 0 })
 export let gating: GateState = fresh()
 export function resetGate() {
   gating = fresh()
@@ -170,7 +163,7 @@ export function gateStand(id: string): Stand {
   if (gate.kind === 'away') {
     return { kind: 'end', text: gate.words }
   }
-  return gate.phase === 'reviving' && gating.parked.has(id) && !gating.spoken.has(id) && !gating.sending.has(id) ? { kind: 'end', text: PARKED } : { kind: 'wait' }
+  return gate.phase === 'reviving' && gating.parked.has(id) ? { kind: 'end', text: PARKED } : { kind: 'wait' }
 }
 
 /** Whether nothing may reach the session: gated, its tree not live yet, or living elsewhere. */
@@ -189,6 +182,10 @@ export function shutReason(loop?: string): string | undefined {
  * being given what came before them. The person's own stand in the box and go in as soon as main may act.
  */
 export function mainShut(origin: string, text: string): string | undefined {
+  if (origin === SCHEDULED && gating.gate?.kind === 'gated' && !gating.gate.revival.done) {
+    // Kept and given with what was caught: a process after this one then knows which of them had their time.
+    return GATED
+  }
   const why = shutReason(MAIN)
   if (why !== undefined || gating.gate?.kind !== 'gated' || (origin === 'plugin' && text === gating.word)) {
     return why
@@ -623,12 +620,6 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   revival.done = false
   revival.commands = stood
   for (const a of agents) {
-    const { isSpoken, said = [] } = revival.agents[a.id] ?? {}
-    if (isSpoken === true) {
-      a.role = 'work'
-      // What it had not read ended with the process that took it in.
-      a.text = [a.text, ...said].join('\n\n')
-    }
     delete revival.agents[a.id]
     gating.revived.add(a.id)
   }
@@ -641,6 +632,7 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   const isOurs = () => gating.gate === gate
   if (revival.main === 'prompted' || revival.main === 'noted') {
     gating.on.add(MAIN)
+    gating.isMainTold = true
     wakeLoop(loopOf(undefined))
   }
   const ups = new Map<string, Promise<void>>()
@@ -757,10 +749,10 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
         gating.parked.add(agent.id)
         gating.wereParked.add(agent.id)
         wakeLoop(loop)
-        await until($, () => loop.phase === 'idle' || gating.spoken.has(agent.id) || !isOurs(), PARK_WAIT_MS)
+        await until($, () => loop.phase === 'idle' || !isOurs(), PARK_WAIT_MS)
         await looked($, agent.id)
         gating.parked.delete(agent.id)
-        fate.state = gating.spoken.has(agent.id) ? 'released' : 'parked'
+        fate.state = 'parked'
       } else {
         fate.state = 'released'
       }
@@ -900,26 +892,22 @@ async function keepMissed($: EngineInterface, gate: Gated) {
   const now = (await $.clock.now()) - FIRE_SLACK_MS
   const from = revival.dueThrough ?? -Infinity
   // `<<autonomous-loop>>` and its like stand for words the engine puts in as it runs them, and recur.
-  const past = (plan.scheduled ?? []).filter((s) => s.at >= from && s.at < now && !s.prompt.startsWith('<<autonomous-loop'))
+  const past = (plan.scheduled ?? []).filter((s) => s.at < now && !s.prompt.startsWith('<<autonomous-loop'))
   if (past.length > 0) {
     const ahead = new Set((await schedules($)).filter((s) => !s.isRecurring).map((s) => s.id))
     const list = await caughtHere($, gate.session)
-    for (const s of past) {
-      const hasRun = revival.ran?.includes(s.prompt) === true || [...plan.caught, ...list].some((c) => c.origin === SCHEDULED && c.text === s.prompt)
-      if (!ahead.has(s.id) && !hasRun) {
+    // One for one: two of them may say the same.
+    const ran = [...plan.caught, ...list].filter((c) => c.origin === SCHEDULED).map((c) => c.text)
+    for (const s of past.sort((a, b) => a.at - b.at)) {
+      const at = ran.indexOf(s.prompt)
+      if (at >= 0) {
+        ran.splice(at, 1)
+      } else if (!ahead.has(s.id) && s.at >= from) {
         await keepCaught($, { text: s.prompt, origin: SCHEDULED })
       }
     }
   }
   revival.dueThrough = now
-}
-/** A scheduled prompt the engine runs here itself: written down first, so that the process after this one does not take it for missed. */
-export async function noteRan($: EngineInterface, text: string) {
-  const gate = gating.gate
-  if (gate?.kind === 'gated' && !gate.revival.done && gate.plan?.scheduled?.some((s) => s.prompt === text) === true) {
-    gate.revival.ran = [...(gate.revival.ran ?? []), text]
-    await keep($, gate)
-  }
 }
 /** The origin of a prompt the engine's scheduler runs. */
 export const SCHEDULED = 'scheduled-trigger'
@@ -1108,51 +1096,15 @@ async function nameMissing($: EngineInterface, plan: Plan, revival: Revival) {
 
 // ------------------------------------------------------------------ what the hooks ask
 
-/** An agent is being sent something while its session is brought back, by another than the revival: true where that is so, and `sendOver` is owed. */
-export function sendBegins(agentId: string, text: string): boolean {
-  const gate = gating.gate
-  const own = gate?.kind === 'gated' && !gate.revival.done && gate.revival.agents[agentId] !== undefined ? gate.plan?.agents.find((a) => a.id === agentId)?.text : undefined
-  if (own === undefined || text.includes(own) || gating.rerouted.has(text)) {
-    return false
-  }
-  gating.sending.set(agentId, (gating.sending.get(agentId) ?? 0) + 1)
-  return true
-}
-export function sendOver(agentId: string) {
-  const left = (gating.sending.get(agentId) ?? 1) - 1
-  if (left > 0) {
-    gating.sending.set(agentId, left)
-  } else {
-    gating.sending.delete(agentId)
-    wakeLoop(loopOf(agentId))
-  }
-}
-/** It arrived: the agent has it to answer, and its sender hears so once that is on disk, for the process after this one. */
-export async function spokenTo($: EngineInterface, agentId: string, text: string) {
-  const gate = gating.gate
-  const fate = gate?.kind === 'gated' ? gate.revival.agents[agentId] : undefined
-  if (fate !== undefined) {
-    gating.spoken.add(agentId)
-    fate.isSpoken = true
-    fate.said = [...(fate.said ?? []), text]
-    await keep($, gate as Gated)
-  }
-}
-/** A row brought a loop something it was owed: what it was sent and still is without. */
-export async function hasRead($: EngineInterface, loop: Loop) {
-  const gate = gating.gate
-  const fate = gate?.kind === 'gated' ? gate.revival.agents[loop.id] : undefined
-  if (fate?.said !== undefined && fate.said.length > 0) {
-    fate.said = fate.said.filter((text) => loop.owed.some((o) => o.text === text))
-    await keep($, gate as Gated)
-  }
-}
-
-/** Whether an agent is still to be started here, with the word of the move, by the one that waits for it: nobody else's message starts it before. */
+/**
+ * Whether an agent is still being brought back: nobody else's message starts it, or reaches it, before it is let go. One that only
+ * waited has its turn ended with no request, and what came for it by then would count as read; and only the word of the move
+ * outlives this process.
+ */
 export function isToCome(agentId: string, text: string): boolean {
   const gate = gating.gate
   const agent = gate?.kind === 'gated' && gate.phase === 'reviving' && gating.due?.has(agentId) === true ? gate.plan?.agents.find((a) => a.id === agentId) : undefined
-  return agent !== undefined && !isLive(agentId) && !text.includes(agent.text) && ['starting', undefined].includes((gate as Gated).revival.agents[agentId]?.state)
+  return agent !== undefined && !gating.on.has(agentId) && !text.includes(agent.text) && (gate as Gated).revival.agents[agentId]?.state !== 'missing'
 }
 
 /** A loop's request goes to the model: what it says from now on is its own, a word that it waits too. */

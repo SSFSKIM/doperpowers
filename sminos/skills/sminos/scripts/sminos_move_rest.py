@@ -412,7 +412,7 @@ def _shown(session, op, answer):
                 "description": v.get("description") or meta.get("description"), "state": v["state"],
                 "role": {"held": "work", "waiting": "wait", "idle": "idle"}.get(v["state"], "work"),
                 "calls": v.get("calls") or [], "unread": v.get("unread") or [], "transcript": path,
-                "last_row": v.get("lastRow")}
+                "last_row": v.get("lastRow"), "named": v.get("lastRow")}
         if v.get("workflow"):
             loop["workflow"] = v["workflow"]
         if path is None:
@@ -658,8 +658,10 @@ def _moved_since(rest, seen):
     row is one the module names. Asked once the process is frozen. Then the answer is true of what lies on disk, and of a loop on
     its way to its next request too: nothing of it is put right afterwards."""
     for x in rest["loops"]:
-        last = next(_talk(x["transcript"], SAID_ROWS), None) if x["transcript"] else None
-        if last is not None and last != x["last_row"] and last != seen.get(x["id"]) and not _named(x["transcript"], x["last_row"], last):
+        last, before = next(_talk(x["transcript"], SAID_ROWS), None) if x["transcript"] else None, seen.get(x["id"])
+        if last is None and (before or x["named"]):
+            return x["id"]   # it cannot be read
+        if last is not None and last not in (x["named"], before) and not _named(x["transcript"], x["named"], last):
             return x["id"]
     return ""
 

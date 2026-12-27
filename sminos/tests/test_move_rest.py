@@ -293,6 +293,26 @@ class Stop(Rig):
         self.write(path, [{"text": "given before", "at": 500}, {"text": "late", "at": 1500}])
         self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
 
+    def test_a_transcript_that_cannot_be_read_any_more_refuses_the_stop(self):
+        real = R._talk
+        with mock.patch.object(R, "_talk", lambda path, kinds: iter(()) if R._stat(self.engine.pid)[:1] == "T" else real(path, kinds)):
+            with self.assertRaisesRegex(R.Refused, "wrote after"):
+                R.stop(self.session, self.op)
+
+    def test_a_row_written_as_the_answer_came_is_none_it_names(self):
+        """The module names no row of a loop it has not seen write: what was there before the question counts, not what came with the answer."""
+        ask = self.ask
+
+        def asked(session, op, body, wait_ms=0):
+            got = ask(session, op, body)
+            for x in got["loops"]:
+                x.pop("lastRow")
+            if "sealMs" in body:
+                self.write(self.agent, row("user"))
+            return got
+        with mock.patch.object(R, "ask", asked), self.assertRaisesRegex(R.Refused, "loop a1 wrote after"):
+            R.stop(self.session, self.op)
+
     def test_a_pid_taken_by_another_process_gets_no_signal(self):
         with mock.patch.object(os, "kill") as kill:
             self.assertFalse(R._signal({"pid": self.engine.pid, "start": "Mon Jan  1 00:00:00 2001"}, signal.SIGKILL))

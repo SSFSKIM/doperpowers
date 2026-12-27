@@ -7,7 +7,7 @@ import type { Answer, Command } from './bridge-state'
 import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
 import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, clearCalls, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, notRun, owe, rowReadies, rowShows, viewLoops } from './move-rest'
-import { GATED, ORPHAN, SCHEDULED, gateNow, gateStand, giveLeft, gating, goesOn, hasRead, isHeld, isShut, isToCome, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, mainShut, noteRan, rewordEnd, rewordOrphan, sessionIs, sendBegins, sendOver, shutReason, spokenTo, takeReport, tellFinished, tookIn } from './move-gate'
+import { GATED, ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isToCome, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, mainShut, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
 
 /**
  * The session's move to another machine, on this side of the engine (docs/doperpowers/specs/2026-12-26-session-move-design.md,
@@ -306,7 +306,7 @@ export function registerMove(on: On) {
       return { deny: shutReason() ?? 'sminos starts this agent again itself' }
     }
     if (resumed !== undefined && isToCome(resumed, e.prompt)) {
-      return { deny: 'that agent is being started again after this session was moved: send it once more in a minute' }
+      return { deny: COMING }
     }
     const starter = loopName(e.parentAgentId)
     if (resumed === undefined && isHeld(starter)) {
@@ -351,8 +351,8 @@ export function registerMove(on: On) {
         loop.heldAt = undefined
         if (e.agentId !== undefined && loop.workflow === undefined) {
           loop.report = 'due'
-          // Some runs report to nobody.
-          $.clock.after(REPORT_DUE_MS, () => (loop.report === 'due' ? (loop.report = undefined) : undefined))
+          // Some runs report to nobody. A later turn of it has a wait of its own.
+          $.clock.after(REPORT_DUE_MS, () => (loop.report === 'due' && loop.turnId === e.turnId ? (loop.report = undefined) : undefined))
         }
       }
       if (e.agentId === undefined) {
@@ -400,9 +400,6 @@ export function registerMove(on: On) {
       }
       return { drop: why }
     }
-    if (origin === SCHEDULED) {
-      await noteRan($, e.text)
-    }
     // A prompt that waits its turn is owed to main until its row is in.
     if (e.command === undefined) {
       const owed = { kind: 'prompt' as const, mark: e.text.slice(0, 400), text: e.text, from: origin }
@@ -434,23 +431,23 @@ export function registerMove(on: On) {
       await caught($, rest, MAIN, e.text, e.origin.kind)
     } else {
       await keepCaught($, { text: e.text, origin: e.origin.kind })
+      // A hand-back is filed for the process after this one too: it is given from here alone.
+      const main = loopOf(undefined)
+      const reports = main.owed.filter((o) => o.kind === 'report' && e.text.includes(`from="${o.mark}"`))
+      main.owed = main.owed.filter((o) => !reports.includes(o))
+      await tookIn($, reports.map((o) => o.mark))
     }
     return { consumed: 'the session is being moved' }
   }).catch((_, e, next) => next(e))
 
   on('session.send', { text: /^/ }, async ($, e, next) => {
-    const isWork = sendBegins(e.to, e.text)
-    let kept: Promise<void> | undefined
-    const sent = await next(e).then(
-      (r) => {
-        kept = isWork && r.isDelivered ? spokenTo($, e.to, e.text) : undefined
-        return r
-      },
-    ).finally(() => (isWork ? sendOver(e.to) : undefined))
+    if (isToCome(e.to, e.text)) {
+      return { isDelivered: false as const, reason: COMING }
+    }
+    const sent = await next(e)
     if (sent.isDelivered && !gating.rerouted.has(e.text) && /^a[0-9a-f]{16}$/.test(e.to)) {
       owe(loopOf(e.to), { kind: 'message', mark: markOf(e.text), text: e.text, ...(e.agentId !== undefined && { from: e.agentId }) })
     }
-    await kept
     return sent
   }).catch((_, e, next) => next(e))
 
@@ -494,7 +491,6 @@ export function registerMove(on: On) {
       if (loop.owed.length < owed) {
         // Whatever it came by, it is read only once it is on disk.
         loop.lastRow = stored.uuid
-        await hasRead($, loop)
       }
       if (e.door !== 'response') {
         const ends = (text.match(NOTIFICATION) ?? []).filter((n) => !ORPHAN.test(n))
@@ -529,6 +525,7 @@ async function passReport($: EngineInterface, e: AgentReportInput, next: (e: Age
 
 /** How long the engine may take from the end of an agent's turn to its report. */
 const REPORT_DUE_MS = 60_000
+const COMING = 'that agent is being started again after this session was moved, and nothing was sent to it: send it once more in a minute'
 const GATE_UNREAD = 'whether this session may act here is not known yet'
 const markOf = (text: string) => (text.trim().split('\n')[0] ?? '').slice(0, 200)
 

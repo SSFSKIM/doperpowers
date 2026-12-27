@@ -267,7 +267,7 @@ it restarts only main's direct children, only those whose launch is in the conve
 
 - First the tree, then the mail: agents are live again under their real parents, and stand-ins run (D3), before a message is delivered.
 - From the top down, siblings side by side: an agent whose descendant is at work is made live first, by a message from its own parent; its child is messaged *as that parent*, which makes the child's report
-  go to it. Main goes on as soon as each of them has begun a turn and its own stand-ins run; its word of the move is the first thing it takes in, and what is written to an agent meanwhile is on disk before its sender hears that it arrived. One that had only been waiting has its turn ended without a model request, and is back where it was, waiting. Each that worked is
+  go to it. Main goes on as soon as each of them has begun a turn and its own stand-ins run; its word of the move is the first thing it takes in, and a message to an agent still being brought back is refused with the word to send it again in a minute. One that had only been waiting has its turn ended without a model request, and is back where it was, waiting. Each that worked is
   let go once those above it wait. (*Measured* to depth 3.
   A message from main to a grandchild works too, but its report then goes to main and its parent waits for ever.) A parent of a custom type that may not send messages cannot do this: its child goes on under main, and the
   mover hands the report to the parent, which waits on a stand-in command.
