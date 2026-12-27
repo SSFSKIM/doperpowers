@@ -256,11 +256,11 @@ def _wrote(path, row):
         mm.close()
 
 
-def proof(session, op):
+def proof(session, op, who=None):
     """The process that answers for the session is it, is held by this move's gate, and wrote nothing of its own since the stop:
     {holds: true, who} with what its bridge says (model, permission mode, cwd, transcript, loops). Refused, in words, otherwise;
-    a bridge that does not answer yet is Refused too: ask again."""
-    who = R.ask(session, "move-who", {})
+    a bridge that does not answer yet is Refused too: ask again. `who`: its answer, where it was just asked."""
+    who = who or R.ask(session, "move-who", {})
     gate = who.get("gate") or {}
     if who.get("session") != session:
         raise Refused("the process that answers is session %s" % who.get("session"))

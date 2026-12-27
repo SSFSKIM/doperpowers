@@ -101,7 +101,7 @@ TIMES = {
     "proof_every": 5.0,      # B's proof looked at again while it waits
     "start_wait": 180.0,     # from the engine's start to the gate's word
     "torn_wait": 10.0,       # how long a record of the engine's that does not read is looked at again
-    "stall_left": 45.0,      # before the engine ends a held agent for standing still, what a stop or a letting go takes
+    "stall_left": 90.0,      # before the engine ends a held agent for standing still, what the last questions and the stop take
     "launch_wait": 30.0,     # a start cut short with its worker: its process may come up this long after it began at least
     "launch_limit": 360.0,   # and this long at most, while the launcher that worker left behind still runs
     "ready_wait": 600.0,     # B gated without a word
@@ -322,9 +322,11 @@ class Worker:
             if since > TIMES["launch_limit"]:
                 raise Refused("a start of the session that was cut short is still under way")
             time.sleep(min(TIMES["poll"], 0.5))
-        if now is None:
-            if began:
+        if now is None and began:
+            now = self.other()
+            if now is None:
                 self.j.save("launched", launched=None, launching=None)
+        if now is None:
             return None, False
         if mine and (now["pid"], now["start"]) == (mine["pid"], mine["start"]):
             if now.get("run") and not mine.get("run"):
@@ -337,11 +339,15 @@ class Worker:
 
     def end(self):
         """The process this move started ended; any other is left alone, whatever has the session from now on too."""
-        now, ours = self.here()
-        if ours:
+        for _ in range(STOPS):   # the supervisor may put another in its place meanwhile
+            now, ours = self.here()
+            if not ours:
+                return
             self.call("engine.end", self.s, now)
-            self.other()
-            self.j.save("launched", launched=None, launching=None)
+            if self.other() is None:
+                return self.j.save("launched", launched=None, launching=None)
+        if self.here()[1]:
+            raise Refused("the session's process here does not end")
 
     def other(self):
         """The process that has the session, None once it is established that none has (the engine's records are read whole).
@@ -401,7 +407,7 @@ class Worker:
                 self.j.save("launched", launched=None, launching=None)
             raise
         itself = got.get("session") == s
-        self.j.save("launched", launched=self.P.engine.running(s) if itself else None, launching=None)
+        self.j.save("launched", launched=self.other() if itself else None, launching=None)
         if not itself:
             raise Refused("the engine started another session (%s) in place of this one"
                           % str(got.get("session") or got.get("short") or "?")[:8])
@@ -417,10 +423,13 @@ class Worker:
         is coming up is given its time, and one that says nothing as long again: silence is no answer."""
         began = time.time()
         while True:
-            proof, now = self.P.gate.proof(self.s, self.op) or {}, self.P.engine.running(self.s)
+            proof = self.P.gate.proof(self.s, self.op) or {}
             if not opening:
                 proof.pop("open", None)
-            if proof.get("holds") or proof.get("open") or now is None:
+            if proof.get("holds") or proof.get("open"):
+                return proof
+            now = self.other()
+            if now is None:
                 return proof
             if time.time() - (began if proof.get("silent") else now["at"]) > TIMES["start_wait"]:
                 return proof
@@ -573,10 +582,11 @@ class Source(Worker):
         j.to("resting")
         asked = Aside(self.again)   # beside the coming to rest: a busy B takes its time to answer, and the session stands still
         self.rest()
-        launch, options = self.stop(asked)
+        launch = self.stop(asked)
         self.lease.end()
         self.stopped()
-        j.to("stopped")
+        options = self.options()
+        j.to("stopped", options=options)
         moved = self.call("cargo.fence", s, op)
         self.nobody()
         tasks = (self.call("home.export", s, op, transcripts=moved) or {}).get("open_tasks") or []
@@ -626,7 +636,7 @@ class Source(Worker):
             self.lease.end()
         lease = Lease(lambda: self.P.rest.hold(s, op, there, limit, TIMES["ttl"]))
         self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
-        self.lease = lease
+        self.lease, self.stall = lease, None
         lease.start()
 
     def come_to_rest(self):
@@ -659,7 +669,9 @@ class Source(Worker):
         got = self.P.rest.state(self.s, self.op) or {}
         waits = got.get("waits_for") or ()
         self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
-        self.stalling = bool(got.get("stall_at")) and time.time() > got["stall_at"] / 1000 - TIMES["stall_left"]
+        # The first there was counts until the session is let go: an agent that was ended for it is in no later answer.
+        self.stall = min((at for at in (self.stall, got.get("stall_at")) if at), default=None)
+        self.stalling = bool(self.stall) and time.time() > self.stall / 1000 - TIMES["stall_left"]
         self.say_waits(got, waits)
         if got.get("cannot"):
             raise Refused(got["cannot"])
@@ -684,7 +696,7 @@ class Source(Worker):
             J.put(J.files(self.op, "waits.json"), now, durable=False)
 
     def stop(self, asked):
-        """The session stopped as it stands at rest: {its launch, its options}. A loop at rest is let make another step for
+        """The session stopped as it stands at rest: its launch. A loop at rest is let make another step for
         what it is given (a command's end, a report), which is right at any moment until the stop seals the hold, also in
         the seconds that the questions before it take. So one that moved again is waited for again, within the same time,
         and what was asked is asked again where it grew old; the stop itself, which lets the session run on where it
@@ -693,6 +705,7 @@ class Source(Worker):
         while True:
             asked.end(TIMES["proof_age"])
             self.cancelled()
+            flags = self.P.engine.flags(s)
             launch, options = self.call("engine.launch", s), self.call("rest.options", s)
             if self.wake is None:
                 self.wake = self.call("engine.hold_wake", j.rec["thread"], s)
@@ -703,7 +716,7 @@ class Source(Worker):
                 self.come_to_rest()
                 continue
             J.put(J.files(op, "rest.json"), got)
-            now = {"process": self.P.engine.running(s), "launch": launch, "options": options}
+            now = {"process": self.P.engine.running(s), "launch": launch, "options": options, "flags": flags}
             if j.state == "resting":
                 j.to("stopping", **now)
             else:
@@ -712,7 +725,7 @@ class Source(Worker):
             tries += 1
             try:
                 self.call("rest.stop", s, op)
-                return launch, options
+                return launch
             except Refused as e:
                 if tries == STOPS or not self.P.engine.running(s):
                     raise
@@ -736,6 +749,12 @@ class Source(Worker):
                 got = {"rest": J.get(J.files(self.op, "rest.json"))}
             J.put(p, got)
         return got
+
+    def options(self):
+        """What it stopped with: its own word right before the stop, and what the engine's record of the job says of a
+        switch since, which somebody at its terminal makes without a turn."""
+        now, was = self.P.engine.flags(self.s), self.rec["flags"]
+        return {**self.rec["options"], **{k: v for k, v in now.items() if v and v != was.get(k)}}
 
     def written_there(self):
         """The output files at B that a command B has been running since the session was there last still writes."""
@@ -948,8 +967,9 @@ class Source(Worker):
         self.call("cargo.unfence", s, op)
         self.call("home.retake", s, op)
         if not self.is_open():
-            proof = self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"], j.rec["options"])
-            wrong = "" if proof.get("open") else other_options(proof, j.rec["options"])
+            options = self.options()
+            proof = self.bring_up(self.plan(undone=j.rec["undo"]["why"]), j.rec["launch"], options)
+            wrong = "" if proof.get("open") else other_options(proof, options)
             if wrong:
                 self.end()
                 raise Refused("what came up here is not the session as it stopped: %s" % wrong)
