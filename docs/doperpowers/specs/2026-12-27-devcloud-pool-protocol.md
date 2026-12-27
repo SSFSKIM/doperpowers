@@ -214,7 +214,7 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
   ten minutes earlier.
 - Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by what is expected before; for
-  memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory always by their limit. Load not from the pool is taken off first. The processors of a running background job are
+  memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory by what is kept for them, or by what they use where that is more. Load not from the pool is taken off first. The processors of a running background job are
   free for foreground work, which its runner puts before it.
 - What is kept for a job on a machine whose facts say `"reserves": true` is what jobs like it used, not what it asks for (`reserve_gb` in the
   grant; its limit stays what it asks for). From three runs of its name that went well: the highest peak of the last ten and a quarter more, and
@@ -226,7 +226,11 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Of a card's memory likewise, on a machine whose facts say `"gpu_reserves": true` (`reserve_gpu_gb` in the grant): from three runs of its name that went
   well, the highest peak of the last ten and a quarter more; from twenty of its project, the part of their claims that three in four stayed below, and a
   tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there always stays room for any one job there to
-  reach its claim. When several grow at once and less than 1 GB is left on the card, the latest to begin of those beyond what was kept for them ends as `room`.
+  reach its claim. A job may go beyond its claim while the card has room. When less than 1 GB
+  is left with several jobs on it, one ends, the latest to begin: of those beyond their claim, as `memory`; else, where more than one is beyond what was
+  kept for it, of these, as `room`.
+- While a job waits for a card, a machine that has one it could use takes no job without `gpu` that another machine can take.
+- Jobs with `risky` share a card only with each other.
 - Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
   had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".

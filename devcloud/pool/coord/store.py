@@ -983,7 +983,7 @@ class Store(fleet.Fleet):
             card = next((g for g in facts["gpus"] if g["index"] == d.gpu), None)
             there = [r for r in active if r["grant_body"]["gpu"] == d.gpu]
             others = [r["submission"]["needs"] for r in there]
-            if not card or others and (needs.get("risky") or any(n.get("risky") for n in others)):
+            if not card or others and (any(bool(n.get("risky")) != bool(needs.get("risky")) for n in others)):
                 return reason("gpu", "GPU unavailable.", host, ids)
             most = [n["gpu_gb"] for n in (needs, *others)]
             kept = [m if g is None else g for m, g in zip(most, (d.reserve_gpu_gb, *(r["grant_body"].get("reserve_gpu_gb") for r in there)))]

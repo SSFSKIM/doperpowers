@@ -59,7 +59,8 @@ machine, there is none for you to use; run the work as you did before.
   for the cores and memory the GPU program itself takes. Give it a `--limit`: some
   machines with a card take only jobs that say they end soon.
 - **A GPU program that has not run clean before** on a card, or that hung one:
-  `--risky`. A card fault ends every job on that card.
+  `--risky`. A card fault can end every job on that card, so these share a card
+  only with each other.
 - What a job leaves outside its outputs may be gone: name what you need with
   `--out <path>` and fetch it with `devcloud get <id>`.
 

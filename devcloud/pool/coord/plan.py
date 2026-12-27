@@ -153,7 +153,7 @@ class _Demand:
 @dataclass(slots=True)
 class _Span:
     """Free until the next change. A card holds (time free, GB free, occupants, GB
-    that must stay free: the most that any one of them may still grow by beyond what is kept for it)."""
+    that must stay free: the most that any one of them may still grow by beyond what is kept for it, whether they are risky)."""
     start: float
     cores: float
     gb: float
@@ -171,8 +171,8 @@ class _Span:
         self.occupants += ((d, card),)
         # A card may have disappeared while its grant is still live.
         if card in self.cards:
-            free, gb, count, grows = self.cards[card]
-            self.cards[card] = (free - (1 if d.risky else d.gpu), gb - d.gpu_gb, count + 1, max(grows, d.gpu_most - d.gpu_gb))
+            free, gb, count, grows, risky = self.cards[card]
+            self.cards[card] = (free - d.gpu, gb - d.gpu_gb, count + 1, max(grows, d.gpu_most - d.gpu_gb), risky or d.risky)
 
     def room(self, d):
         return self.cores if d.aside else self.cores + self.aside
@@ -185,10 +185,10 @@ class _Span:
         if d.cores > self.room(d) + 1e-8:
             return "cores"
         if card is not None:
-            free, gb, count, grows = self.cards[card]
+            free, gb, count, grows, risky = self.cards[card]
             if d.gpu_gb + max(grows, d.gpu_most - d.gpu_gb) > gb + 1e-8:
                 return "gpu-memory"
-            if count >= 10 or (1 if d.risky else d.gpu) > free + 1e-8:
+            if count >= 10 or d.gpu > free + 1e-8 or count and risky != d.risky:       # who takes the risk shares it
                 return "gpu"
         return None
 
@@ -283,7 +283,7 @@ class _Calendar:
             self.outside = 0
             self.projects, self.pinned, self.busy = {w["project"] for w in m.workspaces}, {w["id"]: w for w in m.workspaces}, {}
             self.idle = {k: w for k, w in self.pinned.items() if k not in reserved | m.reserved}
-            self.spans = [_Span(now, f["cores"], f["gb"] - f["reserve_gb"], {g["index"]: (1, g["gb"], 0, 0) for g in f["gpus"]})]
+            self.spans = [_Span(now, f["cores"], f["gb"] - f["reserve_gb"], {g["index"]: (1, g["gb"], 0, 0, False) for g in f["gpus"]})]
             return
         elif not _heard(m, now) or not m.facts:
             self.failure = ("unreachable", "no recent report")
@@ -312,7 +312,7 @@ class _Calendar:
             free = 1 - max(0, report["use"] - pool)
             promised = sum(max(q.needs.get("gpu_gb") or 4, q.job.use.get("gpu_gb") or 0) for q in active if q.job.gpu == i)
             other = max(0, report["used_gb"] - min(promised, report["pool_gb"]))
-            cards[i] = (free, g["gb"] - other, 0, 0)
+            cards[i] = (free, g["gb"] - other, 0, 0, False)
         self.spans = [_Span(now, cores, gb, cards, most=(f.get("share") or {}).get("jobs") or math.inf)]
         self.projects = {w["project"] for w in m.workspaces}
         reserved = reserved | m.reserved
@@ -355,6 +355,8 @@ class _Calendar:
     def blocked(self, d):
         if self.failure:
             return self.failure
+        if self.spans[0].occupants:     # what is measured beside them is theirs in part; it is looked at again once they are gone
+            return
         if d.alone and self.outside >= .25:
             return "cores", "processor load outside the pool"
         if d.alone and any(free < 1 for free, *_ in self.spans[-1].cards.values()):
@@ -485,8 +487,11 @@ def plan(now, jobs, machines, history):
         queue.append((q, d, candidates, reason))
 
     decisions = []
+    wanted = {h.name for _, d, candidates, _ in queue if d.gpu for h in candidates}
     for q, d, candidates, reason in queue:
         places = []
+        if not d.gpu:       # the processors beside a card are for those that wait for the card
+            candidates = [h for h in candidates if h.name not in wanted] or candidates
         for h in candidates:
             place, why = h.place(q, d, forecast)
             if place:

@@ -285,6 +285,29 @@ class Placement(unittest.TestCase):
         run.use["gb"] = 10
         self.assertIsNone(self.decide([run, job(2, gb=27)], [m])[2].machine)
 
+    def test_those_who_take_the_risk_share_a_card(self):
+        m = host(cards=[24])
+        d = self.decide([job(1, gpu_gb=4, risky=True), job(2, gpu_gb=4), job(3, gpu_gb=4, risky=True)], [m])
+        self.assertEqual([d[i].machine for i in (1, 2, 3)], ["a", None, "a"])
+
+    def test_the_processors_beside_a_card_are_for_those_that_wait_for_it(self):
+        plain, card = host("plain"), host("card", cores=16, cards=[8])
+        busy = active(job(1, cores=8, seconds=600), machine="plain")
+        on_card = active(job(2, gpu_gb=8), machine="card", card=0)
+        self.assertEqual(self.decide([busy, on_card, job(3, cores=8)], [plain, card])[3].machine, "card")
+        d = self.decide([busy, on_card, job(3, cores=8), job(4, gpu_gb=8), job(5, cores=2, on="card")], [plain, card])
+        self.assertEqual((d[3].machine, d[3].reason["machine"], d[5].machine), (None, "plain", "card"))
+
+    def test_an_exclusive_job_gets_its_turn_whatever_is_measured_beside_what_runs(self):
+        m = host(cores=8, cards=[20])
+        m.now.update(load_cores=1.5)
+        m.now["gpus"][0].update(use=.3)
+        run = active(job(1, cores=1, gpu_gb=2, seconds=100), card=0, gpu=.1)
+        d = self.decide([run, job(2, alone=True, age=700), job(3, seconds=400)], [m])
+        self.assertEqual((d[2].reason["kind"], d[2].reason["holders"]), ("alone", [1]))
+        self.assertIsNone(d[3].machine)
+        self.assertEqual(self.decide([job(2, alone=True)], [m])[2].reason["kind"], "cores")
+
     def test_of_a_card_s_memory_what_the_runs_before_used_is_kept_and_room_for_one_to_reach_its_claim(self):
         m = host(cores=16, gb=40, cards=[20])
         jobs = [job(i, gpu_gb=8, name="known") for i in (1, 2, 3, 4)]
@@ -448,8 +471,7 @@ class Placement(unittest.TestCase):
                     for card in m.facts["gpus"]:
                         occupants = [q for i, q in running.items() if results[i].gpu == card["index"]]
                         self.assertLessEqual(sum(q["gpu_gb"] for q in occupants), card["gb"])
-                        if any(q["risky"] for q in occupants):
-                            self.assertEqual(len(occupants), 1)
+                        self.assertLessEqual(len({q["risky"] for q in occupants}), 1)
 
 
 if __name__ == "__main__":

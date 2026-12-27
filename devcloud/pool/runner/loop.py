@@ -655,13 +655,13 @@ class Runner:
             if not there:
                 return Refused(f"the graphics card {card} does not answer{': ' + self.cards_why if self.cards_why else ''}")
             same = [x for x in others if x.grant.get("gpu") == card]
-            if same and (needs.get("risky") or any(x.asked["needs"].get("risky") for x in same)):
-                return Refused(f"job {same[0].job} is on the card, and one of the two is not to share it")
+            if other := [x for x in same if bool(x.asked["needs"].get("risky")) != bool(needs.get("risky"))]:
+                return Refused(f"job {other[0].job} is on the card, and one of the two is --risky")
             left = min(there["gb"] - there["used_gb"] - sum(max(0.0, x.reserve_gpu_gb - x.gpu_gb) for x in same),
                        self.card_gb(there) - sum(max(x.reserve_gpu_gb, x.gpu_gb) for x in same))
             # Beside what is kept for each, there stays room for any one of them to reach its claim.
             left -= max((x.asked["needs"].get("gpu_gb") or 0) - max(x.reserve_gpu_gb, x.gpu_gb) for x in (*same, a))
-            if left < a.reserve_gpu_gb - 1e-6:
+            if left < a.reserve_gpu_gb - .1:        # the planner knows it rounded
                 return Refused(f"no graphics memory: {max(left, 0):.1f} GB are left on card {card}")
         return None
 
@@ -1153,7 +1153,8 @@ class Runner:
             path.write_bytes(bytes(BALLAST))
 
     def count_crowd(self):
-        groups, unseen = [], 0.0
+        own = self.systemd and machine.own_group()
+        groups, unseen = [own] if own else [], 0.0
         for a in list(self.attempts.values()):
             if a.state == "running":
                 group = (record.read(a.at / "box.json") or {}).get("group")
@@ -1190,26 +1191,25 @@ class Runner:
                     a.gpu_s += past * a.gpu_use * bool(mine)
                     a.gpu_off_s += past * (not mine)
                     record.replace(a.at / "gpu.json", {"peak_gb": round(a.gpu_peak, 2), "used_s": round(a.gpu_s, 1), "off_s": round(a.gpu_off_s, 1)})
-                figure = a.asked["needs"].get("gpu_gb")
-                if figure and same and a.gpu_gb > figure * 1.05 + 0.1:       # alone on the card it takes nothing from anybody
-                    say(f"{a.key}: {a.gpu_gb:.1f} GB on the card, its figure is {figure}")
-                    record.stop(a.at, "memory")
             for card in cards:
                 self.squeeze_card(card, [a for a in on if a.grant["gpu"] == card["index"]])
                 card["others"] = any(self.owner(pid) is None for pid in card["programs"])
             self.cards = cards
 
     def squeeze_card(self, card, jobs):
-        """A card that is all but full while several jobs are on it: the latest to begin of those that took more than was kept for them ends,
-        to run again with its whole claim, as `room`. Before the card is full, since then a program that asks for memory fails."""
+        """A card that is all but full while several jobs are on it: one of them ends, before a program that asks for memory gets none. It is
+        one beyond its claim, for good; else, where more than one is beyond what was kept for it, one of these, to run again with all of
+        its claim, as `room`. A single one has the room that stays free for that. Of several the latest to begin."""
         if len(jobs) < 2 or min(card["gb"] - card["used_gb"], self.card_gb(card) - sum(a.gpu_gb for a in jobs)) >= CARD_SPARE_GB or \
                 any((a.at / "stop").exists() for a in jobs):
             return
-        able = [a for a in jobs if a.state == "running" and a.reserve_gpu_gb < a.gpu_gb and a.reserve_gpu_gb < (a.asked["needs"].get("gpu_gb") or 0)]
-        if able:
-            last = max(able, key=lambda a: (record.read(a.at / "began") or {}).get("at") or 0)
-            say(f"{last.key} makes room: card {card['index']} is short of memory")
-            record.stop(last.at, "room")
+        claims = {a: a.asked["needs"].get("gpu_gb") or 0 for a in jobs if a.state == "running"}
+        over = [a for a, claim in claims.items() if a.gpu_gb > claim * 1.05 + .1]
+        beyond = [a for a, claim in claims.items() if a.reserve_gpu_gb < min(a.gpu_gb, claim)]
+        if over or len(beyond) > 1:
+            last = max(over or beyond, key=lambda a: (record.read(a.at / "began") or {}).get("at") or 0)
+            say(f"{last.key} makes room with its {last.gpu_gb:.1f} GB: card {card['index']} is short of memory")
+            record.stop(last.at, "memory" if over else "room")
 
     def owner(self, pid):
         """The attempt a process belongs to: by the job's mark in its environment, or since the job's supervisor saw this very

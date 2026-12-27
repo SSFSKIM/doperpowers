@@ -768,7 +768,7 @@ class Store(unittest.TestCase):
         self.assertIn("6.0 GB are left on card 0", why(attempt(9, False, gpu=0, gpu_gb=7.0)))
         on_card.gpu_gb = 8.0
         self.assertEqual(why(attempt(10, False, gpu=0, gpu_gb=7.0)), "")
-        self.assertIn("not to share", why(attempt(11, False, gpu=0, gpu_gb=1.0, risky=True)))
+        self.assertIn("--risky", why(attempt(11, False, gpu=0, gpu_gb=1.0, risky=True)))
         for job, claim, kept, fits in ((13, 14.0, 2.0, True), (14, 15.0, 2.0, False), (15, 6.0, 6.0, True)):      # 14 are left
             a = attempt(job, False, gpu=0, gpu_gb=claim)
             a.grant["reserve_gpu_gb"] = kept
@@ -1045,23 +1045,28 @@ class Store(unittest.TestCase):
     def test_a_card_that_fills_up_loses_the_latest_job_that_has_more_than_was_kept_for_it(self):
         r = self.runner()
         jobs = []
-        for job, (kept, uses) in enumerate(((2.0, 9.0), (2.0, 8.0), (2.0, 1.0), (None, 5.0)), 1):
+        for job, (kept, uses) in enumerate(((2.0, 9.0), (2.0, 8.0), (2.0, 1.0), (None, 5.0), (2.0, 10.4)), 1):
             r.take(self.grant(r, job, gpu=0, submission={"needs": {"cores": 1, "gb": 1, "gpu_gb": 10.0}}, reserve_gpu_gb=kept))
             a = r.attempts[f"{job}-1"]
             a.state, a.placed, a.gpu_gb = "running", True, uses
             (a.at / "began").write_text(json.dumps({"at": job}))
             jobs.append(a)
         card = {"index": 0, "gb": 24.0, "used_gb": 22.9}
-        r.squeeze_card(card, jobs)
+        r.squeeze_card(card, jobs[:4])
         self.assertFalse(any((a.at / "stop").exists() for a in jobs))
         card["used_gb"] = 23.1
-        r.squeeze_card(card, jobs[2:])          # neither took more than its own
+        r.squeeze_card(card, jobs[1:4])         # one alone has the room that stayed free for it
         r.squeeze_card(card, jobs[:1])
         self.assertFalse(any((a.at / "stop").exists() for a in jobs))
-        r.squeeze_card(card, jobs)
+        r.squeeze_card(card, jobs[:4])
         r.squeeze_card(card, jobs)              # its memory comes back in a moment
-        self.assertEqual([(a.at / "stop").exists() for a in jobs], [False, True, False, False])
+        self.assertEqual([(a.at / "stop").exists() for a in jobs], [False, True, False, False, False])
         self.assertEqual((jobs[1].at / "stop").read_text(), "room")
+        (jobs[1].at / "stop").unlink()
+        jobs[4].gpu_gb = 10.7                   # beyond what it asked for
+        r.squeeze_card(card, jobs)
+        self.assertEqual([(a.at / "stop").exists() for a in jobs], [False, False, False, False, True])
+        self.assertEqual((jobs[4].at / "stop").read_text(), "memory")
 
     def test_how_long_a_job_has_nothing_on_its_card(self):
         r = self.runner()
