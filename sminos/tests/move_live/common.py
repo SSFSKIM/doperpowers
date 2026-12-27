@@ -248,9 +248,15 @@ class Machine:
         have = [p for p in paths if p]
         if not have:
             return
-        p = subprocess.run(self.argv("cd %s && /usr/bin/tar -czf - %s" % (
-            shlex.quote(self.root), " ".join(shlex.quote(os.path.relpath(p, self.root)) for p in have))),
-            capture_output=True, timeout=3600)
+        for again in range(3):   # a busy machine drops a connection now and then, and tar takes nothing for an archive
+            p = subprocess.run(self.argv("cd %s && /usr/bin/tar -czf - %s" % (
+                shlex.quote(self.root), " ".join(shlex.quote(os.path.relpath(p, self.root)) for p in have))),
+                capture_output=True, timeout=3600)
+            if p.returncode != 255 and p.stdout:
+                break
+            time.sleep(10)
+        else:
+            raise RuntimeError("%s: nothing of %s was read: %s" % (self.name, have[0], p.stderr.decode()[-500:]))
         subprocess.run(["/usr/bin/tar", "-xzf", "-", "-C", dest], input=p.stdout, check=True)
 
 
