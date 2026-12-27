@@ -245,20 +245,21 @@ def shift_tab(sid):
         env = C.environment(ROOT)
         os.execve(os.path.join(ROOT, "bin", "claude"), ["claude", "attach", sid[:8]], env)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
-    seen, pressed, end = b"", False, time.time() + 40
-    while time.time() < end:
+    seen, start = b"", time.time()     # a working session's screen is never quiet
+    pressed = 0
+    while time.time() < (pressed or start + 40) + 5:
         if select.select([fd], [], [], 0.5)[0]:
             try:
                 seen += os.read(fd, 65536)
             except OSError:
                 break
-        elif not pressed and len(seen) > 2000:
+        if not pressed and len(seen) > 500 and time.time() > start + 6:
             os.write(fd, b"\x1b[Z")
-            pressed, end = True, time.time() + 4
+            pressed = time.time()
     os.kill(pid, signal.SIGHUP)
     os.close(fd)
     os.waitpid(pid, 0)
-    return {"pressed": pressed, **options(sid)}
+    return {"pressed": bool(pressed), "screen": len(seen), **options(sid)}
 
 
 def options(sid):
