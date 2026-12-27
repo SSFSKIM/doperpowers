@@ -199,6 +199,8 @@ class Leaving:
                 break
             try:
                 tar, mode, length, pieces = outputs.packed(at)
+                if a.extents.get(path) not in (None, outputs.extent(at)):       # looked at after the archive's length was taken from it
+                    return "not all of it is there any more"
                 if most and length > most:
                     return "it is large, and the machine's disk stays"
                 wire.request(r.config["coordinator"], r.config["token"], "POST",

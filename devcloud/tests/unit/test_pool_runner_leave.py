@@ -153,10 +153,15 @@ class Leaves(Case):
         self.assertGreater(len(c.reports), reports)
         c.leave = None
         c.change()
-        time.sleep(2)
-        reached = c.sending
-        time.sleep(1)
-        self.assertEqual((c.sending, c.outputs), (reached, {}))
+        reached = [0]
+
+        def still():            # what is on its way, up to a window of the network's, comes in all the same
+            time.sleep(1)
+            reached.append(c.sending)
+            return reached[-1] == reached[-2]
+        c.until(still, "it to leave off")
+        self.assertLess(reached[-1], 1000 << 20)
+        self.assertEqual(c.outputs, {})
         c.slowly = 0
         self.assertTrue(c.ask(2)["ok"])
         self.assertEqual({k: v[0][1].stat().st_size for k, v in c.outputs.items() if k[1] == "o/big"}, {(1, "o/big"): 1500 << 20})

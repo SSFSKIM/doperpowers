@@ -412,7 +412,7 @@ class Jobs(standin.Case):
         c.until(lambda: record.locked(two) and c.now["open"], "the lock that is there now")
         change(lock=None)
         c.until(lambda: c.now.get("open"), "the machine to open without a lock")
-        self.assertEqual((record.locked(two), record.locked(m.home / "holder")), (False, False))
+        c.until(lambda: not record.locked(two) and not record.locked(m.home / "holder"), "the lock's holder to end")
 
     def test_the_machine_is_kept_awake_by_a_file(self):
         c, file = self.c, self.base / "watched/dir/pool"
@@ -1024,6 +1024,93 @@ class Store(unittest.TestCase):
         with self.later(8):
             r.repos.tidy(stopped, r.sources_in_use)
         self.assertFalse(repo.exists(), "a source that nothing asked for in days")
+
+    def test_what_is_on_its_way_stays_when_room_is_made(self):
+        """A machine short of room threw away what had come of a directory so far, and the job had the rest, as if it were all."""
+        served = self.base / "elsewhere"
+        for n in range(6):
+            (served / "9-1/out/bin").mkdir(parents=True, exist_ok=True)
+            (served / f"9-1/out/bin/{n}").write_bytes(os.urandom(2 << 20))
+        server = outputs.Server(("127.0.0.1", 0), served, "key")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        r = self.runner()
+        r.take(self.grant(r, 1))
+        a = r.attempts["1-1"]
+        a.workspace = r.spaces.make(self.grant(r, 1), "1-1", time.time())
+        a.workspace.tree.mkdir(parents=True, exist_ok=True)
+        a.origin = {}
+        given = {"job": 9, "attempt": 1, "path": "bin", "url": f"{server.url}/out/9-1/bin", "ticket": wire.ticket("key", "9-1/bin", int(time.time()) + 60)}
+        read, reads = outputs.Reading.read, []
+
+        def slowly(reading, size=-1):
+            reads.append(size)
+            if len(reads) == 6:
+                clean()
+            return read(reading, size)
+        free = mock.patch.multiple(machine, disk_wanted=lambda _: 100.0, disk_free=lambda _: 0 if reads else 100)
+        clean = lambda: r.drop_fetched(0, short=True)
+        with free, mock.patch.object(outputs.Reading, "read", slowly):
+            r.input(a, given)
+        self.assertGreater(len(reads), 6)
+        got = a.workspace.tree / "bin"
+        self.assertEqual({p.name: p.read_bytes() for p in got.iterdir()}, {p.name: p.read_bytes() for p in (served / "9-1/out/bin").iterdir()})
+
+        reads.clear()       # and whoever takes it away all the same is noticed
+        clean = lambda: [outputs.delete(at / "new") for at in self.base.glob("tree/.scratch-*")]
+        (self.base / "tree/of").mkdir(parents=True)
+        with mock.patch.object(outputs.Reading, "read", slowly), self.assertRaises(OSError):
+            outputs.fetch(given["url"], given["ticket"], self.base / "tree/of", "bin", threading.Event())
+        self.assertFalse((self.base / "tree/of/bin").exists())
+
+    def test_a_part_of_an_output_is_never_taken_for_all_of_it(self):
+        r = self.runner()
+        r.take(self.grant(r, 1))
+        a, w = r.attempts["1-1"], r.spaces.make(self.grant(r, 1), "1-1", time.time())
+        a.workspace = w
+        for name in ("build/bin/tool", "build/bin/other", "build/lib"):
+            (w.tree / name).parent.mkdir(parents=True, exist_ok=True)
+            (w.tree / name).write_text(name)
+        (w.tree / "build/gone").symlink_to("/no/where")
+        (w.tree / "build/there").symlink_to(w.tree / "build/bin")
+        w.save(unsynced="a boot before this one")
+        r.keep(a, ["build"])
+        self.assertEqual((a.outputs, list(a.not_kept)), ([], ["build"]), "what a power cut may have left at half")
+        w.save(unsynced=machine.boot_id())
+        r.keep(a, ["build"])
+        whole = {"build": [6, len("build/bin/tool" + "build/bin/other" + "build/lib")]}
+        self.assertEqual((a.outputs, a.not_kept, record.read(a.at / "kept.json")["extents"]), (["build"], {}, whole))
+        before = os.stat(a.at / "out/build/bin").st_ino
+        r.keep(a, ["build/bin"])
+        self.assertEqual((a.outputs, os.stat(a.at / "out/build/bin").st_ino), (["build", "build/bin"], before), "somebody may be reading it")
+        self.assertEqual(self.again_attempts(r), {**whole, "build/bin": [2, 29]})
+
+        server = outputs.Server(("127.0.0.1", 0), r.attempts_at, "key")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        to = self.base / "elsewhere/tree"
+        to.mkdir(parents=True)
+
+        def fetch():
+            outputs.fetch(f"{server.url}/out/1-1/build", wire.ticket("key", "1-1/build", int(time.time()) + 60), to, "build", threading.Event())
+        fetch()
+        self.assertEqual(outputs.extent(to / "build"), whole["build"])
+        (a.at / "out/build/bin/other").unlink()          # as a reader finds it who comes while it is deleted
+        with self.assertRaisesRegex(OSError, "only a part of it"):
+            fetch()
+        b = r.attempts["1-1"]
+        b.workspace = r.spaces.make(self.grant(r, 2), "2-1", time.time())
+        b.workspace.tree.mkdir(parents=True, exist_ok=True)
+        with self.assertRaisesRegex(loop.Refused, "taken away"):
+            r.input(b, {"job": 1, "attempt": 1, "path": "build"})
+        with mock.patch.object(wire, "request", lambda *_, **__: self.fail("it was sent")), mock.patch.object(r.leaving, "sent", lambda _: []):
+            self.assertIn("not all", r.leaving.sent_away(a, "build", 0, lambda: None, None))
+
+    def again_attempts(self, r):
+        """The extents as a runner started now would read them."""
+        return record.read(r.attempts["1-1"].at / "kept.json")["extents"]
 
     @unittest.skipUnless(shutil.which("zstd"), "no zstd")
     def test_outputs_come_compressed_whole_or_not_at_all(self):

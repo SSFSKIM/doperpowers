@@ -63,6 +63,7 @@ class Attempt:
         self.placed = False                     # past the final check: its limits count
         self.workspace = self.origin = self.end = None
         self.outputs, self.not_kept, self.kept_at = [], {}, threading.Lock()
+        self.extents = {}           # of the outputs, by their path as `below` gives it
         card = record.read(at / "gpu.json") or {}
         self.gpu_use, self.gpu_gb, self.gpu_peak = 0.0, 0.0, card.get("peak_gb") or 0.0
         # Of the time it runs: how much of a card's its programs used, and how long none of them was on the card.
@@ -228,6 +229,8 @@ class Runner:
         return self.seq
 
     def load_attempts(self):
+        for at in self.fetched_at.iterdir():        # what a runner that was killed left may be half of it, or not on the disk
+            os.rename(at, self.retired_at / f"fetched-{secrets.token_hex(4)}")
         for at in self.attempts_at.iterdir():
             if not (at / "grant.json").exists() and not (at / "refused.json").exists():
                 shutil.rmtree(at, ignore_errors=True)       # died before the record: nothing was taken
@@ -242,6 +245,7 @@ class Runner:
             a.origin = plan.get("origin")
             if kept:
                 a.end, a.outputs, a.not_kept, a.state = record.read(at / "end.json"), kept["outputs"], kept["not_kept"], "ended"
+                a.extents = kept.get("extents") or {}
                 self.clear_runtime(a)
                 self.ship(a)
             elif a.state == "refused":
@@ -547,8 +551,10 @@ class Runner:
         name, tree = f"{given['path']} of job {given['job']}", a.workspace.tree
         self.changed(a, f"copying {given['path']}")
         here = self.attempts.get(f"{given['job']}-{given['attempt']}")
-        if here and (here.at / "out" / path).exists():
+        if here and path in map(below, here.outputs):        # more may lie there: what was sent away and has a ticket for elsewhere
             outputs.copy(here.at / "out" / path, tree, path, a.stopped)
+            if here.extents.get(path) not in (None, outputs.extent(tree / path)):
+                raise Refused(f"the input {name} was taken away while it was copied")
             return
         if machine.disk_free(self.base) < self.disk_wanted():       # no room for a second copy
             return self.fetch(a, given, name, tree, path)
@@ -560,7 +566,8 @@ class Runner:
     @contextlib.contextmanager
     def from_elsewhere(self, a, key):
         """Where an output of another machine is kept here, `key` naming it, for one job at a time: whoever else wants the same
-        waits and then has it."""
+        waits and then has it. A directory below the key's, so that what is still on its way (`outputs.scratch`) is below it too,
+        where `drop_fetched` leaves it alone."""
         with self.lock:
             turn = self.fetching.setdefault(key, [threading.Lock(), 0])
             turn[1] += 1
@@ -569,9 +576,10 @@ class Runner:
                 if a.stopped.is_set():
                     raise Stopped()
             try:
-                (self.fetched_at / key).mkdir(exist_ok=True)
-                os.utime(self.fetched_at / key)
-                yield self.fetched_at / key
+                kept = self.fetched_at / key / "out"
+                kept.mkdir(parents=True, exist_ok=True)
+                os.utime(kept.parent)
+                yield kept
             finally:
                 turn[0].release()
         finally:
@@ -735,23 +743,39 @@ class Runner:
 
     def keep(self, a, wanted, usual=()):
         """Copies outputs out of the attempt's workspace, which this caller holds, and commits which there are."""
+        torn, out = a.workspace.torn(machine.boot_id()), a.at / "out"
         for path in [*wanted, *usual]:
             clean = below(path)
             source = a.workspace.tree / (clean or ".")
             if clean in (None, "."):
                 a.not_kept[path] = "not a path below the checkout"
+            elif torn:
+                a.not_kept[path] = "the machine went down before it was on the disk"
+            elif any(clean.startswith(f"{k}/") for k in map(below, a.outputs)) and outputs.held(self.attempts_at, a.key, clean):
+                self.kept(a, path, clean)       # with a directory that is kept already, and may be read just now
             elif not source.exists():
                 if path not in usual:
                     a.not_kept[path] = "there was no such path when the job ended"
             else:
                 self.changed(a, f"keeping {path}")
                 try:
-                    outputs.copy(source, a.at / "out", clean, threading.Event(), durably=True)
-                    a.not_kept.pop(path, None)
-                    a.outputs = sorted({*a.outputs, path})
+                    outputs.copy(source, out, clean, threading.Event(), durably=True)
+                    self.kept(a, path, clean)
                 except (OSError, subprocess.CalledProcessError, Refused) as error:
                     a.not_kept[path] = f"it could not be copied: {outputs.why_failed(error)}"
-        wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept})
+        self.write_kept(a)
+
+    def kept(self, a, path, clean):
+        a.not_kept.pop(path, None)
+        a.outputs = sorted({*a.outputs, path})
+        for one in {*map(below, a.outputs)}:         # it may be a part of others, or they of it
+            if one == clean or clean.startswith(f"{one}/") or one.startswith(f"{clean}/"):
+                if at := outputs.held(self.attempts_at, a.key, one):
+                    a.extents[one] = outputs.extent(at)
+
+    @staticmethod
+    def write_kept(a):
+        wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept, "extents": a.extents})
 
     def wanted(self, a):
         return [p for p in self.keeping.get(a.key, ()) if p not in a.outputs and p not in a.not_kept]
@@ -775,7 +799,7 @@ class Runner:
                         w.holder = None
             else:
                 a.not_kept.update(dict.fromkeys(paths, "it was not named before the job ended, and its workspace has been used since"))
-                wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept})
+                self.write_kept(a)
             self.changed(a, "")
 
     # --- logs --------------------------------------------------------------------------------
@@ -1334,11 +1358,18 @@ class Runner:
                     return
                 until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(there_until))
                 a.not_kept = {**a.not_kept, **dict.fromkeys(a.outputs, f"kept until {until}")}
-                a.outputs, a.moved, a.to_go = [], None, size
-                wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
+                a.outputs, a.extents, a.moved, a.to_go = [], {}, None, size
+                self.write_kept(a)
                 self.changed(a)
             if not there_until:
-                outputs.delete(a.at / "out")
+                self.take_away(a)
+
+    def take_away(self, a):
+        """The attempt's outputs, all at once: who is reading them then fails, and doesn't take what is left for all there was."""
+        gone = self.retired_at / f"{a.key}-out-{secrets.token_hex(4)}"
+        with contextlib.suppress(FileNotFoundError):
+            os.rename(a.at / "out", gone)
+            outputs.delete(gone)
 
     def clear_moved(self):
         """What the coordinator has now goes from here once nobody can still hold a ticket for it."""
@@ -1349,11 +1380,10 @@ class Runner:
             if time.monotonic() - a.moved > wire.TICKET_S + 60:
                 with a.kept_at:
                     if not a.outputs:
-                        outputs.delete(a.at / "out")
+                        self.take_away(a)
                         a.to_go = 0
 
     def housekeeping(self):
-        self.drop_fetched(0)        # what a runner that was killed left here may be half of it
         for gone in [*self.retired_at.iterdir(), *(self.base / "ws").glob(".gone-*"), *(self.base / "repos").glob("*/.gone-*")]:
             outputs.delete(gone)
         while True:

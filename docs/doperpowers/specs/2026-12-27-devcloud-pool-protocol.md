@@ -89,7 +89,8 @@ the coordinator for an hour and for `<name>/<store id>` as principal, and where 
 runner reports no `login`.
 
 A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
-directory as a tar stream with names relative to it; with `Accept-Encoding: zstd` both may come compressed (`Content-Encoding`). For a
+directory as a tar stream with names relative to it; with `Accept-Encoding: zstd` both may come compressed (`Content-Encoding`). `X-Extent: <entries>
+<bytes>`, where the runner that kept the output noted them, is what has to be there when it has been unpacked; less is no output. For a
 path that was not kept but may still be, `ticket` answers `202 {"code": "keeping"}` and asks the runner to keep it; ask again. For one that cannot be
 had, `410` with the reason.
 

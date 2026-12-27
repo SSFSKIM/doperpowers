@@ -18,7 +18,7 @@ import time
 import urllib.parse
 
 from .. import wire
-from . import procs
+from . import procs, record
 from .workspace import Refused, Stopped, below, open_up, run
 
 PORTS = range(8791, 8800)     # what the tailnet lets workers reach of each other
@@ -135,6 +135,22 @@ def held(attempts, attempt, path):
     return at
 
 
+def extent(at):
+    """[entries, bytes] of an output: noted when it is kept, and told with it, so that whoever comes to have less knows it."""
+    if not at.is_dir():
+        return [1, at.stat().st_size]
+    count = size = 0
+    for place, dirs, names in os.walk(at):
+        for name in dirs + names:
+            about = os.lstat(os.path.join(place, name))
+            if stat.S_ISREG(about.st_mode):
+                size += about.st_size
+            elif not stat.S_ISDIR(about.st_mode) and not stat.S_ISLNK(about.st_mode):
+                continue            # a socket, which an archive hasn't
+            count += 1
+    return [count, size]
+
+
 def bytes_in(at):
     return sum(os.lstat(os.path.join(place, name)).st_size for place, _, names in os.walk(at) for name in names)
 
@@ -178,12 +194,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         at = held(self.server.attempts, attempt, inside)
         if not at:
             return self.refuse(404, "gone", "this output is not held here")
+        self.extent = ((record.read(self.server.attempts / attempt / "kept.json") or {}).get("extents") or {}).get(below(inside))
         self.send(at)
 
     def send(self, at):
         """Compressed where the other side can take it: half the bytes, each of which costs up to $0.12/GB between clouds."""
         zipped = "zstd" in self.headers.get("Accept-Encoding", "") and shutil.which("zstd")
         self.send_response(200)
+        if self.extent:
+            self.send_header("X-Extent", "{} {}".format(*self.extent))
         if zipped:
             self.send_header("Content-Encoding", "zstd")
         if at.is_dir():
@@ -289,9 +308,9 @@ def packed(at):
     mode, the length, its pieces). Nothing is read before the pieces are, and not more than a piece is held."""
     mode = f"{at.stat().st_mode & 0o777:o}"
     if at.is_dir():
-        length = sum(len(head) + -(-size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE for head, _, size in members(at)) + 2 * tarfile.BLOCKSIZE
-        length = -(-length // tarfile.RECORDSIZE) * tarfile.RECORDSIZE
-        return True, mode, length, exactly(length, gathered(tar_pieces(at, length)))
+        held = sum(len(head) + -(-size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE for head, _, size in members(at))
+        length = -(-(held + 2 * tarfile.BLOCKSIZE) // tarfile.RECORDSIZE) * tarfile.RECORDSIZE
+        return True, mode, length, exactly(length, gathered(tar_pieces(at, held, length)))
     length = at.stat().st_size
     return False, mode, length, exactly(length, file_pieces(at, length))
 
@@ -310,7 +329,7 @@ def members(at):
     yield from walk(str(at), ".")
 
 
-def tar_pieces(at, length):
+def tar_pieces(at, held, length):
     done = 0
     for head, path, size in members(at):
         yield head
@@ -318,7 +337,9 @@ def tar_pieces(at, length):
             yield from file_pieces(path, size)
             yield bytes(-size % tarfile.BLOCKSIZE)
         done += len(head) + size + -size % tarfile.BLOCKSIZE
-    yield bytes(max(0, length - done))
+    if done != held:
+        raise OSError("not all of it is there any more")
+    yield bytes(length - held)
 
 
 def file_pieces(path, size):
@@ -434,15 +455,22 @@ def fetch(url, ticket, root, path, stopped):
                 try:
                     with tarfile.open(fileobj=body, mode="r|", bufsize=CHUNK) as tar:
                         tar.extractall(new, **({"filter": "tar"} if hasattr(tarfile, "tar_filter") else {}))
+                        came = tar.getmembers()
                 except tarfile.TarError as error:
                     raise OSError(f"the archive was cut short: {error}") from None
                 while body.read(CHUNK):      # to the last chunk, which says that it was whole
                     pass
+                for one in came:            # `extractall` makes anew a directory that somebody took away from under it, and says nothing
+                    if (there := os.lstat(new / one.name)) and one.isreg() and there.st_size != one.size:
+                        raise OSError(f"{one.name} has {there.st_size} of its {one.size} bytes")
             else:
                 with open(new, "wb") as f:
                     shutil.copyfileobj(body, f, CHUNK)
                     os.fchmod(f.fileno(), int(answer.headers.get("X-Mode", "644"), 8))
         if answer.length:       # what Content-Length named and did not come: `read` says nothing of it, and a tar may seem whole
             raise http.client.IncompleteRead(b"", answer.length)
+        said = answer.headers.get("X-Extent")
+        if said and said.split() != [str(n) for n in extent(new)]:
+            raise OSError("only a part of it came: {} entries, {} bytes instead of {}".format(*extent(new), said))
         put(new, to, aside / "old")
         return raw.got
