@@ -192,7 +192,14 @@ def _engine_reads(fds):
 
 
 def _record(session):
-    return S.running_now(session)
+    """The engine's record of the session's process, None where it surely has none; one that cannot be read just then is asked for
+    again, then Unreadable: it is no word that nothing runs."""
+    for pause in (0.2, 1, 0):
+        rec = S.running_now(session)
+        if rec is not None or S.absent_now(session):
+            return rec
+        time.sleep(pause)
+    raise Unreadable("the engine's record of the session's process cannot be read")
 
 
 def _job(session, rec):
@@ -452,8 +459,10 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
     names is known by its text, and one that not even that tells is left to run as main's. `since` (ms): a command that ended after it
     and whose end no row of its loop shows is `queued` too. `calls`: how the commands of the calls under way begin, which are none of these."""
     rec = _record(session)
+    if rec is None:
+        raise Refused("the session does not run")
     table = _table()
-    kids = [p for p in _under(table, rec["pid"]) if table[p][0] == rec["pid"]] if rec else []
+    kids = [p for p in _under(table, rec["pid"]) if table[p][0] == rec["pid"]]
     start, stdio = _pinned(table, kids), _stdio(kids)
     kids = [p for p in kids if p in start]
     running = _outputs({p: stdio.get(p, {}) for p in kids})
@@ -718,8 +727,9 @@ def stop(session, op):
         _keep(op, note)
     engine = note["engine"]
     if runs(engine):
-        _signal(engine, signal.SIGSTOP)
-        if not _until(lambda: _stat(engine["pid"])[:1] == "T" or not runs(engine), 5):
+        def is_frozen():   # seen so, or surely no more; one that cannot be looked at got no signal, and is neither
+            return _signal(engine, signal.SIGSTOP) and _stat(engine["pid"])[:1] == "T" or _gone(engine)
+        if not _until(is_frozen, 5):
             if not note.get("telling"):
                 _thaw(op, note)
             raise Refused("the session's process could not be frozen")
@@ -809,8 +819,6 @@ def thaw(session, op):
         return {"process": "gone"}
     if not note:
         rec = _record(session)
-        if rec is None and not S.absent_now(session):
-            raise Refused("whether the session's process runs cannot be told")
         if rec is not None and _stat(rec["pid"])[:1] in ("T", ""):
             raise Refused("the session's process stands frozen, or could not be looked at")
         return {"process": "gone" if rec is None else "running"}

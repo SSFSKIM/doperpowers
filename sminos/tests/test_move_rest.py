@@ -2,6 +2,7 @@
 """A session stopped at rest (sminos_move_rest, contract X3): what ends and what runs on, a stop refused, taken up again
 or thawed, on real processes standing in for the engine, its command and its helper. The bridge's answers and the supervisor
 are stand-ins; the module that gives those answers is tested in mods/move.test.ts."""
+import contextlib
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
@@ -53,7 +54,8 @@ class Rig(unittest.TestCase):
                   mock.patch.object(S, "session_config_dir", lambda s: self.dir),
                   mock.patch.object(R, "HELPERS_S", 0.3),
                   mock.patch.object(R, "_transcript", lambda s: self.transcript),
-                  mock.patch.object(R, "_record", lambda s: self.record()),
+                  mock.patch.object(S, "running_now", lambda s: self.record()),
+                  mock.patch.object(S, "absent_now", lambda s: self.engine.poll() is not None),
                   mock.patch.object(R, "ask", self.ask),
                   mock.patch.object(R.subprocess, "run", self.run_)):
             p.start()
@@ -347,6 +349,31 @@ class Stop(Rig):
         with mock.patch.object(R, "started", lambda pid: ""), self.assertRaisesRegex(R.Refused, "could not be looked at"):
             R.stop(self.session, self.op)
         self.assertTrue(os.path.exists(self.record_path))
+
+    def test_a_record_that_cannot_be_read_for_a_moment_is_no_word_that_nothing_runs(self):
+        torn, record = [], self.record
+        self.record = lambda: record() if not torn or torn.pop() else None
+        with mock.patch.object(R.time, "sleep"):
+            torn[:] = [False]   # the next look finds none, the one after it does
+            self.assertEqual([c["task"] for c in R.state(self.session, self.op)["commands"]], ["b1"])
+            torn[:] = [False] * 9
+            with self.assertRaisesRegex(R.Refused, "cannot be read"):
+                R.state(self.session, self.op)
+            torn[:] = [False] * 9
+            with mock.patch.object(R, "ask", side_effect=R.Refused("no answer")), self.assertRaisesRegex(R.Refused, "cannot be read"):
+                R.release(self.session, self.op)
+        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+
+    def test_one_that_could_not_be_looked_at_is_not_frozen(self):
+        """Its start unread for a while, so that it gets no signal: the supervisor is told nothing before it stands."""
+        real, keep, blind = R.started, R._keep, []
+
+        def kept(op, note):
+            keep(op, note)
+            blind[:] = [] if note.get("telling") else [True] * 3 + [False]   # seen once, and then not for three looks
+        with mock.patch.object(R, "started", lambda pid: "" if pid == self.engine.pid and blind and blind.pop() else real(pid)), \
+                mock.patch.object(R, "_keep", kept):
+            self.assertTrue(R.stop(self.session, self.op)["stopped"])   # run_ asserts that who is told of is frozen
 
     def test_a_queued_end_the_session_named_itself_is_named_once(self):
         ledger = mock.Mock(jobs_body=lambda _: [{"taskId": "b9", "kind": "shell", "status": "running", "description": "x", "command": "y"}])
