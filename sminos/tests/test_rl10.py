@@ -1272,6 +1272,19 @@ class Rpcs(Machine):
         self.assertEqual(ep.wait(lambda f: f["t"] == "queried" and f["opId"] == "op-asked-again-000001")["ledger"],
                          self.name())
 
+    def test_where_a_conversation_stands_goes_to_an_endpoint_that_takes_it(self):
+        """The plane is told by the welcome whether its subscriptions say `conversation` (sminos_point)."""
+        made, real = [], uplink.plane.Plane
+        with mock.patch.object(uplink.plane, "Plane", side_effect=lambda *a, **k: made.append(real(*a, **k)) or made[-1]):
+            for caps in ([], ["conversation"]):
+                with self.subTest(caps=caps):
+                    ep = self.endpoint(capabilities=caps)
+                    stop = self.uplink()
+                    ep.wait(lambda f: f["t"] == "hello" and f.get("project") == self.own.id)
+                    self.assertEqual(made[-1].states, bool(caps))
+                    stop()
+                    ep.stop()
+
     def repaired(self):
         """An older daemon's ledger: entries, and no name."""
         path = os.path.join(os.environ["HOME"], "repaired.json")

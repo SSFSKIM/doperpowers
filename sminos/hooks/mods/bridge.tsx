@@ -7,7 +7,7 @@ import { MANAGED_OFF_LINE, OFF_LINE, ON_LINE, isCuaEnabled, isLiveMarker, isMana
 import type { Guard, Place, Seat, Verdict } from './bridge-place'
 import { EFFORTS, INTERRUPT_HOLD_MS, RESPAWN_FIRST_MS, RESPAWN_STEP_MS, MayHaveRun, UNCONFIRMED, WAKE_LINE, capped, effect, isEffort, isLaneVerdict, isObserver, isUnbound, loopKey, message, mintId, parsed, state } from './bridge-state'
 import type { Answer, Capabilities, Command, Decision, DeliveryKey, DeskRun, Hold, Override, Readback, Request, Steer, Stops, Streaming, Submission, Waiting, Wake } from './bridge-state'
-import { adoptKept, adoptSeed, emit, emitOwed, emitTaken, endStep, forgetLive, modeFields, poster, pump, releaseStepEnd, requeue, resyncEvents, stopChild } from './bridge-stream'
+import { adoptKept, adoptSeed, emit, emitOwed, emitTaken, endStep, forgetLive, modeFields, poster, pump, releaseStepEnd, requeue, resyncEvents, stopChild, waitFields } from './bridge-stream'
 import {
   CHECKS_KEPT,
   askCallFor,
@@ -279,6 +279,7 @@ function turnState() {
     ...(state.isTurnUnknown && { isTurnUnknown: true }),
     isStreaming: state.steps > 0,
     tools: [...state.calls.values()].map((c) => c.tool),
+    ...waitFields(),
     ...modeFields(),
   }
 }
@@ -1501,6 +1502,8 @@ async function appendDelivery($: EngineInterface, delivery: DeliveryKey, text: s
     settleSteers($, pending.turnId)
   }
   let stored: Awaited<ReturnType<EngineInterface['session']['append']>>
+  const appending = { key: delivery }
+  state.appending.push(appending)
   try {
     stored = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
   } catch (error) {
@@ -1514,6 +1517,8 @@ async function appendDelivery($: EngineInterface, delivery: DeliveryKey, text: s
     }
     refuseDelivery($, delivery, message(error), isUnbound(error) ? undefined : UNCONFIRMED)
     return
+  } finally {
+    state.appending = state.appending.filter((a) => a !== appending)
   }
   if (stored.deny !== undefined) {
     settled(false)
