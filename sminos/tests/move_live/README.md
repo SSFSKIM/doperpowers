@@ -52,7 +52,7 @@ mover needs no switch to be tested: git, rsync and `ssh` go the way they go for 
 | A4 | `run.py trees --do move`, also with `--clone newer` and `--clone older`; `refusals.py` for what the check refuses |
 | A5 | `run.py mixed --writers --do move --scale 2`, `run.py asks --do move`, `run.py due --do move --fault fault:a.write.offered.after:pause=200` |
 | A6 | `run.py big --do move`; `--scale` below 1 makes it smaller |
-| A7, live part | `--fault cut-ssh:<state>:<seconds>`, `disk:<state>:<seconds>`, `cut-log`, `kill-engine[:reported]`, `fault:<point>:<kill\|pause=45>` (sminos_move_journal's points) with any of them; `--expect undone` where the session is to go on at A |
+| A7, live part | `--fault cut-ssh:<state>:<seconds>`, `disk:<state>:<seconds>`, `cut-log`, `kill-engine[:middle\|:reported]`, `kill-commands` (with `commands`: the commands die with the engine), `fault:<point>:<kill\|pause=45>` (sminos_move_journal's points) with any of them; `--expect undone` where the session is to go on at A |
 | A8 | `run.py mixed --writers --do move --to b,a,b --scale 2`, `run.py trees --do move --to b,a`, also with `--clean`; `refusals.py` for the worktree changed meanwhile |
 | A9, A10 | `run.py plain --spawned --scale 12 --do move --keep --wait 5` (its scripts are not done then, which is what is BAD), then `left.py <run>` |
 | A11 | the `cache` judge of any moved run; `--to b,a,b` shows a machine finding again what it had cached itself |

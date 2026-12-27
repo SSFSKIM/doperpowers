@@ -6,6 +6,7 @@
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
     exec <JSON> | shell <cmd>  a program in the rig's environment
     fault <point:act> | kill-reviving <session> [middle|reported]    what is broken during a move (run.py)
+    kill-commands <session>    its commands ended as its process ends, as an engine with a lifeline to them ends them
     shift-tab <session> | options <session>        its permission mode changed at its screen; its options in effect
     age-move <op> <days>       a move that was made so long ago
     cut-ssh on|off             the rig's ssh from this machine
@@ -240,6 +241,24 @@ def kill_reviving(sid, when="", bound=400):
             "main": got[1].get("main")}
 
 
+def kill_commands(sid, bound=400):
+    """The session's commands here ended the moment its process is gone: an engine that ties them to itself by a pipe (its
+    "lifeline", off on this one) leaves none behind. How many, and when."""
+    pid = next(r["pid"] for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid)
+    began, below, end = C.started(pid), {}, time.time() + float(bound)
+    while C.started(pid) == began:
+        if time.time() > end:
+            return {"killed": None}
+        below = descendants([pid]) or below     # an engine that is just gone has none
+        time.sleep(0.1)
+    hit = []
+    for q, at in below:
+        if C.started(q) == at:
+            hit.append(q)
+            os.kill(q, signal.SIGKILL)
+    return {"killed": hit, "at": time.time()}
+
+
 def shift_tab(sid):
     """The person at the session's own screen presses shift-tab once: its next permission mode."""
     pid, fd = pty.fork()
@@ -443,6 +462,7 @@ def main():
            "undisk": undisk, "init": init, "plugin": plugin, "start": start, "stop": stop, "status": status,
            "fault": lambda: fault(args[0] if args else ""),
            "cut-ssh": lambda: cut_ssh(args[0]), "kill-reviving": lambda: kill_reviving(*args), "mcp": lambda: mcp(args[0]),
+           "kill-commands": lambda: kill_commands(args[0]),
            "shift-tab": lambda: shift_tab(args[0]), "options": lambda: options(args[0]), "age-move": lambda: age_move(*args),
            "exec": lambda: run(json.loads(args[0])), "sampler": sampler,
            "trees": lambda: __import__("trees").main(ROOT, args),
