@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -P
-"""devcloud: jobs on the pool's machines, from a Mac; and a host's status, its jobs, and its lifecycle.
+"""devcloud: jobs on the pool's machines; and a host's status, its jobs, and its lifecycle.
 
   devcloud run [--cores N --gb N --gpu ...] -- <command>
                              run a command on the pool, from this worktree as it is
@@ -58,10 +58,17 @@ import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
+# image/setup.sh installs boot/ flat, so on a host the rest of the plugin is the marketplace copy the boot keeps there.
+MARKETPLACE = "/var/lib/devcloud/marketplaces/doperpowers/devcloud"
 if sys.argv[1:2] and sys.argv[1] in ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "hold", "first", "add", "remove", "up", "down", "report", "pool"):
-    # The pool's client (pool/client/cli.py), as the caller. A host has boot/ alone.
+    # The pool's client (pool/client/cli.py), as the caller. A host's session finds this
+    # program before the plugin's bin/, so the installed one hands over to the marketplace copy.
     if not os.path.isdir(os.path.join(os.path.dirname(HERE), "pool")):
-        print(f"devcloud {sys.argv[1]}: the pool's commands are not on a devcloud host yet; run it from a Mac", file=sys.stderr)
+        if os.path.isdir(os.path.join(MARKETPLACE, "pool")):
+            entry = os.path.join(MARKETPLACE, "bin/devcloud")
+            os.execv(entry, [entry, *sys.argv[1:]])
+        print(f"devcloud {sys.argv[1]}: this copy of devcloud has no pool commands, and there is no {MARKETPLACE}/pool "
+              "(on a host, `devcloud status` says why at settings-and-env)", file=sys.stderr)
         sys.exit(240)
     # That this Python starts, for bin/devcloud, which then needn't try it the next time.
     started, python = os.environ.pop("DEVCLOUD_STARTED", ""), os.environ.pop("DEVCLOUD_PYTHON", "")
@@ -97,9 +104,8 @@ if sys.argv[1:2] == ["guard"]:
     # for npm discovery and do not import the host libraries or require root.
     helper = os.path.join(os.path.dirname(HERE), "hooks", "mods", "secrets-provenance.py")
     if not os.path.isfile(helper):
-        # image/setup.sh installs boot/ flat. The host's existing marketplace
-        # copy supplies the helper; guard never installs or refreshes it.
-        helper = "/var/lib/devcloud/marketplaces/doperpowers/devcloud/hooks/mods/secrets-provenance.py"
+        # The marketplace copy supplies the helper; guard never installs or refreshes it.
+        helper = os.path.join(MARKETPLACE, "hooks/mods/secrets-provenance.py")
     if not os.path.isfile(helper):
         print("devcloud guard: provenance helper is unavailable in this installation", file=sys.stderr)
         sys.exit(1)

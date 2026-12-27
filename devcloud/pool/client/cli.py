@@ -5,7 +5,6 @@ import sys
 
 from .common import LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, project_of
 
-HOST_MARKER = "/etc/devcloud/boot.env"
 VERBS = ("run", "ps", "logs", "get", "cancel", "top", "machines", "ssh", "hold", "first", "add", "remove", "up", "down", "report", "pool")
 EXITS = f"""Exit: the job's own status, and of the tool's own
   {REFUSED}  refused: nothing was submitted or changed
@@ -247,11 +246,8 @@ def serve(link, args, command):
     return {"logs": show.logs, "cancel": show.cancel, "top": show.top, "machines": show.machines}[args.verb](link, args)
 
 
-def main(argv, host_marker=HOST_MARKER):
+def main(argv):
     verb = f"devcloud {argv[0]}" if argv else "devcloud"
-    if os.path.exists(host_marker):
-        print(f"{verb}: the pool's commands are not on a devcloud host yet; run it here, or from a Mac", file=sys.stderr)
-        return REFUSED
     try:
         code = dispatch(argv) or 0
         sys.stdout.flush()
