@@ -75,11 +75,11 @@ def make(root, run):
 
 def advance(root, _=None):
     app = os.path.join(root, "w", "app")
-    n = len(git(app, "log", "--format=%h", "origin/main", "--", "src/later.txt").split()) + 1
+    n = len(git(app, "log", "--format=%h", "main", "--", "src/later.txt").split()) + 1
     put(os.path.join(app, "src", "later.txt"), "later %d\n" % n)
     git(app, "add", "src/later.txt")
     git(app, "commit", "-qm", "later %d" % n)
-    git(app, "push", "-q", "origin", "HEAD:main")
+    git(app, "push", "-q", "origin", "main:main")
     git(app, "fetch", "-q", "origin")
     return {"main": git(app, "rev-parse", "origin/main").strip(), "later": n}
 
