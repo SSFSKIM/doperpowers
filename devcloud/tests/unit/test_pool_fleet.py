@@ -380,7 +380,10 @@ class Life(Fleet):
             self.go(5, attempt(g))
             self.go(5, ended(g, why="room"))
             again = next(g for g in self.wait(self.machine()["name"])["grants"] if g["job"] == job)
+            self.go(5, attempt(again), ended(again, why="machine-memory"))          # somebody else's doing: once more
+            third = next(g for g in self.wait(self.machine()["name"])["grants"] if g["job"] == job)
         self.assertEqual((again["job"], again["attempt"], again["reserve_gb"]), (job, 2, 8))
+        self.assertEqual((third["attempt"], third["reserve_gb"]), (3, 8))
 
     def test_a_machine_that_comes_back_and_ends_its_job_as_interrupted_counts_once(self):
         name, g = self.brought_up()

@@ -72,6 +72,10 @@ class Group:
         except (OSError, IndexError, ValueError):
             return None
 
+    def stand(self, still):
+        """Its processes stop where they are, or go on. They keep their memory."""
+        self.set("cgroup.freeze", int(still))
+
     def bound(self):
         return int((self.at / "memory.max").read_text()) / procs.GB
 
@@ -141,6 +145,9 @@ class Watched:
     def over(self, limit):
         return "memory" if self.size > limit and sum(procs.each(procs.exact_gb, self.family.known).values()) > limit else ""
 
+    def stand(self, still):
+        self.family.signal(signal.SIGSTOP if still else signal.SIGCONT)
+
     def terminate(self):
         self.family.signal(signal.SIGTERM)
 
@@ -152,8 +159,9 @@ class Supervisor:
     def __init__(self, at, began, plan):
         self.at, self.plan, self.began = at, plan, began
         self.start = time.time()
-        self.peak, self.cpu, self.recent = 0.0, 0.0, []
+        self.peak, self.gb, self.cpu, self.recent = 0.0, 0.0, 0.0, []
         self.told = None              # why the job is being ended
+        self.still = False            # it stands still
         self.waker, wakes = os.pipe()
         for fd in (self.waker, wakes):
             os.set_blocking(fd, False)
@@ -222,8 +230,12 @@ class Supervisor:
             return 127 << 8
         self.box.add(main.pid)
         kill_at, sample_at = float("inf"), begun + 0.2
+        now = begun
         while True:
-            now = time.monotonic()
+            before, now = now, time.monotonic()
+            if self.still:
+                deadline += now - before        # its time limit waits with it
+            self.stand()
             status = self.reap(main.pid)
             if status is not None:
                 main.returncode = 0           # so that Popen does not wait for it again
@@ -253,10 +265,24 @@ class Supervisor:
             except BlockingIOError:
                 pass
 
+    def stand(self):
+        """Whether it is to stand still is the runner's word (loop.stand_still). It is asked for here, once the command has started and
+        while this process can still end it."""
+        still = (self.at.parent.parent / "still").exists()
+        if still == self.still:
+            return
+        self.still = still
+        try:
+            self.box.stand(still)
+        except OSError as error:
+            print(f"the job cannot stand still: {error}", file=sys.stderr, flush=True)
+
     def over(self):
         """Why its memory ended it, or nothing. `room`: not for its own limit, but for a lower bound, since the runner had no more to
         give (loop.share_memory)."""
         over = self.box.over(self.plan["gb"])
+        if over == "machine-memory" and self.gb > self.plan["gb"]:
+            over = "memory"         # it was itself beyond its claim
         if over == "memory":
             bound = self.box.bound() if isinstance(self.box, Group) else self.plan["gb"]
             self.peak = max(self.peak, bound)
@@ -278,7 +304,7 @@ class Supervisor:
 
     def sample(self):
         now, gb = time.monotonic(), self.box.gb()
-        self.peak = max(self.peak, gb)
+        self.peak, self.gb = max(self.peak, gb), gb
         self.cpu = max(self.cpu, self.box.cpu_s())
         self.recent = [s for s in self.recent if s[0] > now - 5][-10:] + [(now, self.cpu)]
         (t0, c0), (t1, c1) = self.recent[0], self.recent[-1]

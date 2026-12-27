@@ -64,7 +64,8 @@ once the machine is yours, for a series you run over `devcloud ssh`. It ends by
 itself when unused; `devcloud cancel <id>` gives it back at once.
 
 By hand: `devcloud machines` lists the machines you may use and
-`devcloud ssh <name>` opens one, for looking and small things. Heavy work by
+`devcloud ssh <name>` opens one from any of the hosts, for looking and small
+things; `rsync -e "devcloud ssh" … <name>:<path>` copies. Heavy work by
 hand takes room the queue can't see, so send it through `run`. A machine that
 is off is started with `devcloud up <name>`; it stays up while you are connected.
 `devcloud report` says what the machines cost and what was wasted.

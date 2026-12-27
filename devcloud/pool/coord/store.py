@@ -198,6 +198,7 @@ class Store(fleet.Fleet):
         self.kept = self.path / "kept"
         self.kept.mkdir(exist_ok=True)
         self.url = None         # where the outputs kept here are served
+        self.login_ca = None    # whose logins the machines let in (login.py)
         with self._tx():
             disk = self.path / "disk_id"
             if not disk.exists():
@@ -400,6 +401,12 @@ class Store(fleet.Fleet):
     def machines(self):
         with self._tx(False):
             return list(self._machines(self.clock()))
+
+    def to_log_in(self, name):
+        """The machine's facts, and whom it lets in: a name comes round again, a runner's store doesn't."""
+        with self._tx(False):
+            m = self._machine(name)
+            return m["facts"] or {}, f"{name}/{(m['incarnation'] or '/').split('/')[1]}"
 
     def _waiting(self):
         return [r[0] for r in self._run("SELECT name FROM machines WHERE waiting ORDER BY name")] + [
@@ -679,9 +686,9 @@ class Store(fleet.Fleet):
         if end["why"] not in wire.ENDS or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
-            if end["why"] == "room":
-                return self._again(row, "It outgrew what runs of its name used, and its machine had no more memory: it gets all it asked for") \
-                    if row["state"] != "queued" else None
+            if why := dict(room="Its machine ran short of memory, of which less than it asked for was kept for it: now all of it is", **{
+                    "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
+                return self._again(row, why) if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
             if state == "lost" and rebooted:
                 return self._again(row, "The machine restarted under it") if row["state"] != "queued" else None
@@ -906,7 +913,7 @@ class Store(fleet.Fleet):
             self._runner(machine, token)
             m = self._machine(machine)
             generation = self._meta()["generation"]
-            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[])
+            reply = dict(generation=generation, grants=[], stop=[], keep=[], reserved=[], login_ca=self.login_ca)
             if m["incarnation"] == incarnation and not m["waiting"]:
                 for row in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine):
                     stale = row["generation"] < generation
@@ -965,6 +972,8 @@ class Store(fleet.Fleet):
         ids = [r["id"] for r in active]
         if active and (needs.get("alone") or any(n.get("alone") for n in limits)):
             return reason("alone", "Exclusive use.", host, ids)
+        if len(active) >= ((facts.get("share") or {}).get("jobs") or math.inf):
+            return reason("alone", "The pool's part of the machine has as many jobs as it may.", host, ids)
         kept = [needs["gb"] if d.reserve_gb is None else d.reserve_gb, *(
             n["gb"] if (g := _kept(r)) is None else g for r, n in zip(active, limits))]
         if sum(kept) > facts["gb"] - facts["reserve_gb"]:

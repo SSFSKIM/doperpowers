@@ -42,6 +42,8 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) The pool takes jobs of two projects and makes machines for them (devcloud 0.23).
 - [x] (2026-12-27) GPU jobs of two projects ran through the pool: suites side by side on one card with binaries built elsewhere, a fault
       made on purpose seen and blamed rightly (acceptance 8; 9 with one card so far).
+- [x] (2026-12-27) `devcloud ssh` from every host by the coordinator's signature; a machine that keeps its owner's work takes jobs that
+      stand still while that work needs it (devcloud 0.25.0).
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
@@ -170,9 +172,13 @@ never with a guess.
 - **A claim is a limit, not a purchase.** What is kept for a job is what the record says of jobs like it: the sum of these stays below a
   machine's memory less a reserve for the system. Until 27 December the limits themselves had to fit, since two jobs within
   their limits can peak together; the record then showed Palladion's jobs at a tenth of their claims at the median and two
-  thirds at the 95th percentile, and machines were made for claims. What keeps the old promise is that the one that outgrows
-  what was kept for it pays: it ends, alone, and runs again with its whole claim kept. A neighbour within its own is never
-  touched. A job that may not be started twice has its whole claim kept from the start.
+  thirds at the 95th percentile, and machines were made for claims. A job may take what is free beyond its share, also where
+  that is kept for others, since most never use it. Where a machine then runs short, one job ends and runs again with its whole claim kept, once at
+  most: a background job first, else one that has outgrown its share, the latest begun. (Until the same day the one that
+  outgrew its share always paid, at once: twelve did in an hour, one after 36 minutes and one with 150 GB free on its
+  machine.) What is left even then lets a job go beyond its claim, up to three times: ending it helps nobody while
+  memory is free (eight ended so in two hours, each to be found and sent again by its session). Such a job is the first to end when the
+  machine runs short, and for good. A foreground job within its share is never touched. A job that may not be started twice has its whole claim kept from the start.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty
@@ -262,7 +268,11 @@ quotas remain a ceiling. Prepaid services stop at their credit; buying credit an
 Not everything is a job, and this must stay as easy as it is. Any agent may ssh to any machine its project may use, by its pool
 name, and `devcloud machines` tells it which there are, with size, load, GPU and what runs. Two forms:
 
-- `devcloud ssh <machine>`, or plain ssh: for looking, copying and small things, inside a small share of the machine.
+- `devcloud ssh <machine>`, or plain ssh: for looking, copying and small things, inside a small share of the machine. It is the same
+  on every host and needs no key of the person's there: the host makes a key of its own, the coordinator signs it for that one
+  machine and an hour, and the runner has the machine let in what the coordinator signed. That gives a host nothing it lacked, since its jobs run as
+  the same user; no key is copied from host to host, and one whose token is taken away gets no further. Where a machine
+  is off, or its address is not reached from the host, the person's own ssh settings are used as before.
 - `devcloud shell --cores 8 --gb 16 [--gpu] [--on <machine>]`: an ordinary job whose command is a shell, so that the pool knows
   the room is taken. It ends when closed or after a while unused. Not built until somebody misses it: agents work by single commands, which
   `run --in <job>` and, for a whole machine, `hold` with `devcloud ssh` already cover.
@@ -405,7 +415,7 @@ The first release:
     points (start recorded but nothing launched; command ended but its end not yet reported); a late grant after a refusal; the
     coordinator restored from an older copy. The exit status and the whole log arrive in every case. A fault test drives these
     at random points too.
-11. A job that takes more memory than it asked for ends alone, says so, and its neighbours finish. Jobs that all peak at their
+11. A job that takes more memory than it asked for, and than its machine can spare, ends alone, says so, and its neighbours finish. Jobs that all peak at their
     limits together all finish.
 12. The current driver's `ls`, reaper and `down`, run against the account, neither list nor touch a worker.
 13. Two days of Palladion's untimed GPU work and builds go through it by the sessions' own choice; what they still do by hand,

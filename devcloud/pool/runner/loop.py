@@ -22,7 +22,7 @@ import time
 import traceback
 
 from .. import wire
-from . import gpu, hold, launch, machine, outputs, procs, record, supervise
+from . import gpu, hold, launch, login, machine, outputs, procs, record, supervise
 from .leave import Leaving
 from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_open, job_environment, login_environment,
                         pool_toml, preparation)
@@ -33,6 +33,7 @@ SETTLED_S = 180        # after which a background job's peak so far tells what i
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
+STILL = 75             # with this status the machine's own rule asks that what runs stands still too, until it says otherwise
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
 BALLAST = 64 << 20     # let go when the disk is full, so that ends can be written and the room be made that a job took
 REPLAYS = 2            # logs of ended jobs that are sent at once; those of jobs that run come beside them
@@ -146,7 +147,15 @@ class Runner:
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
                       "reserves": self.systemd and launch.limits_memory()}
+        self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs"}
+        self.facts["cores"] = min(self.facts["cores"], self.part.get("cores", math.inf))
+        self.facts["gb"] = min(self.facts["gb"], self.part.get("gb", math.inf) + self.facts["reserve_gb"])
+        if self.part:
+            self.facts["share"] = {"jobs": self.part.get("jobs")}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
+        self.login_ca, self.still = None, (self.store / "still").exists()
+        if self.still and not self.config.get("rule"):
+            self.stand_still(False)
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
         self.attempts, self.fetching = {}, {}
@@ -249,6 +258,7 @@ class Runner:
                 record.replace(self.store / "wants.json", wants)
                 self.wanting(wants)
         self.leaving.hear(answer.get("leave"))
+        self.admit(answer.get("login_ca"))
         for grant in answer.get("grants", []):
             self.take(grant)
         for job, attempt in answer.get("stop", []):
@@ -262,6 +272,19 @@ class Runner:
                 self.news.set()
         for a in late:
             self.thread(self.keep_late, a)
+
+    def admit(self, ca):
+        if not ca or ca == self.login_ca:
+            return
+        self.login_ca = ca
+        try:
+            way = login.admit(ca, f"{self.config['name']}/{self.id}", self.base)
+        except (OSError, ValueError, KeyError) as error:         # nothing that a job depends on
+            way = None
+            say(f"the hosts' logins are not let in: {error}")
+        with self.lock:
+            self.facts["login"] = way
+        self.news.set()
 
     def wanting(self, wants):
         self.wants, self.spaces.reserved, self.keeping = wants, set(wants["reserved"]), {}
@@ -591,6 +614,10 @@ class Runner:
         others = [x for x in self.attempts.values() if x.placed and x is not a]
         if others and (needs.get("alone") or any(x.asked["needs"].get("alone") for x in others)):
             return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
+        if self.part and (needs.get("alone") or needs.get("risky")):
+            return Refused("the pool has only a part of this machine, where nothing runs --alone or --risky")
+        if len(others) >= (self.part.get("jobs") or math.inf):
+            return Refused(f"the pool has only a part of this machine, for {self.part['jobs']} jobs at a time")
         most = self.facts["gb"] - self.facts["reserve_gb"]
         if needs["gb"] > most:
             return Refused(f"it wants {needs['gb']:g} GB and this machine gives jobs {most:.0f}", job_fault=True)
@@ -611,7 +638,8 @@ class Runner:
             same = [x for x in others if x.grant.get("gpu") == card]
             if same and (needs.get("risky") or any(x.asked["needs"].get("risky") for x in same)):
                 return Refused(f"job {same[0].job} is on the card, and one of the two is not to share it")
-            left = there["gb"] - there["used_gb"] - sum(max(0.0, (x.asked["needs"].get("gpu_gb") or 0) - x.gpu_gb) for x in same)
+            left = min(there["gb"] - there["used_gb"] - sum(max(0.0, (x.asked["needs"].get("gpu_gb") or 0) - x.gpu_gb) for x in same),
+                       self.card_gb(there) - sum(x.asked["needs"].get("gpu_gb") or 0 for x in same))
             if left < (needs.get("gpu_gb") or 0):
                 return Refused(f"no graphics memory: {max(left, 0):.1f} GB are left on card {card}")
         return None
@@ -812,13 +840,19 @@ class Runner:
             pool_cores = sum(a.use["cores"] for a in self.attempts.values()
                              if a.state == "running" and not a.asked.get("background"))
             aside_cores = sum(a.use["cores"] for a in self.attempts.values() if a.state == "running" and a.asked.get("background"))
+            free_gb = machine.free_gb()
+            if self.part:
+                free_gb = max(0, min(free_gb, self.facts["gb"] - sum(a.use["gb"] for a in self.attempts.values() if a.state == "running")))
             cards = [self.card(c) for c in self.cards]
-            facts = {**self.facts, "gpus": [{k: c[k] for k in ("index", "name", "gb")} for c in self.cards]}
+            facts = {**self.facts, "gpus": [{"index": c["index"], "name": c["name"], "gb": self.card_gb(c)} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
-                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(machine.free_gb(), 1),
+                    "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(free_gb, 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
                             "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
+
+    def card_gb(self, c):
+        return min(c["gb"], self.part.get("gpu_gb", math.inf))
 
     def card(self, c):
         """A card as the coordinator is to see it. The card's own figure is a mean of some time ago, in which a job that has ended
@@ -828,6 +862,8 @@ class Runner:
         use, used_gb = c["use"], c["used_gb"]
         if not c.get("others", True):
             use, used_gb = min(use, sum(a.gpu_use for a in on)), used_gb if on else 0.0
+        elif "gpu_gb" in self.part:         # a part of the card, whatever the others do beside it
+            use, used_gb = min(use, sum(a.gpu_use for a in on)), max(pool_gb, used_gb - (c["gb"] - self.card_gb(c)))
         return {"index": c["index"], "use": round(use, 2), "used_gb": used_gb, "pool_gb": round(pool_gb, 2)}
 
     def reporting(self):
@@ -907,11 +943,19 @@ class Runner:
             try:
                 ran = subprocess.run(["bash", "-c", self.config["rule"]], cwd=self.base, stdin=subprocess.DEVNULL, capture_output=True,
                                      text=True, timeout=20)
+                self.stand_still(ran.returncode == STILL)
                 if ran.returncode:
                     return (ran.stdout + ran.stderr).strip()[:300] or "the machine's own rule says no"
             except (OSError, subprocess.TimeoutExpired) as error:
                 return f"the machine's own rule gave no answer: {error}"
         return None
+
+    def stand_still(self, still):
+        """The jobs' supervisors have them stop where they are, or go on (supervise.py), by a file that also outlives this runner: what
+        the rule said last holds until it says something else."""
+        if still != self.still:
+            (self.store / "still").touch() if still else (self.store / "still").unlink(missing_ok=True)
+            self.still = still
 
     def queue_lock(self):
         """The path of the lock that is to be held here, "" for none."""
@@ -1017,27 +1061,37 @@ class Runner:
             time.sleep(wire.REPORT_S / 3)
 
     def share_memory(self, new=None):
-        """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. So a job may grow by its
-        part of what is free now and kept for nobody, and one that wants more ends for it, not its neighbour: the coordinator runs
-        it again with its whole limit kept. Answers with the bound `new` starts under; the others give back first what it needs."""
+        """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. One may grow beyond that by
+        its part of what is free now, also where that is kept for another of this sort who doesn't use it yet: most never do. What
+        a job has not used yet that keeps its whole limit is not lent. What is then left lets a job go beyond its own claim. When the
+        machine gets short of memory, one of them ends (`squeeze`). Answers with the bound `new` starts under."""
         with self.memory_lock:
-            jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new] + ([new] if new else [])
-            uses = {a: a.use["gb"] for a in jobs}
-            free = machine.free_gb() - self.facts["reserve_gb"] / 2 - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs)
-            beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < a.asked["needs"]["gb"]]
-            moves, bound = [], None
-            for a in beyond:
-                limit = int(a.asked["needs"]["gb"] * procs.GB)
-                cap = min(limit, int((max(a.reserve_gb, uses[a]) + max(0.0, free) / len(beyond)) * procs.GB))
-                if a is new:
-                    bound = cap / procs.GB
+            jobs = [a for a in list(self.attempts.values()) if a.placed and a is not new and not a.end] + ([new] if new else [])
+            groups = {a: (record.read(a.at / "box.json") or {}).get("group") for a in jobs}         # without one its bound can't be moved
+            uses, claims = {a: a.use["gb"] for a in jobs}, {a: a.asked["needs"]["gb"] for a in jobs}
+            beyond = [a for a in jobs if a.state in ("preparing", "running") and a.reserve_gb < claims[a]]
+            free, left = machine.free_gb(), self.part_left(uses)
+            if not new and (free < self.facts["reserve_gb"] or left < 0) and self.squeeze([a for a in jobs if groups[a]], beyond):
+                return None         # its memory comes back in a moment; until then the others keep their bounds, which one of them may be close to
+            spare = min(free - self.facts["reserve_gb"] / 2, left)
+            lent = spare - sum(max(0.0, a.reserve_gb - uses[a]) for a in jobs if a is new or a not in beyond)
+            more = max(0.0, lent) / max(1, len(beyond))
+            caps = {**claims, **{a: min(claims[a], max(a.reserve_gb, (a.reserve_gb if a is new else uses[a] * 1.05) + more)) for a in beyond}}
+            # What is left when all of these are reached is for those that are at their claim, or soon.
+            lent = max(0.0, spare - sum(max(0.0, caps[a] - uses[a]) for a in jobs))
+            near = [a for a in jobs if a.state == "running" and groups[a] and caps[a] == claims[a] and uses[a] > claims[a] / 2]
+            for a in near:
+                caps[a] = max(claims[a], min(launch.OVER * claims[a], uses[a] + lent / len(near)))
+            moves = []
+            for a in jobs:
+                if a is new or not groups[a]:
                     continue
-                group = (record.read(a.at / "box.json") or {}).get("group")
+                cap = int(caps[a] * procs.GB)
                 try:
-                    at = pathlib.Path(group or "/nowhere") / "memory.max"
+                    at = pathlib.Path(groups[a]) / "memory.max"
                     old = int(at.read_text())
                     killed = re.search(r"^oom_kill [1-9]", at.with_name("memory.events").read_text(), re.M)     # its end says under which bound
-                    if not killed and (abs(cap - old) > .01 * old or cap == limit != old):
+                    if not killed and (abs(cap - old) > .01 * old or cap == int(claims[a] * procs.GB) != old):
                         moves.append((cap - old, at, cap))
                 except (OSError, ValueError):
                     pass            # it has just ended, or not begun
@@ -1046,7 +1100,28 @@ class Runner:
                     at.write_text(str(cap))
                 except OSError:
                     pass
-            return bound
+            return caps[new] if new in beyond else None
+
+    def part_left(self, uses):
+        """What the jobs may still take where the pool has only a part of the machine."""
+        return self.facts["gb"] - self.facts["reserve_gb"] - sum(uses.values()) if self.part else math.inf
+
+    def squeeze(self, jobs, beyond):
+        """One job ends: one that has gone beyond its claim, for good. Else one of `beyond`, for which less than its claim is kept, to run again
+        with all of it, as `room`: a background job, else one that is beyond what was kept for it. Of several the latest to begin,
+        which loses least. One at a time. Whether one is ending."""
+        jobs, beyond = ([a for a in some if a.state == "running"] for some in (jobs, beyond))
+        if any((a.at / "stop").exists() for a in jobs):
+            return True
+        uses = {a: a.use["gb"] for a in jobs}
+        over = [a for a in jobs if uses[a] > a.asked["needs"]["gb"]]
+        able = over or [a for a in beyond if a.asked.get("background")] or [a for a in beyond if uses[a] > a.reserve_gb]
+        if not able:
+            return False
+        last = max(able, key=lambda a: (record.read(a.at / "began") or {}).get("at") or 0)
+        say(f"{last.key} makes room: the machine is short of memory")
+        record.stop(last.at, "memory" if over else "room")
+        return True
 
     def ballast(self):
         path, free = self.store / "ballast", machine.disk_free(self.base)
