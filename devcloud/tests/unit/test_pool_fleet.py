@@ -117,6 +117,9 @@ class Life(Fleet):
     def test_background_work_gets_one_machine_and_others_theirs(self):
         aside = [self.submit(needs=dict(cores=8, gb=6), on=None, background=True, limit_s=3600) for _ in range(3)]
         self.go(80)
+        self.assertEqual((self.states(*aside), len(self.cloud.machines)), (["queued"] * 3, 0))       # it may take room, not cost a machine yet
+        self.now += 7200
+        self.go(80)
         self.assertEqual(sorted(self.states(*aside)), ["granted", "queued", "queued"])
         self.assertEqual(len(self.cloud.machines), 1)
         job = self.submit(needs=dict(cores=8, gb=6), on=None, limit_s=3600)         # beside it: its processors are to be had
@@ -695,6 +698,8 @@ class Outputs(Fleet):
         self.assertNotIn(("delete", name), self.cloud.asked)
         self.assertEqual(self.states(job), ["granted"])
 
+    @mock.patch("pool.coord.plan.ASIDE_S", 0)
+    @mock.patch("pool.coord.grow.ASIDE_S", 0)
     def test_background_work_goes_on_from_one_kind_to_another(self):
         self.clouds.set(dict(ssh_keys=[], tailnet="s", accounts=[dict(name="a", provider="p", secret="hidden")],
                              kinds=[KIND, KIND | dict(name="card", gpus=[dict(name="L4", gb=24)])]))

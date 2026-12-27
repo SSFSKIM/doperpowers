@@ -70,6 +70,7 @@ class Attempt:
         self.version, self.told = 1, 0
         self.shipper = None
         self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
+        self.card_settled = (record.read(at / "settled-card.json") or {}).get("kept_gb")
         refused = record.read(at / "refused.json")
         if refused:
             self.state, self.why, self.job_fault = "refused", refused["why"], refused["job_fault"]
@@ -110,14 +111,20 @@ class Attempt:
 
     @property
     def reserve_gpu_gb(self):
-        """The part of a card's memory kept for it: once it has run for a while no more than its peak until then suggests. It may take more
-        while the card has it (squeeze_card). One whose whole claim is kept keeps it."""
+        """The part of a card's memory kept for it. It may take more while the card has it (squeeze_card)."""
         kept, most = self.grant.get("reserve_gpu_gb"), self.asked["needs"].get("gpu_gb") or 0
-        if kept is None or kept >= most:
-            return most
+        return min(x for x in (kept, self.card_settled, most) if x is not None)
+
+    def settle_card(self):
+        """Once it has run for a while, no more than its peak until then suggests; settled once, since the rest is promised to others from
+        then on. One whose whole claim is kept keeps it."""
         after, times, more = CARD_SETTLED
-        began = self.state == "running" and (record.read(self.at / "began") or {}).get("at")
-        return min(kept, times * self.gpu_peak + more) if began and time.time() - began > after else kept
+        if self.card_settled is None and self.reserve_gpu_gb < (self.asked["needs"].get("gpu_gb") or 0):
+            began = (record.read(self.at / "began") or {}).get("at")
+            if began and time.time() - began > after:
+                settled = round(times * self.gpu_peak + more, 2)
+                wire.write_durably(self.at / "settled-card.json", {"kept_gb": settled})
+                self.card_settled = settled
 
     @property
     def use(self):
@@ -1192,6 +1199,7 @@ class Runner:
                 a.gpu_use = min(1.0, sum(shares.get(pid, 0.0) for pid in mine)) if shares or same or not card else card["use"]
                 a.gpu_peak = max(a.gpu_peak, a.gpu_gb)
                 if card and a.state == "running":
+                    a.settle_card()
                     now = time.monotonic()
                     past, a.gpu_seen = min(now - a.gpu_seen, 30) if a.gpu_seen else 0, now
                     a.gpu_s += past * a.gpu_use * bool(mine)

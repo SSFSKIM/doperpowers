@@ -287,8 +287,30 @@ class Placement(unittest.TestCase):
 
     def test_those_who_take_the_risk_share_a_card(self):
         m = host(cards=[24])
-        d = self.decide([job(1, gpu_gb=4, risky=True), job(2, gpu_gb=4), job(3, gpu_gb=4, risky=True)], [m])
-        self.assertEqual([d[i].machine for i in (1, 2, 3)], ["a", None, "a"])
+        jobs = [job(1, gpu_gb=4, risky=True), job(2, gpu_gb=4), job(3, gpu_gb=4, risky=True)]
+        for shares in (False, True):        # an older runner lets one of them on the card
+            m.facts["gpu_reserves"] = shares
+            d = self.decide(jobs, [m])
+            self.assertEqual([d[i].machine for i in (1, 2, 3)], ["a", None, "a" if shares else None])
+
+    def test_background_work_holds_no_machine_that_could_go(self):
+        m, fixed = host(), host("fixed")
+        m.goes = True
+        aside = job(1, background=True)
+        d = self.decide([aside], [m])[1]
+        self.assertEqual((d.machine, d.reason["kind"], d.reason["until"]), (None, "aside", NOW + 7200))
+        self.assertEqual(self.decide([aside], [m, fixed])[1].machine, "fixed")
+        self.assertEqual(self.decide([aside, job(2)], [m])[1].machine, "a")            # beside work that somebody waits for
+        self.assertIsNone(self.decide([aside, active(job(2, background=True), cores=1)], [m])[1].machine)
+        self.assertEqual(self.decide([job(1, background=True, age=7200)], [m])[1].machine, "a")
+
+    def test_a_machine_with_a_card_takes_what_can_go_nowhere_else(self):
+        plain, card = host("plain", gb=12), host("card", cards=[8])
+        plain.now["free_gb"] = 2            # somebody's own work has the rest
+        jobs = [active(job(2, gpu_gb=8), machine="card", card=0), job(3, gb=8), job(4, gpu_gb=8)]
+        self.assertEqual(self.decide(jobs, [plain, card])[3].machine, "card")
+        card.now["gpus"][0].update(used_gb=6)       # nor is a machine wanted whose card is somebody else's
+        self.assertEqual(self.decide([active(job(1, cores=8), machine="plain"), job(3), job(4, gpu_gb=8)], [host("plain"), card])[3].machine, "card")
 
     def test_the_processors_beside_a_card_are_for_those_that_wait_for_it(self):
         plain, card = host("plain"), host("card", cores=16, cards=[8])

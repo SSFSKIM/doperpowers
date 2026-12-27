@@ -46,8 +46,9 @@ machine, there is none for you to use; run the work as you did before.
   says a machine is starting needs nothing from you. If a machine is taken away
   under a job, the job runs again by itself; `--once` is for one that must not.
 - **Work nobody waits for by the hour** (a sweep, a long series of renders):
-  `--background`. It gives its processors to whoever wants them, and gets a
-  machine made when none has room, one for all such work. Send it as jobs of
+  `--background`. It gives its processors to whoever wants them and takes room
+  beside other jobs. After two hours without any it gets a machine made, one for
+  all such work. Send it as jobs of
   under an hour each: one whose machine is taken away begins again from nothing.
 - **Waiting is explained** by `devcloud top` and `ps`. A session can't move
   another aside, and asking one to isn't needed: for a real deadline,

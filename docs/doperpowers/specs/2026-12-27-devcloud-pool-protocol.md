@@ -229,16 +229,17 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   reach its claim. A job may go beyond its claim while the card has room. When less than 1 GB
   is left with several jobs on it, one ends, the latest to begin: of those beyond their claim, as `memory`; else, where more than one is beyond what was
   kept for it, of these, as `room`.
-  After two minutes a running job keeps (`use.kept_gpu_gb`) no more than twice its peak until then and 1 GB, unless its whole claim is kept.
+  After two minutes a running job keeps (`use.kept_gpu_gb`) no more than twice its peak until then and 1 GB, settled once, unless its whole claim is kept.
 - While a job waits for a card, a machine that has one it could use takes no job without `gpu` that another machine can take.
 - Jobs with `risky` share a card only with each other.
+- A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
   had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".
 - Among places that finish within a tenth of each other, or five seconds, the one whose machine other waiting or usual work needs least; then one the
   pool would not switch off anyway; then the fullest, so that the emptiest runs dry.
 
-A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
+A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|aside|workspace|input|local-rule|unreachable|recover|project|none-fits", "machine", "holders": [<job>…],
 "until": <unix or null>, "text": "<one sentence>"}`. A job no eligible machine in the record could serve, or whose project none takes, is refused at submission
 (`409 none-fits`), even during recovery or before its inputs are ready. If it becomes impossible later it waits with that reason.
 

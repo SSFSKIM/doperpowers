@@ -16,6 +16,7 @@ GPU_PRIOR = .22  # median shared card use; see tests/pool_sim.py
 SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
+ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
 LAST = 10       # and of how many
@@ -395,7 +396,7 @@ class _Calendar:
         if not self.machine.facts.get("reserves"):      # its runner holds jobs to their limits alone
             d = replace(d, gb=q.needs["gb"])
         if d.gpu and not self.machine.facts.get("gpu_reserves"):
-            d = replace(d, gpu_gb=d.gpu_most)
+            d = replace(d, gpu_gb=d.gpu_most, gpu=1 if d.risky else d.gpu)      # nor does it let two that are risky share one
         best, why = None, None
         for card in base.cards if d.gpu else (None,):
             if kind := base.blocker(d, card):
@@ -487,11 +488,10 @@ def plan(now, jobs, machines, history):
         queue.append((q, d, candidates, reason))
 
     decisions = []
-    wanted = {h.name for _, d, candidates, _ in queue if d.gpu for h in candidates}
+    wanted = {h.name for _, d, candidates, _ in queue if d.gpu for h in candidates
+              if any(not h.spans[-1].blocker(d, card) for card in h.spans[-1].cards)}
     for q, d, candidates, reason in queue:
         places = []
-        if not d.gpu:       # the processors beside a card are for those that wait for the card
-            candidates = [h for h in candidates if h.name not in wanted] or candidates
         for h in candidates:
             place, why = h.place(q, d, forecast)
             if place:
@@ -500,6 +500,14 @@ def plan(now, jobs, machines, history):
                 reason = why
         if len(candidates) == 1:
             scarce[candidates[0].name] -= 1
+        if not d.gpu:       # the processors beside a card are for those that wait for the card
+            places = [p for p in places if p.host.name not in wanted] or places
+        if places and d.aside and not q.job.machine and now - q.job.submitted < ASIDE_S:
+            # It takes room beside work that somebody waits for, and holds no machine that could go.
+            places = [p for p in places if not p.host.machine.goes or any(not u.aside for u, _ in p.host.spans[0].occupants)]
+            if not places:
+                reason = _reason(None, "aside", "a background job takes room beside other jobs, or a machine of its own once it has waited two hours",
+                                 until=q.job.submitted + ASIDE_S)
         if not places:
             decisions.append(Decision(d.job, reason=reason))
             continue

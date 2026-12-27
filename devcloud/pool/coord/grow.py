@@ -2,12 +2,12 @@
 
 The planner's own answer is the measure: with one more machine, ready when such a machine is ready, how much sooner do the
 jobs end that somebody waits for? A machine already on its way is in that plan with its capacity, so work it can take in
-time never asks for a second one. Background work asks in the same way, by itself, for one machine; the caller sees to it that
-there is no more than one up for it."""
+time never asks for a second one. Background work that has waited for long asks in the same way, by itself, for one machine; the
+caller sees to it that there is no more than one up for it."""
 
 import dataclasses
 
-from .plan import plan
+from .plan import ASIDE_S, plan
 from .plan_api import Machine
 
 LEAST_S = 120       # sooner, summed over the jobs, for a machine to be worth starting
@@ -27,7 +27,8 @@ class Option:
 
 
 def _ends(now, jobs, machines, history, planner, background):
-    waited_for = {j.id for j in jobs if j.state == "queued" and bool(j.submission.get("background")) == background}
+    waited_for = {j.id for j in jobs if j.state == "queued" and bool(j.submission.get("background")) == background
+                  and (not background or now - j.submitted >= ASIDE_S)}
     return {d.job: d.finish for d in planner(now, jobs, machines, history) if d.job in waited_for}
 
 

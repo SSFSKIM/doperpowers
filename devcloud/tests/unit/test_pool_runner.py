@@ -1075,7 +1075,11 @@ class Store(unittest.TestCase):
             a = r.attempts[f"{job}-1"]
             a.state, a.gpu_peak = "running", peak
             (a.at / "began").write_text(json.dumps({"at": time.time() - ago}))
+            a.settle_card()
             self.assertEqual((a.reserve_gpu_gb, a.entry(False)["use"]["kept_gpu_gb"]), (says, says), job)
+            a.gpu_peak = 7.0            # the rest is promised to others by now
+            a.settle_card()
+            self.assertEqual((a.reserve_gpu_gb, loop.Attempt(a.at).reserve_gpu_gb), (says, says), job)
 
     def test_how_long_a_job_has_nothing_on_its_card(self):
         r = self.runner()
