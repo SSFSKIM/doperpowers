@@ -760,6 +760,39 @@ class TestPlacementAndRecovery(Pool):
         self.assertEqual([d["reason"]["kind"] if d["reason"] else d["machine"] for n, d in decisions if n == j],
                          ["memory", "local-rule", "one"])
 
+    def test_a_wait_is_written_down_when_its_kind_changes_and_else_now_and_then(self):
+        self.grant()
+        j = self.submit(on="one")
+        said = lambda: self.store.db.execute("SELECT count(*) FROM decisions WHERE job=?", (j,)).fetchone()[0]     # noqa: E731
+        holders, told = itertools.count(100), said()
+        self.store.planner = lambda now, jobs, machines, history: [
+            Decision(j, reason=dict(kind="memory", machine="one", holders=[next(holders)], until=None, text="held"))]
+        for _ in range(130):
+            self.now += 5
+            self.report()
+            self.store.tick()
+        self.assertEqual(said() - told, 2)
+        self.now += 15 * 86400
+        self.store.expired()
+        self.assertEqual(said(), told + 2)      # one is left to tell where the new ones begin
+        self.report()
+        self.store.tick()
+        self.store.expired()
+        self.assertEqual(said(), 1)
+
+    def test_only_what_changes_something_plans_and_wakes(self):
+        g = self.grant()
+        planned, woken = [], []
+        planner, self.store.planner = self.store.planner, lambda *a: planned.append(1) or planner(*a)
+        self.store.changed.notify_all = lambda: woken.append(1)
+        self.submit(on="one")
+        for item, news in ((attempt(g), 1), (attempt(g), 0), (attempt(g, use={"cores": 3}), 0), (ended(g), 1)):
+            planned.clear()
+            woken.clear()
+            self.now += 1
+            self.report(item)
+            self.assertEqual((len(planned), len(woken)), (news, news), item["state"])
+
     def test_new_copy_during_recovery_cannot_drop_a_report_it_still_needs(self):
         self.store.machine(dict(name="two", projects="all"))
         self.report(machine="two")
