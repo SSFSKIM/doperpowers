@@ -596,7 +596,7 @@ class AnothersPid(unittest.TestCase):
         note = {"session": "s", "record": "/nowhere/1.json", "rest": {"helpers": [{"pid": 7, "start": "then"}]},
                 "tree": [{"pid": 7, "parent": 1, "start": "then", "command": "server"}]}
         for blind, ended, left in ((True, [], ["server"]), (False, ["server"], [])):   # for good, and until after SIGTERM, which it does not mind
-            sent, looks = [], []
+            sent = []
 
             def runs(p, wait=0, blind=blind, sent=sent):
                 if blind or not sent:
