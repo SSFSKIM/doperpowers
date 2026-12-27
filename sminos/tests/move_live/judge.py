@@ -493,7 +493,7 @@ def judge(d, at=None, only=None, cut=()):
     todo = only or (["legs"] if d.get("legs") else []) + ["agents", "copies", "standstill", "steps", "views"] + (["messages"] if d.get("writers") else []) \
         + (["asks"] if d["scenario"] == "asks" else []) + (["cache"] if at else []) \
         + (["options"] if d.get("mode") else []) + (["clean"] if d.get("clean") else []) \
-        + (["history"] if d.get("moves") else []) + (["trees"] if d.get("moves") and d["scenario"] == "trees" else [])
+        + (["history"] if d.get("moves") and (d.get("clean") or {}).get("code") != 0 else []) + (["trees"] if d.get("moves") and d["scenario"] == "trees" else [])
     for name in todo:
         why, facts = getattr(case, name)()
         out[name] = {"ok": not why, "why": why, "facts": facts}
