@@ -52,3 +52,14 @@ whose JavaScript is readable (later ones are compiled ahead of time), so a lead 
 - The app shows two machines with one session id as two rows; the source's goes when its sminos sends `gone`. A transcript left under `projects/` can be started from the app.
 - MAWS runs some sessions itself (lane B, `sminos_records.lane_of`); the mover leaves those alone.
 - On macOS a Claude daemon started from an ssh session has no login keychain (inferred from how the security session works; to be shown in A1).
+
+## Stage 2, before anything is built (27 December)
+
+Read from the code, not run. The design holds for a Linux machine; no part has to be rebuilt. What needs work:
+
+- The temporary folder has two names (`/private/tmp` on macOS, `/tmp` on Linux) and would silently stay behind at a Linux destination.
+- A process's identity on Linux has to rest on the boot id and its start in ticks: `ps` derives the start from the clock, so a clock step makes a live process look gone. Command lines come from `/proc`.
+- The check knows only another Mac: a model route that answers, programs that exist only on macOS, the kind of CPU, compiled folders and names a Mac cannot hold are not looked at.
+- The way back makes Linux the source, which is where the unknowns are: whether background commands outlive the engine's SIGKILL there, and whether helpers write to sockets as the stop expects.
+- A container with the same home, user and uid as the Macs, `/private/tmp` linked to `/tmp`, can be the rig's machine B for all but systemd, the real hub, x86-64 and distance.
+- The same home path at both ends stays a requirement: paths stand inside transcripts, worktrees and settings, and a host made for this has the same home anyway.
