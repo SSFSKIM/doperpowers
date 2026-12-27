@@ -1068,6 +1068,15 @@ class Store(unittest.TestCase):
         self.assertEqual([(a.at / "stop").exists() for a in jobs], [False, False, False, False, True])
         self.assertEqual((jobs[4].at / "stop").read_text(), "memory")
 
+    def test_what_is_kept_of_a_card_for_a_job_that_has_run_for_a_while(self):
+        r = self.runner()
+        for job, (kept, ago, peak, says) in enumerate(((6.0, 60, .5, 6.0), (6.0, 180, .5, 2.0), (6.0, 180, 4.0, 6.0), (None, 180, .5, 8.0), (8.0, 180, .5, 8.0)), 1):
+            r.take(self.grant(r, job, gpu=0, submission={"needs": {"cores": 1, "gb": 1, "gpu_gb": 8.0}}, reserve_gpu_gb=kept))
+            a = r.attempts[f"{job}-1"]
+            a.state, a.gpu_peak = "running", peak
+            (a.at / "began").write_text(json.dumps({"at": time.time() - ago}))
+            self.assertEqual((a.reserve_gpu_gb, a.entry(False)["use"]["kept_gpu_gb"]), (says, says), job)
+
     def test_how_long_a_job_has_nothing_on_its_card(self):
         r = self.runner()
         r.take(self.grant(r, 1, gpu=0))

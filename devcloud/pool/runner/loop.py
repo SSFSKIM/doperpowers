@@ -37,6 +37,7 @@ FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
 STILL = 75             # with this status the machine's own rule asks that what runs stands still too, until it says otherwise
+CARD_SETTLED = 120, 2, 1        # (seconds, times its peak, GB beside that)
 CARD_SPARE_GB = 1.0    # with less than this free on a card, a job that has more of it than was kept for it makes room
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
 BALLAST = 64 << 20     # let go when the disk is full, so that ends can be written and the room be made that a job took
@@ -109,9 +110,14 @@ class Attempt:
 
     @property
     def reserve_gpu_gb(self):
-        """The part of a card's memory kept for it. It may take more, up to its claim, while the card has it (look_at_cards)."""
+        """The part of a card's memory kept for it: once it has run for a while no more than its peak until then suggests. It may take more
+        while the card has it (squeeze_card). One whose whole claim is kept keeps it."""
         kept, most = self.grant.get("reserve_gpu_gb"), self.asked["needs"].get("gpu_gb") or 0
-        return most if kept is None else min(kept, most)
+        if kept is None or kept >= most:
+            return most
+        after, times, more = CARD_SETTLED
+        began = self.state == "running" and (record.read(self.at / "began") or {}).get("at")
+        return min(kept, times * self.gpu_peak + more) if began and time.time() - began > after else kept
 
     @property
     def use(self):
@@ -130,7 +136,7 @@ class Attempt:
                 pass
         if self.state == "running":
             use = self.use
-            said["use"] = {"kept_gb": self.reserve_gb, "cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
+            said["use"] = {"kept_gb": self.reserve_gb, "kept_gpu_gb": round(self.reserve_gpu_gb, 2), "cores": use["cores"], "gb": use["gb"], "gpu": round(self.gpu_use, 2), "gpu_gb": round(self.gpu_gb, 2),
                            **({"short": use["short"]} if use.get("short") is not None else {})}
         if full:
             said["grant"] = self.grant
