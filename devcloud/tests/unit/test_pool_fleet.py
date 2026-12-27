@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 import unittest
+from unittest import mock
 import urllib.parse
 
 import _path  # noqa: F401
@@ -363,6 +364,20 @@ class Life(Fleet):
         _, data, after, _ = self.store.log(g["job"], 0)
         self.assertRegex(data, rb"^\n\[devcloud: 11 bytes of the log are not here\]\n\n\[devcloud: .* went down; the job runs again\]\nsecond\n$")
         self.assertEqual((after, self.store.log(g["job"], len(whole))[1]), (len(whole) + 7, b"second\n"))       # no place moved
+
+    def test_a_job_that_outgrew_what_was_kept_for_it_runs_again_with_all_of_it(self):
+        with self.store._tx():
+            for i in range(3):
+                self.store._run("INSERT INTO use_history(job,project,name,seconds,machine,cores,gb,gpu,gpu_gb,exit) VALUES(?,'test','hog',60,'x',1,2,0,0,0)", 9000 + i)
+        job = self.submit(name="hog", needs=dict(cores=1, gb=8), on=None)
+        with mock.patch.dict(UP, reserves=True):
+            self.go(80)
+            [g] = self.wait(self.machine()["name"])["grants"]
+            self.assertEqual((g["reserve_gb"], g["submission"]["needs"]["gb"]), (2.75, 8))
+            self.go(5, attempt(g))
+            self.go(5, ended(g, why="room"))
+            [again] = self.wait(self.machine()["name"])["grants"]
+        self.assertEqual((again["job"], again["attempt"], again["reserve_gb"]), (job, 2, 8))
 
     def test_a_machine_that_comes_back_and_ends_its_job_as_interrupted_counts_once(self):
         name, g = self.brought_up()

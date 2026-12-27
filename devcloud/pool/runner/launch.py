@@ -35,6 +35,16 @@ def has_systemd():
         return False
 
 
+@functools.cache
+def limits_memory():
+    """Whether a job's memory can be held to less than its limit while it runs: this user's systemd was given that controller."""
+    at = pathlib.Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/cgroup.controllers")
+    try:
+        return "memory" in at.read_text().split()
+    except OSError:
+        return False
+
+
 def unit(store_id, key):
     return f"devcloud-job-{store_id[:8]}-{key}.service"
 

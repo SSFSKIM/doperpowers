@@ -74,6 +74,11 @@ class Attempt:
         return self.grant["submission"]
 
     @property
+    def reserve_gb(self):
+        """The memory kept for it, which its limit may be above."""
+        return self.grant.get("reserve_gb") or self.asked["needs"]["gb"]
+
+    @property
     def use(self):
         """As the supervisor last measured it."""
         return record.read(self.at / "use.json") or {"cores": 0.0, "gb": 0.0}
@@ -118,7 +123,8 @@ class Runner:
         self.systemd = self.config.get("systemd") is not False and launch.has_systemd()
         self.repos, self.spaces = Repos(self.base / "repos"), Workspaces(self.base / "ws")
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
-        self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True}
+        self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
+                      "reserves": self.systemd and launch.limits_memory()}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
@@ -525,11 +531,11 @@ class Runner:
         most = self.facts["gb"] - self.facts["reserve_gb"]
         if needs["gb"] > most:
             return Refused(f"it wants {needs['gb']:g} GB and this machine gives jobs {most:.0f}", job_fault=True)
-        promised = sum(x.asked["needs"]["gb"] for x in others)
-        if promised + needs["gb"] > most:
+        mine, promised = a.reserve_gb, sum(x.reserve_gb for x in others)
+        if promised + mine > most:
             return Refused(f"no memory: {promised:g} of the {most:.0f} GB for jobs are promised")
-        left = machine.free_gb() - sum(max(0.0, x.asked["needs"]["gb"] - x.use["gb"]) for x in others)
-        if left < needs["gb"]:
+        left = machine.free_gb() - sum(max(0.0, x.reserve_gb - x.use["gb"]) for x in others)
+        if left < mine:
             return Refused(f"no memory: what runs beside the pool's jobs leaves {max(left, 0):.1f} GB")
         if machine.disk_free(self.base) < LEAST_DISK_GB:
             return Refused("the disk is full")
@@ -921,6 +927,7 @@ class Runner:
             if self.crowd:
                 self.count_crowd()
             self.hand_over()
+            self.share_memory()
             if self.awake_path():
                 self.stay_awake()
             if looks % 3 == 0:
@@ -934,6 +941,29 @@ class Runner:
             self.ballast()
             looks += 1
             time.sleep(wire.REPORT_S / 3)
+
+    def share_memory(self):
+        """The jobs' limits may add up to more than there is: what is kept for each is what jobs like it used. So a job may grow by its
+        part of what is free now and kept for nobody, and one that wants more ends for it, not its neighbour: the coordinator runs
+        it again with its whole limit kept."""
+        jobs = [a for a in list(self.attempts.values()) if a.placed]
+        free = machine.free_gb() - self.facts["reserve_gb"] / 2 - sum(max(0.0, a.reserve_gb - a.use["gb"]) for a in jobs)
+        beyond = [a for a in jobs if a.state == "running" and a.reserve_gb < a.asked["needs"]["gb"]]
+        for a in beyond:
+            group = (record.read(a.at / "box.json") or {}).get("group")
+            if not group:
+                continue
+            cap = max(a.reserve_gb, a.use["gb"] * 1.02 + .1) + max(0.0, free) / len(beyond)
+            try:
+                at = pathlib.Path(group) / "memory.max"
+                old = int(at.read_text()) / procs.GB
+                if free > 2:        # the files it read count in the kernel's figure, and are thrown out only when there is need
+                    cap = max(cap, int(at.with_name("memory.current").read_text()) / procs.GB)
+                cap = min(a.asked["needs"]["gb"], cap)
+                if abs(cap - old) > .01 * old:
+                    at.write_text(str(int(cap * procs.GB)))
+            except (OSError, ValueError):
+                pass            # it has just ended
 
     def ballast(self):
         path, free = self.store / "ballast", machine.disk_free(self.base)

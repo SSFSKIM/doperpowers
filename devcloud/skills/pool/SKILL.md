@@ -36,9 +36,12 @@ machine, there is none for you to use; run the work as you did before.
   are there; a file you once put into some machine's home directory isn't. Bring
   such data as an output (`--out`, then `--after <id>:<path>`) or from where it
   is published. `--on <machine>` works too, at the price of waiting for that one.
-- **State true figures.** The end of each run says what the job used. Too high
-  makes it wait longer; memory is a limit, and a job over it is ended. Without
-  figures it takes what the same job (`--name`, else the command) used before.
+- **State true figures, and call the same work by the same `--name`.** Memory
+  is a limit: a job over it is ended. What is kept for a job, and whether a
+  machine is made for it, goes by what earlier runs of its name used; a new
+  name with a high claim waits longer. One that outgrows that on a full machine
+  runs again with all it asked for (`--once` keeps it all from the start). The
+  end of each run says what it used; without figures it takes those.
 - **Machines come when work waits** and go when they are idle, so a wait that
   says a machine is starting needs nothing from you. If a machine is taken away
   under a job, the job runs again by itself; `--once` is for one that must not.

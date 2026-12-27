@@ -467,6 +467,8 @@ def outcome(job):
                "there took it. Run it again"
     if kind == "limit":
         return f"ended at its limit of {span(job.get('limit_s') or 0)}; run it again with a longer --limit"
+    if kind == "room":
+        return "ended because its machine had no more memory to give"
     if kind == "gpu-fault":
         return "ended by a fault on its GPU; run it again with --risky, which gives it the card alone"
     if job["state"] == "lost" and not job.get("began"):

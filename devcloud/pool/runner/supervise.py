@@ -5,6 +5,7 @@ job left running. It needs neither the runner nor the network. The job is held b
 attempt has a systemd unit; elsewhere it is watched, and an overrun is ended when a look finds it."""
 
 import ctypes
+import math
 import os
 import pathlib
 import select
@@ -64,6 +65,9 @@ class Group:
         """What cannot be dropped: the files it read, which the group's own figure counts, can."""
         stat = self.table("memory.stat")
         return sum(stat.get(k, 0) for k in ("anon", "shmem", "slab_unreclaimable", "kernel_stack", "pagetables")) / procs.GB
+
+    def cap(self):
+        return int((self.at / "memory.max").read_text()) / procs.GB
 
     def over(self, limit):
         """Killed for its own limit, or because the machine, or the bound around everything of this user, had none left."""
@@ -127,6 +131,9 @@ class Watched:
     def gb(self):
         self.size = sum(procs.each(procs.gb, self.pids()).values())
         return self.size
+
+    def cap(self):
+        return math.inf
 
     def over(self, limit):
         return "memory" if self.size > limit and sum(procs.each(procs.exact_gb, self.family.known).values()) > limit else ""
@@ -302,7 +309,10 @@ class Supervisor:
             self.cpu = max(self.cpu, self.box.cpu_s())
             over = self.box.over(self.plan["gb"])
             if over == "memory":
-                self.peak = max(self.peak, self.plan["gb"])
+                cap = self.box.cap()
+                if cap < self.plan["gb"] * .99:     # not the job's own limit: the runner had no more to give (loop.share_memory)
+                    over = "room"
+                self.peak = max(self.peak, cap)
             why = over if over and why == "exit" and status else why
         except OSError:
             pass

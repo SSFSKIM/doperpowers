@@ -15,6 +15,8 @@ class Job:
     gpu: int | None = None
     began: float | None = None
     use: dict = field(default_factory=dict)
+    reserve_gb: float | None = None  # what was kept for it at its grant; none: its limit
+    full: bool = False  # its whole limit is to be kept for it, whatever runs of its name used
     inputs: list[dict] = field(default_factory=list)  # {machine, path, job}
     refusals: dict = field(default_factory=dict)  # machine -> reason until its next try
 
@@ -32,6 +34,7 @@ class Machine:
     awaiting_copy: bool = False
     reserved: set = field(default_factory=set)  # also continuations waiting for other jobs
     ready: float | None = None  # on its way up: until when, about; its facts are those of its kind
+    goes: bool = False  # the pool switches it off when it is idle
     away: tuple | None = None  # (what to say, whether it can come back by itself): off, or on its way there
 
 
@@ -45,6 +48,9 @@ class History:
     gb: float
     gpu: float = 0
     gpu_gb: float = 0
+    asked_cores: float | None = None
+    asked_gb: float | None = None
+    exit: int | None = None
 
 
 @dataclass
@@ -56,4 +62,5 @@ class Decision:
     gpu: int | None = None
     finish: float | None = None
     alternatives: list[dict] = field(default_factory=list)
+    reserve_gb: float | None = None
     stretch: float = 1.0  # estimated slowdown from work outside the pool

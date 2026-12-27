@@ -1,6 +1,7 @@
 """The queue, including snapshots with answers we know and random calendars."""
 
 import copy
+import dataclasses
 import random
 import unittest
 
@@ -219,6 +220,43 @@ class Placement(unittest.TestCase):
         self.assertEqual(self.decide(jobs, [a, b])[2].machine, None)            # half as long again of two hours is worse than 20 s
         runs = [History("p", "x", s, "a", 1, 1) for s in (10, 20, 60)]
         self.assertEqual(self.decide(jobs, [a, b], runs)[2].machine, "a")
+
+    def test_what_is_kept_is_what_the_runs_before_used(self):
+        m = host(cores=16, gb=36)           # 32 for jobs
+        jobs = [job(2, cores=8, gb=24, name="known"), job(3, cores=8, gb=24, name="known")]
+        runs = [History("p", "known", 60, "a", 2, gb, asked_cores=8, asked_gb=24, exit=0) for gb in (3, 7, 4)]
+        self.assertIsNone(self.decide(jobs, [m], runs)[3].machine)                  # its runner holds jobs to their limits alone
+        m.facts["reserves"] = True
+        d = self.decide(jobs, [m], runs)
+        self.assertEqual((d[2].machine, d[3].machine, d[3].reserve_gb), ("a", "a", 9))
+        self.assertIsNone(self.decide(jobs, [m], runs[1:])[3].machine)              # two runs say nothing yet
+        failed = [dataclasses.replace(r, exit=1) for r in runs]
+        self.assertIsNone(self.decide(jobs, [m], failed)[3].machine)
+        jobs[1].full = True
+        self.assertIsNone(self.decide(jobs, [m], runs)[3].machine)
+
+    def test_a_new_name_s_claim_counts_as_the_project_s_claims_do(self):
+        m = host(cores=16, gb=36)
+        m.facts["reserves"] = True
+        jobs = [job(2, cores=8, gb=24), job(3, cores=8, gb=24)]
+        runs = [History("p", f"x{i}", 60, "a", 4, 1 + i / 4, asked_cores=4, asked_gb=20, exit=0) for i in range(20)]
+        d = self.decide(jobs, [m], runs)
+        self.assertEqual((d[2].machine, d[3].machine, round(d[3].reserve_gb, 2)), ("a", "a", round(24 * 5.5 / 20 * 1.1, 2)))
+
+    def test_what_runs_counts_by_what_was_kept_or_by_more_that_it_uses(self):
+        m = host(cores=16, gb=36)
+        run = active(job(1, gb=30), gb=2, cores=1)
+        run.reserve_gb = 5
+        self.assertEqual(self.decide([run, job(2, gb=27)], [m])[2].machine, "a")
+        run.use["gb"] = 10
+        self.assertIsNone(self.decide([run, job(2, gb=27)], [m])[2].machine)
+
+    def test_the_emptiest_of_those_that_go_runs_dry(self):
+        fixed, busy, idle = host("fixed"), host("busy"), host("idle")
+        busy.goes = idle.goes = True
+        run = active(job(1, cores=2, seconds=900), machine="busy", cores=2)
+        self.assertEqual(self.decide([run, job(2)], [idle, busy])[2].machine, "busy")
+        self.assertEqual(self.decide([run, job(2)], [idle, busy, fixed])[2].machine, "fixed")
 
     def test_the_own_checkout_else_the_one_left_alone_longest(self):
         a = host()

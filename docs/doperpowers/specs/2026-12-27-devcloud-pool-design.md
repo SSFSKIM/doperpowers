@@ -165,9 +165,12 @@ never with a guess.
   session's ssh, a gate run. Declared figures bound what a job may take; for processors and a GPU's time
   they are not taken for what it uses once it runs **[P]** (half of Palladion's GPU jobs last under half a minute and the card is a quarter busy; a predecessor that went from
   declared to measured use put ten jobs on a card that held three).
-- **Memory is not shared out twice.** The limits of the jobs on a machine add up to no more than its memory less a reserve for the
-  system, whatever they use now: two jobs within their limits can peak together, and a machine out of memory loses everybody.
-  Limits come from what the job used before, so little is wasted by this.
+- **A claim is a limit, not a purchase.** What is kept for a job is what the record says of jobs like it: the sum of these stays below a
+  machine's memory less a reserve for the system. Until 27 December the limits themselves had to fit, since two jobs within
+  their limits can peak together; the record then showed Palladion's jobs at a tenth of their claims at the median and two
+  thirds at the 95th percentile, and machines were made for claims. What keeps the old promise is that the one that outgrows
+  what was kept for it pays: it ends, alone, and runs again with its whole claim kept. A neighbour within its own is never
+  touched. A job that may not be started twice has its whole claim kept from the start.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty
