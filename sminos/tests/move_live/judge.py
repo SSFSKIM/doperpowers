@@ -419,7 +419,7 @@ class Case:
             try:
                 row = next((r for r in json.loads(out) if r["session"] == self.d["session"]), None)
             except ValueError:
-                row = {"machine": "?", "state": out[-200:]}
+                row = {"alias": "?", "machine": "?", "state": "exit %s, %s" % (code, out[-200:])}
             facts[m.name] = "%s, %s, %s" % (row["alias"], row["machine"], row["state"]) if row else "not listed"
         homes = {v.split(", ")[1] if ", " in v else v for v in facts.values()}
         want = getattr(self, "should", self.home)
