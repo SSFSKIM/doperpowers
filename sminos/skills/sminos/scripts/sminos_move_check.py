@@ -1705,6 +1705,8 @@ def again(session, op, link, parts):
         f.fold("home", got["home"][1])
     if got["home_there"][0] == "ok":
         f.fold("home_there", got["home_there"][1])
+    if got["rest"][0] == "ok":
+        f.fold("rest", got["rest"][1])   # a session that says nothing names no model to judge
     if got["there"][0] == "ok":
         far = got["there"][1]
         judge_unread(f, to, far, ("disk", "daemon", "route", "models"), ("settings", "policy", "disk", "daemon", "route", "models"))

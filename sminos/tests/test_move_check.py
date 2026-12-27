@@ -830,6 +830,9 @@ class Check(Stands):
             raise RuntimeError("its bridge gave no answer")
         self.far, self.parts.rest.facts = {}, gone
         self.assertEqual(again(), ["What the session is doing could not be looked at again before the cut: its bridge gave no answer."])
+        why = "The session's bridge gave no answer."   # as the part has it: an answer, with no model in it
+        self.parts.rest.facts = lambda s: {"options": {}, "can_rest": False, "refusals": [{"code": "rest", "text": why}]}
+        self.assertEqual(again(), [why])
 
     def test_what_the_other_machine_does_not_say_of_itself_refuses(self):
         always, at_the_cut = ("disk", "daemon", "route", "models", "shell", "ends_with_login"), ("disk", "daemon", "route", "models")
