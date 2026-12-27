@@ -42,6 +42,8 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) The pool takes jobs of two projects and makes machines for them (devcloud 0.23).
 - [x] (2026-12-27) GPU jobs of two projects ran through the pool: suites side by side on one card with binaries built elsewhere, a fault
       made on purpose seen and blamed rightly (acceptance 8; 9 with one card so far).
+- [x] (2026-12-27) `devcloud ssh` from every host by the coordinator's signature; a machine that keeps its owner's work takes jobs that
+      stand still while that work needs it (devcloud 0.25.0).
 - [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
