@@ -175,6 +175,25 @@ class Arrival(DaemonRun, Rig):
         self.assertEqual(self.texts(), ["lost", "later", "lost"])
         self.assertIn(S.event_ref(lost), self.inbox(self.sid)[2])
 
+    def test_one_the_plugin_kept_during_a_move_and_gave_later_has_arrived(self):
+        """A move that is undone gives what it caught from the plugin, after what came to the inbox since."""
+        self.event("caught")
+        self.deliver()
+        [frame], self.queue.waiting = self.queue.waiting, []
+        self.event("since")
+        self.deliver()
+        self.queue.read()
+        for given in ({"type": "attachment", "attachment": {"type": "queued_command", "prompt": frame, "origin": {"kind": "plugin", "name": "sminos"}}},
+                      {"type": "user", "message": {"role": "user", "content": "The sminos plugin sent a message:\n%s\n\nThis is how" % frame},
+                       "origin": {"kind": "plugin", "name": "sminos"}}):
+            with self.subTest(given["type"]):
+                was = self.ledger()
+                self.queue.row(timestamp=stamp(), **given)
+                for _ in range(3):
+                    self.turn()
+                self.assertEqual((self.texts(), self.ledger()["sent"]), (["caught", "since"], []))
+                A._save(self.sid, was)
+
     def test_a_lost_message_goes_before_what_its_writer_wrote_since(self):
         self.queue.limit = 1
         self.event("first")
