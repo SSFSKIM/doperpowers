@@ -6,8 +6,8 @@ import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
 import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
-import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, mustRead, notRun, owe, rowShows, viewLoops } from './move-rest'
-import { ORPHAN, gateNow, gateStand, giveLeft, gating, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
+import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, notRun, owe, rowReadies, rowShows, viewLoops } from './move-rest'
+import { ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, spokenTo, takeReport, tellFinished, tookIn } from './move-gate'
 
 /**
  * The session's move to another machine, on this side of the engine (docs/doperpowers/specs/2026-12-26-session-move-design.md,
@@ -125,8 +125,11 @@ export async function beforeRequest($: EngineInterface, e: Pick<TurnStepInput, '
       loop.phase = 'turn'
       return stand
     }
-    if (stand.kind === 'go' && (moving.rest === undefined || mustRead(loop))) {
+    if (stand.kind === 'go' && moving.rest === undefined) {
+      goesOn(loop.id)
       loop.phase = 'request'
+      loop.isReady = false
+      loop.open.clear()
       loop.heldAt = undefined
       return stand
     }
@@ -190,7 +193,7 @@ export function registerMoveCalls(on: On) {
         if (moving.rest !== undefined) {
           return { deny: notRun(moving.rest.to) }
         }
-        const why = shutReason()
+        const why = shutReason(loopName(e.agentId))
         if (why !== undefined) {
           return { deny: `[sminos] This call was not run: ${why}. Make it again later.` }
         }
@@ -214,7 +217,7 @@ export function registerMoveCalls(on: On) {
       } finally {
         loop.calls.delete(call)
       }
-    }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { deny: '[sminos] This call was not run: the session is being moved. Make it again.' }))
+    }).catch((_, e, next) => (next.called || !isHeld(loopName(e.agentId)) ? next(e) : { deny: '[sminos] This call was not run: the session is being moved. Make it again.' }))
 
     on('tool.run', { tool }, async (_$, e, next) => {
       if (isOwn(e, next.origin)) {
@@ -299,8 +302,9 @@ export function registerMove(on: On) {
     if (resumed !== undefined && e.prompt === '' && (gate === undefined || gate.kind === 'away' || (gate.kind === 'gated' && (gate.phase !== 'live' || !gate.revival.done)))) {
       return { deny: shutReason() ?? 'sminos starts this agent again itself' }
     }
-    if (resumed === undefined && isHeld()) {
-      return { deny: moving.rest !== undefined ? notRun(moving.rest.to) : (shutReason() ?? GATE_UNREAD) }
+    const starter = loopName(e.parentAgentId)
+    if (resumed === undefined && isHeld(starter)) {
+      return { deny: moving.rest !== undefined ? notRun(moving.rest.to) : (shutReason(starter) ?? GATE_UNREAD) }
     }
     const result = await next(e)
     const id = resumed ?? result.agentId
@@ -316,12 +320,14 @@ export function registerMove(on: On) {
       }
     }
     return result
-  }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { deny: GATE_UNREAD }))
+  }).catch((_, e, next) => (next.called || !isHeld(loopName(e.parentAgentId)) ? next(e) : { deny: GATE_UNREAD }))
 
   on('turn.start', { turnId: /./ }, async ($, e, next) => {
     const loop = inTurn(e.agentId, e.turnId)
     if (loop.phase === 'idle') {
       loop.phase = 'turn'
+      loop.isReady = false
+      loop.open.clear()
     }
     if (e.agentId !== undefined) {
       await tellFinished($, e.agentId)
@@ -346,8 +352,8 @@ export function registerMove(on: On) {
 
   on('session.compact', { trigger: /^/ }, async ($, e, next) => {
     await known($)
-    if (isHeld()) {
-      return { skip: moving.rest !== undefined ? `the session is being moved to ${moving.rest.to}` : (shutReason() ?? GATE_UNREAD) }
+    if (isHeld(loopName(e.agentId))) {
+      return { skip: moving.rest !== undefined ? `the session is being moved to ${moving.rest.to}` : (shutReason(loopName(e.agentId)) ?? GATE_UNREAD) }
     }
     const loop = loopOf(e.agentId)
     loop.compacting++
@@ -359,7 +365,7 @@ export function registerMove(on: On) {
   }).catch((_, e, next) => next(e))
 
   // What reaches the engine for the session without sminos: dropped with words the person reads, and kept, to be given once
-  // the session goes on. The engine's own notices pass: they are what a held loop is let read.
+  // the session goes on. The engine's own notices pass: they are owed to their loop, and named with what it has not read.
   on('prompt.submit', { text: /^/ }, async ($, e, next) => {
     await known($)
     const origin = e.origin.kind
@@ -373,7 +379,7 @@ export function registerMove(on: On) {
       }
       return { drop: `This session is being moved to ${rest.to}. What you sent did not reach it here.` }
     }
-    const why = shutReason()
+    const why = shutReason(MAIN)
     if (why !== undefined) {
       if (gateNow()?.kind === 'gated' && !KEPT_BY_SENDER.has(origin) && origin !== 'plugin' && e.command === undefined) {
         await keepCaught($, { text: e.text, origin })
@@ -393,18 +399,18 @@ export function registerMove(on: On) {
       return entered
     }
     return next(e)
-  }).catch((_, e, next) => (next.called || !isHeld() ? next(e) : { drop: 'This session is being moved.' }))
+  }).catch((_, e, next) => (next.called || !isHeld(MAIN) ? next(e) : { drop: 'This session is being moved.' }))
 
   on('session.receive', { text: /^/ }, async ($, e, next) => {
     await known($)
-    // One agent's words to another of this session come with the receiver's own turn: they are what it is let read. Whether the
-    // session may act not being known yet keeps the request back, not the words.
-    if (e.agentId !== undefined || (moving.rest === undefined && shutReason() === undefined)) {
+    // One agent's words to another of this session are owed to that one. Whether the session may act not being known yet keeps
+    // the request back, not the words.
+    if (e.agentId !== undefined || (moving.rest === undefined && shutReason(MAIN) === undefined)) {
       return next(e)
     }
     const { rest } = moving
     if (rest !== undefined) {
-      // A subagent's hand-back is main's to read before it rests: it is let make the request that carries it.
+      // A subagent's hand-back is owed to main already, and named with what it has not read.
       if (loopOf(undefined).owed.some((o) => o.kind === 'report' && e.text.includes(`from="${o.mark}"`))) {
         return next(e)
       }
@@ -416,6 +422,7 @@ export function registerMove(on: On) {
   }).catch((_, e, next) => next(e))
 
   on('session.send', { text: /^/ }, async ($, e, next) => {
+    spokenTo(e.to, e.text)
     const sent = await next(e)
     if (sent.isDelivered && !gating.rerouted.has(e.text) && /^a[0-9a-f]{16}$/.test(e.to)) {
       owe(loopOf(e.to), { kind: 'message', mark: markOf(e.text), text: e.text, ...(e.agentId !== undefined && { from: e.agentId }) })
@@ -465,6 +472,7 @@ export function registerMove(on: On) {
       if (e.door === 'response') {
         loop.responses++
       }
+      rowReadies(loop, e.door, e.message.content)
       const shown = rowShows(loop, e.door, text, e.door === 'tool-result' && loop.owed.length > 0 ? textOf(e.message.content, true) : '')
       if (e.door !== 'response') {
         const ends = (text.match(NOTIFICATION) ?? []).filter((n) => !ORPHAN.test(n))

@@ -591,6 +591,9 @@ class Verbs(Moves):
         p = J.path(op, "json")
         J.put(p, {**J.get(p), "state": "resting"})
         self.assertIn("it waits for `make all` of its agent \u201cD\u201d, which began 70 s ago, and is ended at ", self.run_verb("moves")[1])
+        for state, said in (("request", "the model's answer to its main agent"), ("turn", "its main agent to end its step")):
+            J.put(J.files(op, "waits.json"), {"limit_at": 1, "for": [{"loop": "main", "description": None, "state": state}]})
+            self.assertIn("it waits for %s\n" % said, self.run_verb("moves")[1])
         J.put(J.files(op, "asked.json"), {"since": time.time() - 40})
         self.assertIn("it waits for far to answer, asked 40 s ago: a busy machine can take over a minute, and the session stands still meanwhile",
                       self.run_verb("moves")[1])

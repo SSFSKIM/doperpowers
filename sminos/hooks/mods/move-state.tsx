@@ -31,9 +31,10 @@ export type MoveCall = {
 
 /**
  * Something the engine was given for a loop and no row of that loop shows yet: a child's report, a message to an agent, the
- * end of a command. `mark` is what its row will hold. A held request was made up before it came, so the loop needs one more.
+ * end of a command. `mark` is what its row will hold: the engine takes it out of its queue well before that row, so only the row
+ * says that the loop has it.
  */
-export type Owed = { kind: 'report' | 'message' | 'notice' | 'event' | 'prompt'; mark: string; text: string; from?: string; steps: number }
+export type Owed = { kind: 'report' | 'message' | 'notice' | 'event' | 'prompt'; mark: string; text: string; from?: string }
 
 export type Loop = {
   id: string
@@ -41,6 +42,10 @@ export type Loop = {
   phase: 'idle' | 'turn' | 'request' | 'held'
   turnId?: string
   calls: Set<MoveCall>
+  /** The calls of its last response whose results no row holds yet, by id. */
+  open: Set<string>
+  /** In a turn, with nothing out: what its next request answers is all in rows, and the engine makes that request up (viewLoops). */
+  isReady: boolean
   compacting: number
   /** The last row of its conversation this module saw kept, which must be on disk before the process is stopped. */
   lastRow?: string
@@ -145,7 +150,7 @@ export function loopOf(agentId: string | undefined | null): Loop {
   const id = loopName(agentId)
   let loop = moving.loops.get(id)
   if (loop === undefined) {
-    loop = { id, phase: 'idle', calls: new Set(), compacting: 0, owed: [], responses: 0 }
+    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, compacting: 0, owed: [], responses: 0 }
     moving.loops.set(id, loop)
   }
   return loop

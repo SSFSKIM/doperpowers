@@ -284,6 +284,22 @@ class Stop(Rig):
         self.write(path, [{"text": "given before", "at": 500}, {"text": "late", "at": 1500}])
         self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
 
+    def test_what_a_row_brought_to_its_loop_after_the_answer_is_read_and_nothing_else_is(self):
+        """A loop on its way to its next request goes on taking in what the engine had for it until the freeze."""
+        ask = self.ask
+        owed = [{"loop": "a1", "kind": "report", "text": "B is done", "from": "a2"}, {"loop": "a1", "kind": "message", "text": "yes"},
+                {"loop": "a1", "kind": "message", "text": "no"}, {"loop": "main", "kind": "notice", "text": "ended", "from": "b7"}]
+
+        def asked(*a, **k):
+            got = ask(*a, **k)
+            for r in ({"type": "attachment", "uuid": "u1", "attachment": {"type": "queued_command", "prompt": '<agent-message from="a2">B is done, yes</agent-message>'}},
+                      {"type": "attachment", "uuid": "u2", "attachment": {"type": "queued_command", "prompt": "no"}},
+                      {"type": "queue-operation", "operation": "enqueue", "content": "<task-id>b7</task-id>"}):
+                self.write(self.agent, r)
+            return {**got, "unread": owed}
+        with mock.patch.object(R, "ask", asked):
+            self.assertEqual(R.stop(self.session, self.op)["rest"]["unread"], [owed[1], owed[3]])
+
     def test_a_pid_taken_by_another_process_gets_no_signal(self):
         with mock.patch.object(os, "kill") as kill:
             self.assertFalse(R._signal({"pid": self.engine.pid, "start": "Mon Jan  1 00:00:00 2001"}, signal.SIGKILL))

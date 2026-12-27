@@ -265,8 +265,8 @@ def span(seconds):
 
 
 def waits(rec):
-    """What a move waits for, a sentence each: the calls that still run in a session that comes to rest, and the other
-    machine's answer."""
+    """What a move waits for, a sentence each: the calls that still run in a session that comes to rest, or what else keeps
+    it from there, and the other machine's answer."""
     if rec["side"] != J.SOURCE or J.final(rec):
         return []
     lost = (J.get(J.files(rec["op"], "lost.json")) or {}).get("since")
@@ -294,14 +294,18 @@ def size(n):
     return "%.1f GB" % (n / 1e9) if n >= 1e9 else "%d MB" % (n / 1e6)
 
 
+STATES = {"request": "the model's answer to %s", "compacting": "%s to have its conversation summarised",
+          "writing": "the last words of %s to be on disk"}
+
+
 def calls(rec):
     if rec["state"] not in ("resting", "stopping"):
         return []
     got = J.get(J.files(rec["op"], "waits.json")) or {}
     until = time.strftime(", and is ended at %H:%M:%S if it still runs", time.localtime(got["limit_at"] / 1000)) if got.get("limit_at") else ""
-    return ["waits for %s of %s%s%s" % (
-        "`%s`" % " ".join((w.get("what") or w.get("tool") or "a call").split())[:80],
-        "its agent \u201c%s\u201d" % (w.get("description") or w["loop"]) if w["loop"] != "main" else "its main agent",
+    whose = lambda w: "its agent \u201c%s\u201d" % (w.get("description") or w["loop"]) if w["loop"] != "main" else "its main agent"  # noqa: E731
+    return ["waits for " + STATES.get(w["state"], "%s to end its step") % whose(w) if w.get("state") else "waits for %s of %s%s%s" % (
+        "`%s`" % " ".join((w.get("what") or w.get("tool") or "a call").split())[:80], whose(w),
         ", which began %s ago" % span(max(0, time.time() - w["since"] / 1000)) if w.get("since") else "", until)
         for w in got.get("for") or ()]
 

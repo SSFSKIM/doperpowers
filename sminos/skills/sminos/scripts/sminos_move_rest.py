@@ -718,6 +718,7 @@ def stop(session, op):
             note["told"] = bool(_claude_stop(note))
     elif not _gone(engine):
         raise Refused("the session's process could not be looked at")
+    _read_late(note["rest"])
     note["rest"]["caught"] = _caught(op, note["rest"]["caught"], note["rest"]["now"] or 0)
     # While the supervisor still counts the process, starting the session starts a copy of it under another id.
     _until(lambda: not _is_listed(note), 10, 0.1)
@@ -726,6 +727,39 @@ def stop(session, op):
     done = {"stopped": True, **after, "rest": note["rest"]}
     _keep(op, {**note, "done": done})
     return done
+
+
+def _read_late(rest):
+    """`unread` without what a row brought to its loop after the answer: one on its way to its next request goes on taking in what the
+    engine had for it until the freeze, and only a row says that it has it."""
+    for x in rest["loops"]:
+        mine = [u for u in rest["unread"] if u["loop"] == x["id"]] + x["unread"]
+        mm = A._open_map(x["transcript"]) if mine and x["transcript"] and x["last_row"] else None
+        if mm is None:
+            continue
+        late = []
+        with contextlib.closing(mm):
+            for r, _ in A._rows_back(mm):
+                if r["uuid"] == x["last_row"]:
+                    break
+                late.extend(s.strip() for s in _strings(r))
+
+        def is_there(u):
+            text = u["text"].strip()
+            marks = ['from="%s"' % u["from"], "<task-id>%s</task-id>" % u["from"]] if u.get("from") and u["kind"] in ("report", "notice") else []
+            # A few words stand in many a row that does not bring them: those must be all that it says.
+            marks += [text[:400]] if len(text) >= 40 else [">%s<" % text] if text else []
+            return any(s == text or any(m in s for m in marks) for s in late)
+        rest["unread"] = [u for u in rest["unread"] if u["loop"] != x["id"] or not is_there(u)]
+        x["unread"] = [u for u in x["unread"] if not is_there(u)]
+
+
+def _strings(value):
+    """Every text a row holds."""
+    if isinstance(value, str):
+        yield value
+    for v in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+        yield from _strings(v)
 
 
 def _is_listed(note):

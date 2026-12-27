@@ -118,9 +118,10 @@ such a moment), it asks the session's bridge to come to rest:
    in the conversation before the stop, true whether the move succeeds or not. A call that waits on a permission prompt or a hook and has not begun
    is answered the same way. An agent's hand-over of its report passes.
 2. A call that has begun runs on, up to the limit (10 minutes unless the caller says otherwise); then it is ended with words that say it had begun.
-3. Each loop's next model request waits. That is rest: a response is whole, its calls are answered, nothing is running. No compaction starts.
-4. A loop that was given something before the hold and has not read it (a message, a child's report, the end of a command) is let take one more step, which reads it, and is held again. So rest
-   comes with nothing unread, at the price of steps the session would have taken anyway.
+3. Each loop's next model request waits. That is rest: a response is whole, its calls are answered by rows of the conversation, nothing is running. It need not have come to that request: the engine makes
+   one up for a minute and more on a busy machine with a person's plugins (*measured*), and makes it up again at B. No compaction starts; one under way is waited for.
+4. What a loop was given and has not read (a message, a child's report, the end of a command) is named to the mover and given at B. Only a row of the loop's says that it has read something: the engine takes
+   things out of its queue well before the row that brings them.
 
 [binding] The hold is on the *request*, never a call left pending: at the stop the engine loses a pending call with its whole response on the main loop,
 and writes it as the person's refusal on a subagent (*measured*).
@@ -263,8 +264,9 @@ it restarts only main's direct children, only those whose launch is in the conve
 (X3) decides who goes on, not the engine's.
 
 - First the tree, then the mail: agents are live again under their real parents, and stand-ins run (D3), before a message is delivered.
-- From the top down: an agent whose descendant is at work is made live first, by a message from its own parent; its child is messaged *as that parent*, which makes the child's report
-  go to it. One that had only been waiting has its turn ended without a model request, and is back where it was, waiting. Then those that worked are let go. (*Measured* to depth 3.
+- From the top down, siblings side by side: an agent whose descendant is at work is made live first, by a message from its own parent; its child is messaged *as that parent*, which makes the child's report
+  go to it. Main goes on as soon as each of them has begun a turn and its own stand-ins run. One that had only been waiting has its turn ended without a model request, and is back where it was, waiting. Each that worked is
+  let go once those above it wait. (*Measured* to depth 3.
   A message from main to a grandchild works too, but its report then goes to main and its parent waits for ever.) A parent of a custom type that may not send messages cannot do this: its child goes on under main, and the
   mover hands the report to the parent, which waits on a stand-in command.
 - Main gets one prompt if it was in the middle of a turn, none if it was waiting or idle.

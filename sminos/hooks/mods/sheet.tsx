@@ -5,6 +5,7 @@ import { askChoiceMade, conversationAsks, deferAskToChoice, readTodayAsks, serve
 import type { AskInput, HeldMessage } from './ask'
 import { isUnbound } from './bridge-state'
 import { shutReason } from './move-gate'
+import { MAIN } from './move-state'
 import { questionRow, rowStateOf } from './question-row'
 import { runCli } from './run'
 import {
@@ -1003,7 +1004,7 @@ function startStep(port: Port, gen: Gen): Promise<Started> | undefined {
   const owed = sheet.kept?.starting ?? sheet.kept?.preparing
   // A spare nobody has used yet starts nothing: its start is ordered at its use (doperpowers#710).
   // Nor does a session gated for its move, whose record is not this machine's yet: a check orders it once the gate is open.
-  if (owed === undefined || gen !== current() || sheet.kept?.spare === true || shutReason() !== undefined) {
+  if (owed === undefined || gen !== current() || sheet.kept?.spare === true || shutReason(MAIN) !== undefined) {
     return undefined
   }
   if (gen.starting !== undefined && gen.starting.nonce === owed.nonce) {

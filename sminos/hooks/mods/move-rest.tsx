@@ -8,10 +8,11 @@ import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state
  *
  * From the hold on: a tool call not begun yet is answered `NOT_RUN`, and that answer stands in the conversation, true
  * whatever becomes of the move; a call that runs goes on, until the limit, then is answered `ENDED`; a report handed over
- * passes; and each loop's next model request waits. That request is the one safe place: at the stop the engine loses a call
- * left pending, on the main loop with its whole response, and on a subagent writes it as the person's refusal (2.1.358).
- * A loop given something its held request does not carry (`owed`) is let make one more, so that nothing is left unread; not
- * for a monitor's event, since one that speaks each second would never let it rest: these are given where it goes on.
+ * passes; and no loop makes another model request. A loop is at rest from the row that holds its last open call's result:
+ * before it, at the stop, the engine loses the call, on the main loop with its whole response, and on a subagent writes it as
+ * the person's refusal (2.1.358). It need not have come to that next request: the engine makes one up for a minute and more on
+ * a busy machine with a person's plugins, and nothing of that is lost, being made up again. What a loop was given and no row
+ * of it holds yet (`owed`) is named to the mover, and given where it goes on.
  *
  * The hold is a lease: the mover renews it with each look, and one it stops renewing lets go. The look that finds the
  * session at rest may seal the hold for as long as a stop may take.
@@ -21,8 +22,6 @@ import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state
 export const HAND_OVERS: ReadonlySet<string> = new Set(['SubagentHandback', 'StructuredOutput'])
 /** Tools that only wait for something else: ended at once, since nothing is lost. */
 const WAITERS: ReadonlySet<string> = new Set(['TaskOutput'])
-/** How many more requests a held loop is let make for one thing it was given. */
-export const EXTRA_STEPS = 2
 /** How many of a monitor's events that came too late to be read here are given at the other end, the newest. */
 export const EVENTS_KEPT = 5
 /** What the engine says for an agent that waits for its own work: no report, and never owed (2.1.358). */
@@ -174,35 +173,15 @@ async function giveDue($: EngineInterface, mine: MoveState, op: string) {
   }
 }
 
-/**
- * Whether a held loop must make one more request, for something its request does not carry; counted as it is let go. None
- * goes under a seal: the stop may come at any moment, and what comes that late ends elsewhere (the end of a command the
- * answer names as running).
- */
-export function mustRead(loop: Loop): boolean {
-  if (moving.rest !== undefined && moving.rest.sealedUntil !== 0) {
-    return false
-  }
-  const due = loop.owed.filter((o) => o.kind !== 'event' && o.steps < EXTRA_STEPS)
-  for (const o of due) {
-    o.steps++
-  }
-  return due.length > 0
-}
-
-export function owe(loop: Loop, item: Omit<Owed, 'steps'>) {
+export function owe(loop: Loop, item: Owed) {
   if (item.mark.trim() === '') {
     return
   }
-  loop.owed.push({ ...item, steps: 0 })
+  loop.owed.push(item)
   if (item.kind === 'event') {
     // Only these may be dropped: the rest somebody waits for.
     const old = loop.owed.filter((o) => o.kind === 'event' && o.from === item.from).slice(0, -EVENTS_KEPT)
     loop.owed = loop.owed.filter((o) => !old.includes(o))
-  }
-  // A loop held for the move looks again: this is what it is let read.
-  if (moving.rest !== undefined && item.kind !== 'event') {
-    wakeLoop(loop)
   }
 }
 
@@ -268,10 +247,30 @@ export function rowShows(loop: Loop, door: string, text: string, result = ''): s
   return shown
 }
 
+/** A row of a loop's: whether its next request has all it answers, every call of the last response having its result in one. */
+export function rowReadies(loop: Loop, door: string, content: unknown) {
+  const blocks = Array.isArray(content) ? (content as { type?: unknown; id?: unknown; tool_use_id?: unknown }[]) : []
+  if (door === 'response') {
+    loop.isReady = false
+    for (const b of blocks) {
+      if (b?.type === 'tool_use' && typeof b.id === 'string') {
+        loop.open.add(b.id)
+      }
+    }
+  } else if (door === 'prompt' || door === 'tool-result' || door === 'delivery') {
+    for (const b of blocks) {
+      if (b?.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+        loop.open.delete(b.tool_use_id)
+      }
+    }
+    loop.isReady = loop.open.size === 0
+  }
+}
+
 /** What an answer says of one loop. */
 export type LoopView = {
   id: string
-  /** `held`: in a turn, at rest; `waiting`: its turn is over and work of its own goes on; `idle`: neither; else what keeps it from rest. */
+  /** `held`: in a turn, at rest, whether it stands at its next request or is on its way there; `waiting`: its turn is over and work of its own goes on; `idle`: neither; else what keeps it from rest. */
   state: 'held' | 'waiting' | 'idle' | 'request' | 'calls' | 'turn' | 'compacting' | 'unknown'
   isAtRest: boolean
   parent?: string
@@ -302,7 +301,7 @@ export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'pa
     if (loop !== undefined && loop.compacting > 0) {
       state = 'compacting'
     } else if (loop !== undefined && loop.phase !== 'idle') {
-      state = loop.phase === 'held' && calls.length === 0 ? 'held' : loop.phase === 'request' ? 'request' : calls.length > 0 ? 'calls' : 'turn'
+      state = calls.length === 0 && (loop.phase === 'held' || (loop.phase === 'turn' && loop.isReady)) ? 'held' : loop.phase === 'request' ? 'request' : calls.length > 0 ? 'calls' : 'turn'
     } else if (id === MAIN) {
       state = loop?.turnId !== undefined || isMainIdle ? 'idle' : 'unknown'
     } else if (info === undefined || ENDED.has(info.status)) {
