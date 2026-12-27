@@ -262,8 +262,8 @@ def as_pinned(want, f):
     here, which is MAWS's to change. Taken out only where the copy says none
     and the line's is a name; a copy that states it is held to whole. So is
     the hello's `sends-entered`."""
-    if f.get("t") == "hello" and "sends-entered" not in want.get("capabilities", ()):
-        f = {**f, "capabilities": [c for c in f.get("capabilities") or [] if c != "sends-entered"]}
+    if "sends-entered" in (f.get("capabilities") or ()) and "sends-entered" not in want.get("capabilities", ()):
+        f = {**f, "capabilities": [c for c in f["capabilities"] if c != "sends-entered"]}
     if f.get("t") not in ("hello", "queried", "tombstoned") or "ledger" in want \
             or not LEDGER_RE.fullmatch(str(f.get("ledger"))):
         return f
