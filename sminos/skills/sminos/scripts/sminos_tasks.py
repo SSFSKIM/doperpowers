@@ -776,8 +776,8 @@ def keeps(thread, period, now=None, store=None):
 
 def asked_by(session, thread):
     """[{"id", "title", "blocking"}] of the open tasks here whose outcomes go to the session or its thread, which its
-    move takes along (sminos_home): for the blocking ones keeps() keeps the thread. [] where there is no store, or it
-    does not read."""
+    move takes along (sminos_home): for the blocking ones keeps() keeps the thread. [] where there is no store;
+    OSError where it does not read."""
     try:
         state = read_state()
         if state is None:
@@ -791,29 +791,35 @@ def asked_by(session, thread):
                                 "blocking": t.get("class") == "blocking"})
         return sorted(out, key=lambda t: task_number(t["id"]))
     except (Refused, _Unread) as e:
-        sminos.daemon_log("move: the tasks %s asked for could not be read: %s" % (session[:8], getattr(e, "message", e)))
-        return []
+        raise OSError("the tasks it asked for cannot be read: %s" % (getattr(e, "message", None) or e))
 
 
 def asker_moved(session, thread):
     """The session went to another machine, whose next start of it reads another store: each outcome kept for that
-    start is made due, and goes to it by the log now. The outcomes made due."""
+    start is made due, and goes to it by the log now, or by resolve_due. The outcomes made due."""
     made = []
 
     def change(st):
         del made[:]
+
+        def its(t):   # by the thread, which may fill another session there by now
+            s, tid, _ = _resolved(st.state, _asker(t))
+            return tid == thread if tid and thread else s == session
         for t in (st.state["tasks"].values() if st is not None else ()):
             for o in t.get("outcomes") or []:
                 if o.get("shown") is None and not (isinstance(o.get("send"), dict)
                                                    and o["send"].get("state") in ("due", "sent")) \
-                        and _resolved(st.state, _asker(t))[:2] in ((session, thread or None), (session, None)):
+                        and its(t):
                     o["send"] = {"state": "due", "since": st.at, "seq": st.seq}
                     made.append((t["id"], o["key"]))
         if made:
             st.changed = True
     step(change)
     for tid, key in made:
-        send(tid, key)
+        try:
+            send(tid, key)
+        except Exception as e:  # noqa: BLE001 — it stays due
+            sminos.daemon_log("tasks: the sending of %s is left due: %s" % (key, getattr(e, "message", None) or e))
     return made
 
 
@@ -1629,6 +1635,8 @@ def send(task_id, key, memo=None):
         return False
     due = o["send"]
     target = target_of(state, t, _memo_for(state, memo) if memo is not None else None)
+    if sminos.marker_module().moving(target["session"]) == "unknown":
+        return False   # where it lives cannot be read now: left due, since a `none` would be the last word there
     result = None
     if _tells(t, target):
         agent = _agent_of(t)
