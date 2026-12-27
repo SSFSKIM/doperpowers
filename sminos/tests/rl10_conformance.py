@@ -260,7 +260,10 @@ def as_pinned(want, f):
     """`f` as the pinned conversation knows it: the RPC ledger's name (sminos's
     `ledger-name`, on hello, queried and tombstoned) is newer than the copy
     here, which is MAWS's to change. Taken out only where the copy says none
-    and the line's is a name; a copy that states it is held to whole."""
+    and the line's is a name; a copy that states it is held to whole. So is
+    the hello's `sends-entered`."""
+    if "sends-entered" in (f.get("capabilities") or ()) and "sends-entered" not in want.get("capabilities", ()):
+        f = {**f, "capabilities": [c for c in f["capabilities"] if c != "sends-entered"]}
     if f.get("t") not in ("hello", "queried", "tombstoned") or "ledger" in want \
             or not LEDGER_RE.fullmatch(str(f.get("ledger"))):
         return f

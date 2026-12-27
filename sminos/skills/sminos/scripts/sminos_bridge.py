@@ -77,7 +77,10 @@ the op by the session's bridge answering from another.
 A delivery the engine dropped after the mod answered `submitted` is kept
 there with its key and reason (`refused`, the last REFUSED_KEPT), which the
 daemon's delivery pass reports as a `failed` outcome
-(sminos_outcomes.report_refused).
+(sminos_outcomes.report_refused). A person's send (SEND_WRITER) that entered
+is kept there too, its key and its row's uuid (`entered`, the last
+ENTERED_KEPT), for the daemon that answered it before its row came
+(sminos_rpc.delivery_fate).
 
 The mod's `inbox` event asks the child for a frame on the session's own
 inbox socket (the engine's messaging socket): after an Esc the engine refuses
@@ -190,6 +193,9 @@ OUTCOME_EVENTS = {"run": "command", "btw": "btw", "ask": "ask"}   # an op's outc
 ENDED_KEPT = 1000              # ids of ops whose end was relayed, kept so an end the mod posts again is dropped
 MEDIA = "media"                # a desk upload's event: an attachment's state, the upload the RPC's nonce
 REFUSED_KEPT = 100             # deliveries the engine dropped after `submitted`, kept for the daemon to report
+SEND_WRITER = "rl10-send"      # a person's send's delivery key (sminos_rpc): no log writer (each is `<machine>/…`,
+#                                `hub/…` or `legacy/…`)
+ENTERED_KEPT = 100             # a person's sends that entered, kept for the daemon to answer a later query from
 REASON_MAX = 1000              # characters of a refusal's reason kept
 PATH_EVERY = 60.0              # s: the lease on which the child looks whether its path is still its own (a newer
 #                                child says so at once: POST /superseded; one of an older version does not)
@@ -298,7 +304,9 @@ def load_kept(session):
     once the engine dropped a delivery the mod had submitted,
     "refused": [{"key": {project?, writer, seq}, "reason", "code"?}], oldest first, the
     last REFUSED_KEPT, which the daemon reports
-    (sminos_outcomes.report_refused); nothing kept reads as none."""
+    (sminos_outcomes.report_refused); once a person's send entered,
+    "entered": [{"key": {writer, seq}, "uuid"}], oldest first, the last
+    ENTERED_KEPT; nothing kept reads as none."""
     try:
         d = S.json_at(kept_path(session))   # written whole, by rename (_save)
     except (OSError, ValueError):
@@ -316,6 +324,9 @@ def load_kept(session):
     refused = [r for r in d.get("refused") or [] if _refusal(r)] if isinstance(d.get("refused"), list) else []
     if refused:
         out["refused"] = refused
+    entered = [r for r in d.get("entered") or [] if _entry(r)] if isinstance(d.get("entered"), list) else []
+    if entered:
+        out["entered"] = entered
     return out
 
 
@@ -324,6 +335,13 @@ def _refusal(r):
     key = r.get("key") if isinstance(r, dict) else None
     return isinstance(key, dict) and isinstance(key.get("writer"), str) and type(key.get("seq")) is int \
         and isinstance(key.get("project", ""), str) and isinstance(r.get("reason"), str)
+
+
+def _entry(r):
+    """Whether `r` is a person's send that entered, as the child keeps it."""
+    key = r.get("key") if isinstance(r, dict) else None
+    return isinstance(key, dict) and set(key) == {"writer", "seq"} and key["writer"] == SEND_WRITER \
+        and type(key["seq"]) is int and isinstance(r.get("uuid"), str)
 
 
 def _kept_end(e):
@@ -522,15 +540,33 @@ def _wait(key):
 def _refused(kept, key, reason, code=None):
     """`kept` with a refusal of the delivery `key` added, once per key, the
     last REFUSED_KEPT, its reason cut to REASON_MAX, with `code` when it may
-    have entered (UNCONFIRMED); as it was for a key that is not one."""
+    have entered (UNCONFIRMED); as it was for a key that is not one. One that
+    had entered is refused when the conversation lost its row and it could not
+    be given again (bridge.tsx, recheckDeliveries): the session may have read
+    it and acted on it before, so it is one that may have entered."""
     key = key if isinstance(key, dict) else {}
     key = {k: key[k] for k in ("project", "writer", "seq") if k in key}
     refused = kept.get("refused") or []
     if not _refusal({"key": key, "reason": ""}) or any(r["key"] == key for r in refused):
         return kept
+    had_entered = any(r["key"] == key for r in kept.get("entered") or [])
     entry = {"key": key, "reason": str(reason or "")[:REASON_MAX],
-             **({"code": code} if code == UNCONFIRMED else {})}
-    return {**kept, "refused": (refused + [entry])[-REFUSED_KEPT:]}
+             **({"code": UNCONFIRMED} if had_entered or code == UNCONFIRMED else {})}
+    out = {**kept, "refused": (refused + [entry])[-REFUSED_KEPT:]}
+    if had_entered:
+        out["entered"] = [r for r in kept["entered"] if r["key"] != key]
+    return out
+
+
+def _entered(kept, key, uuid):
+    """`kept` with a person's send named as entered, once per key under its
+    latest row (one given again has a new one), the last ENTERED_KEPT; as it
+    was for any other delivery."""
+    entry = {"key": key, "uuid": uuid}
+    if not _entry(entry):
+        return kept
+    others = [r for r in kept.get("entered") or [] if r["key"] != key]
+    return {**kept, "entered": (others + [entry])[-ENTERED_KEPT:]}
 
 
 def _now_ms():
@@ -1413,6 +1449,8 @@ class Bridge:
             # The engine dropped what the mod submitted: kept with its key,
             # for the daemon's next delivery pass to report `failed` (DC8.G5).
             self._keep(_refused(self.kept, e.get("key"), e.get("reason"), e.get("code")))
+        elif kind == "delivered" and e.get("outcome") == "entered":
+            self._keep(_entered(self.kept, e.get("key"), e.get("uuid")))
         elif kind == "step" and phase == "start":
             self.broken.discard(_key(e))
             self.streaming[_key(e)] = _message({k: v for k, v in e.items() if k in ("turnId", "agentId", "step", "model")})

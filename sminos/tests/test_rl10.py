@@ -283,10 +283,12 @@ class Welcome(Machine):
         self.assertEqual(ep.hellos[0][1], hello, "the hello is the connection's first line")
         self.assertEqual(hello["token"], ep.token)
         self.assertEqual(hello["protocol"], {"major": 1, "minor": 0})
-        self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc", "ledger-name"],
+        self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc", "ledger-name",
+                                                 "sends-entered"],
                          "its archive copies only the admitted projection (O18 D9); it executes record.* (MAWS O8 M6b); "
                          "it keeps and acknowledges the org frame's locations (the project registry's §D); "
-                         "it sends a thread's declared channels on its member frame (CH1, X5); its RPC ledger has a name")
+                         "it sends a thread's declared channels on its member frame (CH1, X5); its RPC ledger has a name; "
+                         "a query of a send left `submitted` answers what became of it since")
         self.assertEqual(hello["ledger"], read(os.path.join(os.environ["SMINOS_HOME"], "daemon", rpc.LEDGER_FILE))["ledger"],
                          "told once it is on disk")
         self.assertIsInstance(hello["sminos"]["version"], str)
