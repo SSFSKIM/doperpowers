@@ -283,7 +283,7 @@ def _take(led, line):
                 # push on: an older notice may be of a queue read long ago.
                 n = QUEUE_FULL - len([t for t in led["left"] if t > ts]) - led["queue"].count("m")
                 led["queue"] = "m" * n + led["queue"]
-    elif b"[sminos " in line and b'"peer"' in line:
+    elif b"[sminos " in line and (b'"peer"' in line or b'"plugin"' in line):
         text = S._delivered_text(S._record(line) or {})
         head = head_of(text)
         if head:

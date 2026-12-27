@@ -4835,7 +4835,8 @@ def _delivered_text(row, include_receipts=True):
     """The text a prompt row delivers, from its start, when a push of
     sminos's can have made the row, else "": an inbox frame's body (the
     engine's `origin.body`, else unwrapped from its envelope); the bridge's
-    prompt (the plugin's origin, appended or submitted); the engine
+    prompt (the plugin's origin, appended or submitted), such a body too where a
+    move had kept it and gave it later (move-rest.tsx, giveDue); the engine
     supervisor's `reply` (of human origin, queued and marked to skip slash
     commands, 2.1.330). A prompt its human typed, at once or queued behind a
     turn, and a row that names no origin, are none: a frame pasted at its
@@ -4850,14 +4851,11 @@ def _delivered_text(row, include_receipts=True):
     kind = origin.get("kind")
     if text is None:
         return ""
+    opened = re.match(r"(?:[^\n<]*\n)?<%s[^>\n]*>\n" % PEER_TAG, text)
     if kind == "peer":
-        if isinstance(origin.get("body"), str):
-            text = origin["body"]
-        else:
-            opened = re.match(r"(?:[^\n<]*\n)?<%s[^>\n]*>\n" % PEER_TAG, text)
-            text = text[opened.end():] if opened else ""
+        text = origin["body"] if isinstance(origin.get("body"), str) else text[opened.end():] if opened else ""
     elif kind == "plugin" and origin.get("name") == "sminos":
-        pass
+        text = text[opened.end():] if opened else text
     elif not (kind == "human" and row.get("promptSource") == "queued" and row.get("queueSkipSlashCommands") is True):
         return ""
     marked = DELIVERED_MARKER_RE.match(text)

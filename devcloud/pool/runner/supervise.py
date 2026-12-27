@@ -362,7 +362,7 @@ class Supervisor:
             "exit": None if gone or os.WIFSIGNALED(status) else os.WEXITSTATUS(status),
             "signal": os.WTERMSIG(status) if not gone and os.WIFSIGNALED(status) else None, "why": why,
             "began": self.start, "ended": time.time(), "peak_gb": round(self.peak, 3), "cpu_s": round(self.cpu, 2),
-            "gpu_gb": gpu.get("peak_gb"), "log_bytes": os.fstat(self.log.fileno()).st_size})
+            "gpu_gb": gpu.get("peak_gb"), "gpu_s": gpu.get("used_s"), "gpu_off_s": gpu.get("off_s"), "log_bytes": os.fstat(self.log.fileno()).st_size})
 
 
 def interrupted(at, now):

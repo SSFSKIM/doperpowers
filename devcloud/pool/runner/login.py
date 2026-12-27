@@ -13,11 +13,16 @@ BASE = pathlib.Path(".local/share/devcloud-pool")      # where `devcloud add` pu
 MARK = b" devcloud-pool-login"
 
 
+def real(base, home=None):
+    """Whether this is the machine's own runner, not a test's beside it."""
+    return base.resolve() == ((home or pathlib.Path.home()) / BASE).resolve()
+
+
 def admit(ca, principal, base, home=None, sshd=SSHD):
     """What a host needs to know to log in, or None where that can't work."""
     home = home or pathlib.Path.home()
     key = sshd / "ssh_host_ed25519_key.pub"
-    if base.resolve() != (home / BASE).resolve() or not key.exists() or not second_is_read(sshd):
+    if not real(base, home) or not key.exists() or not second_is_read(sshd):
         return None
     put(home / FILE, f'cert-authority,principals="{principal}" {ca}'.encode() + MARK)
     return {"user": pwd.getpwuid(os.getuid()).pw_name, "host_key": " ".join(key.read_text().split()[:2])}
@@ -25,7 +30,7 @@ def admit(ca, principal, base, home=None, sshd=SSHD):
 
 def forget(base, home=None):
     home = home or pathlib.Path.home()
-    if base.resolve() == (home / BASE).resolve():
+    if real(base, home):
         put(home / FILE, None)
 
 
