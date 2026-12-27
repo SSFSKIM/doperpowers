@@ -61,7 +61,7 @@ class Fault:
 
     `cut-log`: the project log, all along. `cut-ssh:<state>[:<seconds>]`, `disk:<state>[:<seconds>]`: once the move's journal
     says that state, for so long. `kill-engine`: the
-    session's process at the new machine, while its loops are brought back to work. `fault:<point>:<kill|raise|pause=S>`: at that point of the mover's, once, at the side
+    session's process at the new machine, while its loops are brought back to work; `kill-engine:reported`: right after. `fault:<point>:<kill|raise|pause=S>`: at that point of the mover's, once, at the side
     its name says; the worker that meets it is started by that machine's daemon."""
 
     def __init__(self, sid, src, dst, what, say):
@@ -103,7 +103,7 @@ class Fault:
 
     def _kills(self):
         try:
-            got = self.dst.local("kill-reviving", self.sid, timeout=960)
+            got = self.dst.local("kill-reviving", self.sid, self.rest, timeout=460)
             self.said.update(got, fired=bool(got["killed"]), on=got.get("at"))
             self.say("the session's process was killed: %s" % json.dumps(got))
         except Exception as e:  # noqa: BLE001 — the judge reads it
@@ -176,6 +176,9 @@ def main():
     p.add_argument("--to", help="where to; `b,a` moves it on again")
     p.add_argument("--between", type=float, default=20, help="seconds between one move and the next")
     p.add_argument("--do", default="none", choices=("none", "restart", "move"))
+    p.add_argument("--clone", choices=("newer", "older"), help="the other machine's clone of the repository, against this one's")
+    p.add_argument("--mode", action="store_true", help="the person changes the permission mode at its screen before the first move")
+    p.add_argument("--clean", action="store_true", help="after the last move, what the first one kept is cleaned away, as after a week")
     p.add_argument("--spawned", action="store_true", help="opened by another session's SpawnThread, not by the person")
     p.add_argument("--writers", action="store_true")
     p.add_argument("--every", type=float, default=10)
@@ -195,6 +198,17 @@ def main():
     a = p.parse_args()
     say = lambda s: print(time.strftime("%H:%M:%S"), s, flush=True)  # noqa: E731
     ms = C.machines()
+    there = "b" if a.on == "a" else "a"
+    if a.clone:
+        say("one commit more: %s" % ms[there if a.clone == "newer" else a.on].local("trees", "advance"))
+    try:
+        whole(a, ms, say)
+    finally:
+        if a.clone:
+            say("and there too: %s" % ms[a.on if a.clone == "newer" else there].local("trees", "advance"))
+
+
+def whole(a, ms, say):
     d = subject.start(a.scenario, a.on, a.scale, a.model, say=say, spawned=a.spawned)
     at = None
     try:
@@ -213,7 +227,10 @@ def main():
         elif a.do == "move":
             d = subject.load(d["run"])
             asked = (a.to or ("b" if a.on == "a" else "a")).split(",")
-            d["asked"] = asked
+            d.update(asked=asked, clone=a.clone)
+            if a.mode:
+                d["mode"] = {"before": ms[a.on].local("options", d["session"]), "pressed": ms[a.on].local("shift-tab", d["session"])}
+                say("the permission mode: %s" % json.dumps(d["mode"]))
             for i, to in enumerate(asked):
                 if i:
                     time.sleep(a.between)
@@ -221,6 +238,15 @@ def main():
                 at = at or began
                 if code != 0 and len(asked) > i + 1:
                     break       # the judge misses the rest
+            if a.mode:
+                d["mode"]["after"] = ms[d.get("home") or a.on].local("options", d["session"])
+            if a.clean:
+                leg = d["legs"][0]
+                m = ms[leg["from"]]
+                m.local("age-move", leg["op"], 8)
+                code, out = m.run(["sminos", "moves", "clean", leg["op"]])
+                d["clean"] = {"op": leg["op"], "code": code, "said": out.strip()}
+                say("clean: %s" % json.dumps(d["clean"]))
             d["moved_at"] = at
             subject.save(d)
         if early:

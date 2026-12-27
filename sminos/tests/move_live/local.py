@@ -5,7 +5,10 @@
     plugin                     the plugin tree under tree/ installed as the rig's sminos
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
     exec <JSON> | shell <cmd>  a program in the rig's environment
-    fault <point:act> | kill-reviving <session>    what is broken during a move (run.py)
+    fault <point:act> | kill-reviving <session> [reported]    what is broken during a move (run.py)
+    shift-tab <session> | options <session>        its permission mode changed at its screen; its options in effect
+    age-move <op> <days>       a move that was made so long ago
+    cut-ssh on|off             the rig's ssh from this machine
     mcp on|off                 real MCP servers in the sessions of this machine
     trees make|snapshot <run>  trees.py
     writer start|stop <run> …  writers.py's half on this machine
@@ -13,14 +16,19 @@
     look <session>             that session as this machine's files show it (look.py)
     sampler | sampler-stop     which process holds which session, every second
 """
+import contextlib
 import fcntl
 import json
 import os
+import pty
+import select
+import shlex
 import shutil
 import signal
 import struct
 import subprocess
 import sys
+import termios
 import time
 
 import common as C
@@ -103,7 +111,7 @@ def init():
                                    os.path.join(SMINOS, "skills/sminos/scripts/sminos_cli.py")])):
         p = os.path.join(ROOT, "bin", name)
         with open(p + ".new", "w", encoding="utf-8") as f:
-            f.write("#!/bin/sh\nexec %s \"$@\"\n" % " ".join('"%s"' % a for a in argv))
+            f.write("#!/bin/sh\nexec %s \"$@\"\n" % shlex.join(argv))
         os.chmod(p + ".new", 0o755)
         os.replace(p + ".new", p)
     with open(os.path.join(ROOT, "h", ".gitconfig"), "w", encoding="utf-8") as f:
@@ -193,21 +201,80 @@ def fault(point):
     return {"fired": was}
 
 
-def kill_reviving(sid, bound=400):
+def cut_ssh(on):
+    """The rig's ssh here: a flag stops new connections (shim.py), and those that are open are ended, each by the pid and
+    start the shim noted for it."""
+    flag, notes = os.path.join(ROOT, "cut-ssh"), os.path.join(ROOT, "run", "ssh")
+    if on != "on":
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(flag)
+        return {"cut_ssh": False}
+    with open(flag, "w", encoding="utf-8"):
+        pass
+    ended = 0
+    for n in os.listdir(notes) if os.path.isdir(notes) else []:
+        rec = C.read(os.path.join(notes, n)) or {}
+        if rec.get("start"):
+            ended += C.end(rec["pid"], rec["start"], 3) != "gone"
+        os.unlink(os.path.join(notes, n))
+    return {"cut_ssh": True, "ended": ended}
+
+
+def kill_reviving(sid, when="", bound=400):
     """The session's process here ended by SIGKILL while it brings a moved session's loops back to work: once its word
-    on them (sminos_move_gate's revival.json) is there and not yet done. What was killed, and how far it was."""
+    on them (sminos_move_gate's revival.json) is there and not yet done, or with `reported` as soon as it is. What was
+    killed, and how far it was."""
     path = os.path.join(ROOT, "s", "gate", sid, "revival.json")
 
     def ask():
         now = C.read(path) or {}
         rec = next((r for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid), None)
-        return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and not now.get("done") else None
+        return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") else None
     got = C.until(ask, float(bound), 0.05)
     if not got:
         return {"killed": None}
     os.kill(got[0], signal.SIGKILL)
     return {"killed": got[0], "at": time.time(), "agents": {k: v.get("state") for k, v in (got[1].get("agents") or {}).items()},
             "main": got[1].get("main")}
+
+
+def shift_tab(sid):
+    """The person at the session's own screen presses shift-tab once: its next permission mode."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        env = C.environment(ROOT)
+        os.execve(os.path.join(ROOT, "bin", "claude"), ["claude", "attach", sid[:8]], env)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
+    seen, pressed, end = b"", False, time.time() + 40
+    while time.time() < end:
+        if select.select([fd], [], [], 0.5)[0]:
+            try:
+                seen += os.read(fd, 65536)
+            except OSError:
+                break
+        elif not pressed and len(seen) > 2000:
+            os.write(fd, b"\x1b[Z")
+            pressed, end = True, time.time() + 4
+    os.kill(pid, signal.SIGHUP)
+    os.close(fd)
+    os.waitpid(pid, 0)
+    return {"pressed": pressed, **options(sid)}
+
+
+def options(sid):
+    """What the mover takes for the session's options in effect."""
+    code = "import json,sys; sys.path.insert(0, sys.argv[1]); import sminos_move_parts as p; print(json.dumps(p.rest.options(sys.argv[2])))"
+    return json.loads(call([os.path.join(ROOT, "bin", "python3"), "-B", "-c", code, os.path.join(SMINOS, "skills/sminos/scripts"), sid],
+                           env=C.environment(ROOT)).splitlines()[-1])
+
+
+def age_move(op, days):
+    """A move's journal here as if it had committed so many days earlier: what may be cleaned is a week old."""
+    path = os.path.join(ROOT, "s", "moves", op + ".json")
+    rec = C.read(path)
+    rec["at"] = {k: v - float(days) * 86400 for k, v in rec["at"].items()}
+    C.write(path, rec)
+    return {"at": rec["at"]}
 
 
 def mcp(on):
@@ -372,7 +439,8 @@ def main():
     out = {"disk": lambda: disk(args[0]), "disk-fill": lambda: disk_fill(args[0]), "disk-free": disk_free,
            "undisk": undisk, "init": init, "plugin": plugin, "start": start, "stop": stop, "status": status,
            "fault": lambda: fault(args[0] if args else ""),
-           "kill-reviving": lambda: kill_reviving(args[0]), "mcp": lambda: mcp(args[0]),
+           "cut-ssh": lambda: cut_ssh(args[0]), "kill-reviving": lambda: kill_reviving(*args), "mcp": lambda: mcp(args[0]),
+           "shift-tab": lambda: shift_tab(args[0]), "options": lambda: options(args[0]), "age-move": lambda: age_move(*args),
            "exec": lambda: run(json.loads(args[0])), "sampler": sampler,
            "trees": lambda: __import__("trees").main(ROOT, args),
            "big": lambda: __import__("big").main(ROOT, args),
