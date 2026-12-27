@@ -850,8 +850,8 @@ class Judged(Two):
             self.assertEqual(H.owed_again(self.sid, OP), owed)
         H.retake(self.sid, OP)
         self.assertEqual(H.owed_again(self.sid, OP), owed)
-        left = S.sibling_module("sminos_move_parts").gate._not_sminos({"caught": [{"text": ours}, {"text": theirs}],
-                                                                       "unread": [{"text": theirs}], "loops": []})
+        left = S.sibling_module("sminos_move_parts").gate._not_sminos(
+            self.sid, OP, {"caught": [{"text": ours}, {"text": theirs}], "unread": [{"text": theirs}], "loops": []})
         self.assertEqual((left["caught"], left["unread"]), ([{"text": theirs}], [{"text": theirs}]))
 
     def test_the_bridge_takes_again_what_is_owed_again(self):
