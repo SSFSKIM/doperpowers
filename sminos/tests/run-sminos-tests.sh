@@ -838,6 +838,9 @@ run_suites_move() {
   if python3 -B "$SCRIPT_DIR/test_move_parts.py"; then
     pass "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"
   else fail "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_live.py"; then
+    pass "the live rig's parts that need no machine: its processes, its disk, what a Linux container is given (test_move_live.py)"
+  else fail "the live rig's parts that need no machine: its processes, its disk, what a Linux container is given (test_move_live.py)"; fi
   # M2: where the session lives, and what sminos keeps of it and owes it.
   if python3 -B "$SCRIPT_DIR/test_home.py"; then
     pass "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"

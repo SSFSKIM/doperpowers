@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""The parts of the live rig (move_live/) that need no machine: its processes and its disk as this system shows them, and
+what it gives a Linux container, with a stand-in for docker. The rig itself is in no gate.
+
+Run: python3 -B sminos/tests/test_move_live.py
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "move_live"))
+BASE = os.path.realpath(tempfile.mkdtemp(prefix="sml", dir="/tmp"))
+os.environ.update(RIG_LIVE=BASE, RIG_ROOT=os.path.join(BASE, "r"))
+import common as C  # noqa: E402
+import container  # noqa: E402
+import local  # noqa: E402
+
+
+def tearDownModule():
+    shutil.rmtree(BASE, ignore_errors=True)
+
+
+class Processes(unittest.TestCase):
+    def test_a_process_is_named_and_its_record_known(self):
+        p = subprocess.Popen(["sleep", "60"])
+        try:
+            name = C.started(p.pid)
+            self.assertTrue(name)
+            time.sleep(1.1)
+            self.assertEqual(name, C.started(p.pid))
+            at = time.gmtime(time.mktime(time.strptime(C.began(p.pid), "%a %b %d %H:%M:%S %Y")))
+            rec = {"pid": p.pid, "procStart": time.strftime("%a %b %d %H:%M:%S %Y", at)}
+            self.assertTrue(C.is_process(rec))
+            self.assertFalse(C.is_process({**rec, "procStart": "Sat Jan 01 00:00:00 2022"}))
+        finally:
+            p.kill()
+        C.until(lambda: not C.started(p.pid), 5, 0.05)
+        self.assertEqual("", C.started(p.pid))      # ended, and not yet waited for
+        p.wait()
+        self.assertEqual("", C.started(p.pid))
+
+    def test_what_the_rig_left_running_is_found_by_its_environment(self):
+        env = {k: v for k, v in os.environ.items() if k != "RIG_ROOT"}
+        # python, since macOS shows no environment of a system binary
+        run = [sys.executable, "-c", "import time; time.sleep(60)"]
+        ours = subprocess.Popen(run, env={**env, "RIG_ROOT": local.ROOT})
+        other = subprocess.Popen([*run, local.ROOT], env={**env, "RIG_ROOT": local.ROOT + "x"})
+        try:
+            time.sleep(1)
+            pids = {p for p, _ in local.left_over()}
+            self.assertEqual((True, False), (ours.pid in pids, other.pid in pids))
+        finally:
+            for p in (ours, other):
+                p.kill()
+                p.wait()
+
+    @unittest.skipUnless(C.LINUX, "a disk image on macOS")
+    def test_a_disk_is_filled_by_what_is_held_and_given_back(self):
+        os.makedirs(local.ROOT, exist_ok=True)
+        with mock.patch.object(os.path, "ismount", lambda _: True), \
+                mock.patch.object(local, "free", lambda: {"free_mb": 150}):
+            local.disk_fill(50)
+            self.assertEqual(100 << 20, os.stat(os.path.join(local.ROOT, "ballast")).st_blocks * 512 >> 20 << 20)
+            local.disk_free()
+
+
+class Container(unittest.TestCase):
+    TOKEN = "a-token-that-nobody-is-to-find"
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(dir=BASE)
+        C.write(os.path.join(self.home, ".claude", "settings.json"), {"env": {
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:8641/x", "ANTHROPIC_AUTH_TOKEN": self.TOKEN, "OTHER": "not the route's"}})
+        self.m = C.Machine("b", {"name": "rig-l", "ssh": "rig-l", "python": "/usr/bin/python3", "claude": "/opt/claude/claude",
+                                 "disk_gb": 5, "container": {"engine": "1.2.3", "port": 2299, "timezone": "UTC"}, "hosts": {"rig-a": "rig-a"}})
+        self.docker, self.sent = [], []
+
+        def docker(m, *args, check=True, stdin=None, timeout=120):
+            self.docker.append((args, stdin))
+            return "" if args[0] == "inspect" else "27.0"
+
+        def sh(command, stdin=None, check=True, **_):
+            self.sent.append((command, stdin))
+            return mock.Mock(returncode=0) if not check else ""
+        self.m.sh = sh
+        for what in (mock.patch.object(container, "docker", docker), mock.patch.object(container, "sshd_here"),
+                     mock.patch.object(C, "REAL_HOME", self.home)):
+            what.start()
+            self.addCleanup(what.stop)
+
+    def test_the_model_route_goes_to_memory_alone(self):
+        container.up(self.m)
+        said = [(c, i) for c, i in self.sent if self.TOKEN in c + (i or "")]
+        self.assertEqual(1, len(said))
+        self.assertTrue(said[0][0].endswith("cat > " + C.ROUTE_IN_MEMORY))
+        self.assertEqual({"env": {"ANTHROPIC_BASE_URL": "http://host.docker.internal:8641/x", "ANTHROPIC_AUTH_TOKEN": self.TOKEN}},
+                         json.loads(said[0][1]))
+        self.assertNotIn(self.TOKEN, repr(self.docker))
+        for base, _, names in os.walk(os.path.join(BASE, "ssh")):
+            for n in names:
+                with open(os.path.join(base, n), encoding="utf-8") as f:
+                    self.assertNotIn(self.TOKEN, f.read())
+
+    def test_no_private_key_is_in_an_argument_or_on_the_containers_disk(self):
+        container.up(self.m)
+        self.assertNotIn("PRIVATE KEY", repr([a for a, _ in self.docker]) + repr([c for c, _ in self.sent]))
+        self.assertEqual([C.MEMORY + "/back"], [c.split("cat > ")[1] for c, i in self.sent if "PRIVATE KEY" in (i or "")])
+        run = next(a for a, _ in self.docker if a[0] == "run")
+        self.assertIn("127.0.0.1:2299:22", run)
+
+    def test_ssh_finds_both_ways(self):
+        container.up(self.m)
+        there = os.path.join(BASE, "there")
+        with open(there, "w", encoding="utf-8") as f:
+            f.write(next(i for c, i in self.sent if c.endswith("ssh/config")))
+        for config, alias, host, port in ((os.path.join(BASE, "ssh", "config"), "rig-l", "127.0.0.1", 2299),
+                                          (there, "rig-a", "host.docker.internal", 2223)):
+            out = subprocess.run(["ssh", "-F", config, "-G", alias], capture_output=True, text=True, check=True).stdout
+            for line in ("hostname " + host, "port %d" % port, "hostkeyalias " + alias, "stricthostkeychecking true"):
+                self.assertIn(line + "\n", out)
+        self.assertEqual(["/usr/bin/ssh", "-F", os.path.join(BASE, "ssh", "config")], C.ssh())
+
+    def test_the_image_and_its_first_program_agree_with_what_runs_them(self):
+        with open(os.path.join(HERE, "move_live", "linux", "Dockerfile"), encoding="utf-8") as f:
+            image = f.read()
+        with open(os.path.join(HERE, "move_live", "linux", "machine.sh"), encoding="utf-8") as f:
+            first = f.read()
+        container.build(self.m)
+        built = next(a for a, _ in self.docker if a[0] == "build")
+        self.assertEqual(set(re.findall(r"^ARG (\w+)$", image, re.M)), {x.split("=")[0] for x in built if x.startswith("RIG_")})
+        self.assertEqual(set(re.findall(r"\$\{?(RIG_\w+)", first)), {x.split("=")[0] for x in container.run_args(self.m) if x.startswith("RIG_")})
+        subprocess.run(["sh", "-n", os.path.join(HERE, "move_live", "linux", "machine.sh")], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
