@@ -288,6 +288,17 @@ class Journal(Home):
                 b.bring_up({}, {})   # its time is over: it is started again
             self.assertEqual(len(ended), 1)
 
+    def test_a_process_that_cannot_be_matched_is_nobody_s_to_end(self):
+        self.new(side=J.DESTINATION)
+        j = self.held()
+        j.save("launching", launching={"at": time.time() - 5}, launched={"pid": 7, "start": "", "short": "s", "at": 1.0, "run": "r"})
+        engine = types.SimpleNamespace(running=lambda s: {"pid": 7, "start": "", "short": "s", "at": time.time(), "run": "r"}, absent=lambda s: False)
+        b = W.Destination(j, types.SimpleNamespace(engine=engine))
+        with mock.patch.dict(W.TIMES, {"poll": 0.01, "torn_wait": 0.05}):
+            for asked in (b.here, b.end, b.nobody):
+                with self.assertRaisesRegex(J.Refused, "cannot be told yet"):
+                    asked()
+
     def test_a_start_whose_process_is_not_read_at_once_is_still_this_move_s(self):
         self.new(side=J.DESTINATION)
         j = self.held()

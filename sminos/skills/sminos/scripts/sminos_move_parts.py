@@ -410,20 +410,24 @@ class engine:
 
     @staticmethod
     def running(session):
-        """The process that has the session, or None: {pid, start: what names it beside its pid, at: when it began, short: its
+        """The process that has the session, or None: {pid, start: what names it beside its pid (rest.started, which holds the boot
+        where a start is counted from it), "" where the engine's record and the process could not be matched, at: when it began, short: its
         job's id where it is a background job, run: the supervisor's mark of the launch it came from, "" where that is
         not known}. The supervisor's own second start of a job that died keeps the mark, and any other start has a new one
         (measured on 2.1.358: roster.json's `dispatch.nonce`)."""
         s = _S()
         rec = s.running_now(session)
-        if not rec:
+        # Named before it is matched: a pid that changes hands in between has a name then that nothing answers to.
+        name = _module("sminos_move_rest").started(rec.get("pid")) if rec else ""
+        match = s.record_match(rec, fresh=True) if rec else False
+        if match is False:
             return None
         short, run = str(rec.get("jobId") or session[:8]) if rec.get("kind") == "bg" else "", ""
         if short:
             with contextlib.suppress(OSError, ValueError, AttributeError):
                 worker = (s.json_at(os.path.join(s.session_config_dir(session), "daemon", "roster.json")).get("workers") or {}).get(short) or {}
                 run = str((worker.get("dispatch") or {}).get("nonce") or "") if worker.get("sessionId") == session else ""
-        return {"pid": rec.get("pid"), "start": rec.get("procStart") or rec.get("startedAt"), "at": (rec.get("startedAt") or 0) / 1000.0,
+        return {"pid": rec.get("pid"), "start": name if match else "", "at": (rec.get("startedAt") or 0) / 1000.0,
                 "short": short, "run": run}
 
     @staticmethod
@@ -524,34 +528,31 @@ class engine:
         """`process` (running's word of one this move started, which holds no work) ended, and let go of by the engine's
         supervisor, which starts a copy under another id while it still counts it. Any other that has the session by now
         is left alone."""
-        s = _S()
-        rec = engine._still(s, session, process)
-        if rec is None:
+        s, now = _S(), engine._still(session, process)
+        if now is None:
             return
-        engine._end(s, session, rec, process)
-        rest_, note = _module("sminos_move_rest"), {"short": str(rec.get("jobId") or session[:8]), "config": s.session_config_dir(session)}
+        engine._end(s, session, process)
+        rest_, note = _module("sminos_move_rest"), {"short": now["short"] or session[:8], "config": s.session_config_dir(session)}
         until = time.monotonic() + 10
         while rest_._is_listed(note) and time.monotonic() < until:
             time.sleep(0.1)
 
     @staticmethod
-    def _still(s, session, process):
-        rec = s.running_now(session)
-        return rec if rec and (rec.get("pid"), rec.get("procStart") or rec.get("startedAt")) == (process["pid"], process["start"]) else None
+    def _still(session, process):
+        """running's word while that may be the process still: None once it is gone, or surely another has the session."""
+        now = engine.running(session)
+        return now if now and now["pid"] == process["pid"] and (not now["start"] or not process["start"] or now["start"] == process["start"]) else None
 
     @staticmethod
-    def _end(s, session, rec, process):
+    def _end(s, session, process):
         with engine.at_work(session):
             s.claude_stop(process["short"] or session[:8])
         until = time.monotonic() + END_WAIT
-        while engine._still(s, session, process) is not None:
+        while engine._still(session, process) is not None:
             if time.monotonic() > until:
-                if not s.same_process(rec, fresh=True):
-                    return
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(int(rec["pid"]), signal.SIGKILL)
+                _module("sminos_move_rest")._signal(process, signal.SIGKILL)   # only where it is surely that process
                 time.sleep(1)
-                if engine._still(s, session, process) is not None:
+                if engine._still(session, process) is not None:
                     raise Refused("the session's process here does not end")
                 return
             time.sleep(0.2)

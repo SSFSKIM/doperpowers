@@ -8,7 +8,6 @@ Run: python3 -B sminos/tests/test_move_parts.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
-import argparse
 import contextlib
 import io
 import json
@@ -33,6 +32,7 @@ import sminos_move as verbs  # noqa: E402
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 import sminos_move_parts as parts  # noqa: E402
+import sminos_move_rest as R  # noqa: E402
 import sminos_move_worker as W  # noqa: E402
 import sminos_wake as wake  # noqa: E402
 
@@ -145,6 +145,19 @@ class Engine(Wakers):
         self.assertIsNone(engine.running(sid))
         engine.end(sid, was)   # and again, with none
 
+    def test_a_process_that_cannot_be_looked_at_is_not_ended_by_a_signal(self):
+        """Its pid may be another's by now: what is not surely the session's gets none."""
+        tid, sid = self.stopped()
+        engine.start(sid, self.root, "")
+        was = engine.running(sid)
+        self.assertEqual(was["start"], R.started(was["pid"]))
+        with mock.patch.object(sminos, "read_proc_start", lambda pid: ""), mock.patch.object(sminos, "_start_ticks", side_effect=PermissionError(13, "no")), \
+                mock.patch.object(sminos, "claude_stop", lambda short: False), mock.patch.object(parts, "END_WAIT", 0.3):
+            self.assertEqual((engine.running(sid)["pid"], engine.running(sid)["start"]), (was["pid"], ""), "there, and not known for sure")
+            for process in (was, {**was, "start": ""}):
+                with self.assertRaisesRegex(parts.Refused, "does not end"):
+                    engine.end(sid, process)
+        self.assertEqual(engine.running(sid), was)
 
     def test_another_process_of_the_session_is_left_alone(self):
         tid, sid = self.stopped()
@@ -255,6 +268,7 @@ class Engine(Wakers):
             self.assertEqual(engine.running(sid), theirs, "it is not this move's to end")
             engine.end(sid, theirs)
         _, theirs = self.session(sid=sid)
+        self.peer_set(theirs, procStart=sminos.read_proc_start(theirs.pid))
         self.assertEqual(w.here(), (engine.running(sid), False))
         w.end()
         self.assertIsNone(theirs.poll())

@@ -2326,6 +2326,27 @@ class Wire(unittest.TestCase):
             with self.assertRaises(wire.Refused):
                 wire.cargo_dir(op)
 
+    def test_a_cut_connection_s_far_end_is_ended_only_where_it_is_surely_that(self):
+        """Its pid stands in the lock's file, and may be another process's by the time the next one comes."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "lock")
+            code = "import sys, time\nsys.path.insert(0, %r)\nimport sminos_move_wire as w\nk = w.Lock(%r, end_holder=True)\nprint(1, flush=True)\ntime.sleep(60)"
+            holder = subprocess.Popen([sys.executable, "-B", "-c", code % (os.path.dirname(wire.__file__), path)], stdout=subprocess.PIPE)
+            self.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
+            holder.stdout.readline()
+            with open(path) as f:
+                noted = f.read()
+            for other in (str(holder.pid), noted + "0", "%d " % holder.pid):   # a pid alone, and one that began at another time
+                with open(path, "w") as f:
+                    f.write(other)
+                with self.assertRaises(wire.Refused):
+                    wire.Lock(path, end_holder=True, wait=0.3)
+                self.assertIsNone(holder.poll())
+            with open(path, "w") as f:
+                f.write(noted)
+            wire.Lock(path, end_holder=True, wait=10).close()
+            self.assertEqual(holder.wait(10), -15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

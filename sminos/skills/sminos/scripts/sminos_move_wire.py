@@ -34,6 +34,7 @@ import platform
 import re
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -608,6 +609,19 @@ def cargo_dir(op):
     return os.path.join(state_root(), "moves", op, "cargo")
 
 
+def name_of(pid):
+    """A process by its pid and its start, "" where that cannot be told: a pid alone may be another's by the time it is used."""
+    try:
+        if sys.platform.startswith("linux"):   # by the boot and the ticks since; the clock may be set
+            with open("/proc/sys/kernel/random/boot_id") as f, open("/proc/%d/stat" % pid, errors="replace") as g:
+                return "%d %s %s" % (pid, f.read().strip(), g.read().rpartition(")")[2].split()[19])
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
+                               env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.decode().split()
+        return "%d %s" % (pid, " ".join(start)) if start else ""
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return ""
+
+
 class Lock:
     """One writer of a move's cargo folder at a time. A connection that was cut may leave its far end waiting on a dead
     socket with the lock held; the next one ends that process, whose every step can be made again."""
@@ -626,8 +640,9 @@ class Lock:
             if end_holder and not asked:
                 asked = True
                 self.f.seek(0)
-                pid = self.f.read().strip()
-                if pid.isdigit() and int(pid) != os.getpid():
+                held = self.f.read().strip()
+                pid = held.partition(" ")[0]
+                if pid.isdigit() and int(pid) != os.getpid() and name_of(int(pid)) == held:
                     try:
                         os.kill(int(pid), 15)
                     except OSError:
@@ -639,7 +654,7 @@ class Lock:
         self.f.seek(0)
         self.f.truncate()
         if end_holder:   # only a connection's far end may be ended this way
-            self.f.write(str(os.getpid()))
+            self.f.write(name_of(os.getpid()))
             self.f.flush()
 
     def close(self):

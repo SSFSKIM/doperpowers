@@ -56,6 +56,7 @@ REPORT_WAIT = re.compile(r"sminos_move_follow\.py.{0,1000}?/commands/report-")
 NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the supervisor has not (2.1.358)
 OUTPUT = re.compile(r"/tasks/([A-Za-z0-9_-]+)\.output$")
 TAIL = 1 << 22
+LOOKS_S = (0, 0.1, 0.5, 2)   # a child between two programs is another at the next look
 MODEL_ROWS = ("user", "assistant")
 SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a loop was given on the way to its next request
 
@@ -113,7 +114,7 @@ def _stat(pid):
 
 
 def _table():
-    """{pid: (ppid, command)} of every process."""
+    """{pid: (ppid, command)} of every process; the command None where one is there and its command could not be read."""
     if _is_linux():
         return _proc_table()
     out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace").stdout
@@ -128,7 +129,8 @@ def _table():
 
 
 def _proc_table():
-    """_table on Linux, where ps writes a command's line breaks, and in some locales its letters, as `?`."""
+    """_table on Linux, where ps writes a command's line breaks, and in some locales its letters, as `?`. One that ended meanwhile is
+    left out, and nothing else: of one of this user's whose parent cannot be read, it cannot be told whose child it is."""
     table = {}
     try:
         pids = [int(name) for name in os.listdir(S.PROC) if name.isdigit()]
@@ -136,12 +138,25 @@ def _proc_table():
         pids = []
     for pid in pids:
         at = os.path.join(S.PROC, str(pid))
-        with contextlib.suppress(OSError, ValueError, IndexError):   # one that ended meanwhile
+        try:
             with open(os.path.join(at, "stat"), errors="replace") as f:
                 name, _, rest = f.read().partition("(")[2].rpartition(")")
+            parent = int(rest.split()[1])
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except (OSError, ValueError, IndexError) as e:
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                if os.stat(at).st_uid == os.getuid():
+                    raise Refused("process %d could not be looked at (%s)" % (pid, e))
+            continue
+        try:
             with open(os.path.join(at, "cmdline"), "rb") as f:
-                said = f.read().rstrip(b"\0").replace(b"\0", b" ").decode(errors="replace")
-            table[pid] = (int(rest.split()[1]), said or "[%s]" % name)
+                said = f.read().rstrip(b"\0").replace(b"\0", b" ").decode(errors="replace") or "[%s]" % name
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError:
+            said = None
+        table[pid] = (parent, said)
     if os.getpid() not in table:
         raise Refused("the machine's processes could not be listed")
     return table
@@ -166,6 +181,21 @@ def _pinned(table, pids):
     starts = {p: started(p) for p in pids}
     again = _table()
     return {p: s for p, s in starts.items() if s and again.get(p) == table[p]}
+
+
+def _tree(engine):
+    """(_table, {pid: start} of what runs under a process) for what is decided on that. Each child of its own is in it, named and
+    pinned, or this is Refused: one left out unseen would run on with nobody told. Further down a build starts and ends some all
+    the time, and what cannot be pinned there is left out."""
+    for pause in LOOKS_S:
+        time.sleep(pause)
+        table = _table()
+        start = _pinned(table, _under(table, engine))
+        odd = [p for p, (parent, command) in table.items() if parent == engine and (p not in start or command is None)]
+        odd = [p for p in odd if S.pid_alive(p) and _stat(p)[:1] != "Z" and S.pid_alive(p)]
+        if not odd:
+            return table, {p: s for p, s in start.items() if table[p][1] is not None}
+    raise Refused("a process of the session's (%d) could not be looked at" % odd[0])
 
 
 def _stdio(pids):
@@ -487,10 +517,9 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
     names is known by its text, and one that not even that tells is left to run as main's. `since` (ms): a command that ended after it
     and whose end no row of its loop shows is `queued` too. `calls`: how the commands of the calls under way begin, which are none of these."""
     rec = _record(session)
-    table = _table()
-    kids = [p for p in _under(table, rec["pid"]) if table[p][0] == rec["pid"]] if rec else []
-    start, stdio = _pinned(table, kids), _stdio(kids)
-    kids = [p for p in kids if p in start]
+    table, start = _tree(rec["pid"]) if rec else ({}, {})
+    kids = [p for p in start if table[p][0] == rec["pid"]]
+    stdio = _stdio(kids)
     running = _outputs({p: stdio.get(p, {}) for p in kids})
     told = {pid for pid, _ in running.values()}
     # `helpers`: surely the engine's own, or a monitor's: what it says goes to the engine, or it is known by name.
@@ -734,8 +763,8 @@ def stop(session, op):
             raise Refused("the session is open in a terminal: send it to the background first")
         # Who is stopped is settled before the session is asked: the pid might be another's by the time it has answered.
         engine, asked = {"pid": rec["pid"], "start": started(rec["pid"])}, time.time()
-        if not engine["start"]:
-            raise Refused("the session's process could not be looked at")
+        if not engine["start"] or S.record_match(rec, fresh=True) is not True:
+            raise Refused("whether process %s is the session's could not be told" % rec["pid"])
         seen = _SEEN.get(session) or _shown_rows(state(session, op))
         rest = state(session, op, seal_s=SEAL_S)
         if not rest["at_rest"]:
@@ -744,8 +773,7 @@ def stop(session, op):
             x["disk_row"] = _last(x["transcript"]) if x["transcript"] else None
         if (_record(session) or {}).get("pid") != engine["pid"] or not runs(engine):
             raise Refused("the session's process changed while it was asked")
-        table = _table()
-        start = _pinned(table, _under(table, rec["pid"]))
+        table, start = _tree(rec["pid"])
         tree = [{"pid": p, "parent": table[p][0], "start": s, "command": _name(table[p][1])} for p, s in start.items()]
         note = {"session": session, "engine": engine, "short": short, "config": S.session_config_dir(session),
                 "record": os.path.join(S.session_config_dir(session), "sessions", "%d.json" % rec["pid"]), "tree": tree,

@@ -20,6 +20,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 import sminos as S  # noqa: E402
 import sminos_move_gate as G  # noqa: E402
 import sminos_move_rest as R  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import wake_engine  # noqa: E402
 
 # The engine: a command in a shell of its own session with a process beneath it, and a helper that ignores a closed socket. An extra that
 # starts with "read:" is one whose output the engine reads (a monitor).
@@ -69,6 +71,7 @@ class Rig(unittest.TestCase):
         self.engine = subprocess.Popen([sys.executable, "-c", ENGINE, self.output, *self.extra], stdout=subprocess.PIPE, text=True)
         self.engine.stdout.readline()
         self.addCleanup(self.end)
+        self.began = {"procStart": wake_engine.began(self.engine.pid), "startedAt": time.time() * 1000}
         looks = [None, None]   # the shells it started may not have started their own commands yet
         while looks[-1] is None or looks[-1] != looks[-2] or "sleep 60" not in looks[-1].values():
             table = R._table()
@@ -97,7 +100,7 @@ class Rig(unittest.TestCase):
             f.write(json.dumps(value, separators=(",", ":")) + "\n")
 
     def record(self):
-        return {"pid": self.engine.pid, "jobId": self.session[:8]} if self.engine.poll() is None else None
+        return {"pid": self.engine.pid, "jobId": self.session[:8], **self.began} if self.engine.poll() is None else None
 
     def ask(self, session, op, body, wait_ms=0):
         self.asked.append((op, body))
@@ -253,6 +256,34 @@ class Stop(Rig):
         with mock.patch.object(R, "_table", lambda: next(tables)), mock.patch.object(R, "started", lambda pid: "now"):
             self.assertEqual(R._pinned(table, [7, 8]), {8: "now"})
 
+    def test_a_record_that_names_another_process_or_none_for_sure_stops_nothing(self):
+        for began in ({"procStart": "Mon Jan  1 00:00:00 2001"}, {"procStart": "7"}, {}):
+            with self.subTest(began), mock.patch.object(self, "began", began), self.assertRaisesRegex(R.Refused, "is the session's could not be told"):
+                R.stop(self.session, self.op)
+        with mock.patch.object(S, "read_proc_start", lambda pid: ""), mock.patch.object(S, "_start_ticks", side_effect=PermissionError(13, "no")), \
+                self.assertRaisesRegex(R.Refused, "could not be told"):
+            R.stop(self.session, self.op)
+        self.assertNotIn(R._stat(self.engine.pid)[:1], ("", "T", "Z"))
+        self.assertEqual(self.asked, [], "settled before the session is asked")
+
+    def test_a_child_that_cannot_be_looked_at_refuses_the_stop(self):
+        """It would run on with nobody told: the list without it looks whole."""
+        shell = next(p for p in self.tree if R._table()[p][0] == self.engine.pid)
+        table, started = R._table, R.started
+        for name, seen in (("_table", lambda: {p: (up, None if p == shell else said) for p, (up, said) in table().items()}),
+                           ("started", lambda pid: "" if pid == shell else started(pid))):
+            with self.subTest(name), mock.patch.object(R, "LOOKS_S", (0, 0.01)), mock.patch.object(R, name, seen), \
+                    self.assertRaisesRegex(R.Refused, r"\(%d\) could not be looked at" % shell):
+                R.stop(self.session, self.op)
+        self.assertNotIn(R._stat(self.engine.pid)[:1], ("", "T", "Z"))
+        looks = []
+
+        def once():   # between its fork and its program: another at the next look
+            looks.append(1)
+            return {p: (up, "sh" if p == shell and len(looks) == 1 else said) for p, (up, said) in table().items()}
+        with mock.patch.object(R, "_table", once):
+            self.assertEqual([c["task"] for c in R.stop(self.session, self.op)["commands"]], ["b1"])
+
     def test_a_command_that_ended_after_the_answer_is_said_to_have(self):
         ended = {"taskId": "b9", "kind": "shell", "status": "completed", "description": "x", "command": "y", "endedAt": "1970-01-01T00:00:02.000Z"}
         ledger = mock.Mock(jobs_body=lambda _: [ended, {**ended, "taskId": "b8", "endedAt": "1970-01-01T00:00:00.500Z"}])
@@ -350,7 +381,7 @@ class Stop(Rig):
         self.assertFalse(os.path.exists(R._note_path(self.op)))
 
     def test_a_process_that_cannot_be_looked_at_is_not_a_stopped_one(self):
-        with mock.patch.object(R, "started", lambda pid: ""), self.assertRaisesRegex(R.Refused, "could not be looked at"):
+        with mock.patch.object(R, "started", lambda pid: ""), self.assertRaisesRegex(R.Refused, "could not be told"):
             R.stop(self.session, self.op)
         self.assertTrue(os.path.exists(self.record_path))
 
@@ -481,7 +512,7 @@ class Runs(Rig):
             R.running(self.session)
 
 
-class Again(unittest.TestCase):
+class AnothersPid(unittest.TestCase):
     def test_a_pid_given_to_another_is_no_helper(self):
         """A helper that ended between the two looks, its pid now a process of a command that runs on."""
         note = {"session": "s", "record": "/nowhere/1.json", "rest": {"helpers": [{"pid": 5, "start": "then"}, {"pid": 7, "start": "then"}]},
@@ -566,6 +597,16 @@ class OnLinux(unittest.TestCase):
         self.assertEqual((table[7][0], table[8][1]), (self.me, "[a (name) x]"))
         self.assertTrue(R._runs_text(table[7][1], command))
         self.assertEqual(R._under(table, self.me), [7])
+        real, refused = open, lambda name: lambda path, *a, **k: denied(path) if path == os.path.join(self.proc, "7", name) else real(path, *a, **k)
+
+        def denied(path):
+            raise PermissionError(13, "Permission denied", path)
+        with mock.patch.object(R, "open", refused("cmdline"), create=True):
+            self.assertEqual(R._table()[7], (self.me, None), "a child of its own still, without a name")
+        with mock.patch.object(R, "open", refused("stat"), create=True), self.assertRaisesRegex(R.Refused, "process 7 could not be looked at"):
+            R._table()
+        os.unlink(os.path.join(self.proc, "7", "cmdline"))
+        self.assertNotIn(7, R._table(), "gone meanwhile")
         os.unlink(os.path.join(self.proc, str(self.me), "stat"))
         with self.assertRaisesRegex(R.Refused, "could not be listed"):
             R._table()

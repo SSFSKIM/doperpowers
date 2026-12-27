@@ -334,7 +334,11 @@ class Worker:
                 self.j.save("launched", launched=None, launching=None)
         if now is None:
             return None, False
-        if mine and (now["pid"], now["start"]) == (mine["pid"], mine["start"]):
+        if not now["start"]:   # whose it is cannot be told of one that could not be matched
+            now = self.other()
+            if now is None:
+                return None, False
+        if is_same(now, mine):
             if now.get("run") and not mine.get("run"):
                 self.j.save("launched", launched=now)
             return now, True
@@ -357,11 +361,12 @@ class Worker:
 
     def other(self):
         """The process that has the session, None once it is established that none has (the engine's records are read whole).
-        A record that does not read is looked at again for a while, and is Refused then: it may be the session's."""
+        A record that does not read, or whose process could not be matched with it, is looked at again for a while, and is
+        Refused then: it may be the session's."""
         until = time.monotonic() + TIMES["torn_wait"]
         while not self.P.engine.absent(self.s):
             now = self.P.engine.running(self.s)
-            if now is not None:
+            if now is not None and now["start"]:
                 return now
             if time.monotonic() > until:
                 raise Refused("whether a process has the session open cannot be told yet")
@@ -478,6 +483,11 @@ class Worker:
             self.call("cargo.settle", self.op, remote)
         except (Exception, SystemExit) as e:  # noqa: BLE001 — it writes no journal, and what this step found is still to be noted
             self.j.problem("the record for a move back: %s" % words_of(e))
+
+
+def is_same(now, was):
+    """Whether two of engine.running's words are of one process. One without a name is nobody's."""
+    return bool(now and was and now.get("start")) and (now.get("pid"), now["start"]) == (was.get("pid"), was.get("start"))
 
 
 def stranger(now):
@@ -1039,7 +1049,7 @@ class Source(Worker):
         self.unhold()
         time.sleep(TIMES["settle"])
         now, was = self.other(), self.rec["process"]
-        return bool(now) and (now.get("pid"), now.get("start")) == (was.get("pid"), was.get("start"))
+        return is_same(now, was)
 
     def start_again(self):
         s, op, j = self.s, self.op, self.j
@@ -1248,7 +1258,7 @@ class Destination(Worker):
             was = self.rec["launched"]
             self.call("home.arrived", self.s, self.op, mail=False)
             now, ours = self.here()
-            if not ours or (now["pid"], now["start"]) != (was["pid"], was["start"]):
+            if not ours or not is_same(now, was):
                 raise Refused("its process changed as it was about to be opened")
         self.let_go()
 
