@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import math
 import os
 import pathlib
 import secrets
@@ -41,6 +42,13 @@ def token():
 
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def too_long(share, submission):
+    """Why a machine of which the pool has `share` doesn't take the job for its time, or None. Its owner waits until it has ended."""
+    most = (share or {}).get("limit_s")
+    if most and (submission.get("limit_s") or math.inf) > most:
+        return f"it takes only jobs with a --limit of {most / 60:g}m or less"
 
 
 def request(url, bearer, method, path, body=b"", timeout=30.0, headers=None):

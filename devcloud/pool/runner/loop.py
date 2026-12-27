@@ -152,11 +152,11 @@ class Runner:
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
                       "reserves": self.systemd and launch.limits_memory()}
-        self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs"}
+        self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs", "limit_s"}
         self.facts["cores"] = min(self.facts["cores"], self.part.get("cores", math.inf))
         self.facts["gb"] = min(self.facts["gb"], self.part.get("gb", math.inf) + self.facts["reserve_gb"])
         if self.part:
-            self.facts["share"] = {"jobs": self.part.get("jobs")}
+            self.facts["share"] = {"jobs": self.part.get("jobs"), "limit_s": self.part.get("limit_s")}
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
         self.login_ca, self.still = None, (self.store / "still").exists()
         if self.still and not self.config.get("rule"):
@@ -621,6 +621,8 @@ class Runner:
             return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
         if self.part and (needs.get("alone") or needs.get("risky")):
             return Refused("the pool has only a part of this machine, where nothing runs --alone or --risky")
+        if long := wire.too_long(self.part, a.asked):
+            return Refused(long)
         if len(others) >= (self.part.get("jobs") or math.inf):
             return Refused(f"the pool has only a part of this machine, for {self.part['jobs']} jobs at a time")
         most = self.facts["gb"] - self.facts["reserve_gb"]
