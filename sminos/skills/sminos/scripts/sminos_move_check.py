@@ -1405,10 +1405,13 @@ def again(session, op, link, parts):
     """What must be true once more at the cut, as refusals alone: the
     session's owners, access, lane and openness (home.check), and that the other
     machine still takes it, by the facts as they are now (home.check_there) and in
-    the mode it is in now, and has room for what is still written."""
-    looks = Looks(AGAIN_S)
-    f = Findings()
+    the mode it is in now, and has room for what is still written. Asked first as
+    the move begins, while the session works on and costs nothing by waiting: as
+    long as the check itself, then, since a machine short of memory was measured
+    to take half a minute for a new connection alone."""
     rec = sminos.sibling_module("sminos_move_journal").read(op) or {}
+    looks = Looks(LIMIT if rec.get("state") == "checking" else AGAIN_S)
+    f = Findings()
     to = (rec.get("peer") or {}).get("machine") or link.host
     looks.start("home", lambda: part_of(parts, "home", "check")(session, to, op))
 

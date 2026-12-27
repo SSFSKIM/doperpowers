@@ -567,6 +567,10 @@ class Check(Stands):
         self.parts.home.check = lambda s, to, op: time.sleep(9)
         with mock.patch.object(check, "AGAIN_S", 0.5):
             self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)][0], "home")
+            self.parts.home.check = lambda s, to, op: time.sleep(1) or {}
+            for state, said in (("checking", []), ("resting", ["home"])):     # a slow machine: waited for while nothing stands still
+                with mock.patch.object(J, "read", return_value={"state": state, "peer": {"machine": "s"}}):
+                    self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)], said, state)
 
     def test_what_this_machine_lets_run_right_before_the_start(self):
         policy = check.sminos.sibling_module("sminos_policy")
