@@ -426,7 +426,7 @@ def run(spec):
 
 def shell(cmd):
     env = C.environment(ROOT)
-    for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+    for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TZ"):     # TZ: container.py's `back_timezone`
         if k in os.environ:
             env[k] = os.environ[k]
     os.chdir(env["HOME"])
