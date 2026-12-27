@@ -54,7 +54,7 @@ def world(write=True):
 def new(scenario):
     machine = {"proc": None, "disk": None, "fence": None, "records": False, "settled": 0, "mail": False, "hold": None,
                "held": None, "plan": None, "kept": None, "guard": False}
-    w = {"sins": [], "a": {**machine, "proc": {"pid": 1, "start": "", "gated": False, "open": True}, "disk": [], "records": True, "mail": True},
+    w = {"sins": [], "a": {**machine, "proc": {"pid": 1, "start": "then", "gated": False, "open": True}, "disk": [], "records": True, "mail": True},
          "b": dict(machine), "cargo": None, "bundles": {}, "sent": 0, "away": False, "events": [[0, "a", "open"]],
          "told": [], "scenario": scenario, "ids": 1, "looks": 0, "calls": {}}
     if scenario.get("stranger") == "before":
@@ -65,7 +65,7 @@ def new(scenario):
 
 def stranger():
     """A process that somebody has the session open in, in a terminal."""
-    return {"pid": 999, "start": "", "at": time.time(), "short": "", "gated": True, "open": False, "stranger": True}
+    return {"pid": 999, "start": "then", "at": time.time(), "short": "", "gated": True, "open": False, "stranger": True}
 
 
 def sin(w, ok, what):
@@ -94,7 +94,7 @@ def resumed(w, m):
     x = w[m]
     event(w, m, "closed")
     w["ids"] += 1
-    x["proc"] = {"pid": w["ids"], "start": "", "at": time.time(), "short": "resumed", "gated": False, "open": True}
+    x["proc"] = {"pid": w["ids"], "start": "then", "at": time.time(), "short": "resumed", "gated": False, "open": True}
     event(w, m, "open")
     if str(x["plan"]).startswith("opened") and w.get("over") != m:
         w["again"] = True
@@ -520,7 +520,7 @@ class engine:
                 return {"session": "another", "short": "another"}
             w["ids"] += 1
             gated = bool(x["plan"]) and not (me() == "b" and goes_wrong(w, "no_plugin"))
-            x["proc"] = {"pid": w["ids"], "start": "", "at": time.time(), "short": session[:8], "gated": gated and x["plan"] != "opened " + op_here(),
+            x["proc"] = {"pid": w["ids"], "start": "then", "at": time.time(), "short": session[:8], "gated": gated and x["plan"] != "opened " + op_here(),
                          "open": x["plan"] == "opened " + op_here()}
             if me() == "b" and goes_wrong(w, "odd_options") or me() == "a" and goes_wrong(w, "odd_at_home"):
                 x["proc"]["odd"] = {"model": "haiku"}

@@ -1200,7 +1200,7 @@ class Words(WordsRig):
         ep.wait_until(lambda: ep.frames("member"))
         r = sminos_cli("say", "@rover from the terminal", cwd=lp.root)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("rover: recorded; the endpoint decides its delivery", r.stdout)
+        self.assertRegex(r.stdout, r"rover: (recorded; the endpoint decides its delivery|taken by another delivery|sent \(delivered by a concurrent)")
         ask = ep.wait(lambda f: f["t"] == "words?")
         self.assertEqual((ask["event"]["writer"], ask["event"]["text"]), ("testhost/human", "@rover from the terminal"))
         wait_for(lambda: self.bridge)
@@ -1215,9 +1215,8 @@ class Words(WordsRig):
         r = sminos_cli("say", "@rover hello there", cwd=self.hp.root)
         self.assertEqual(r.returncode, 0, r.stderr)
         # The fast path pushes nothing: it says the endpoint decides, or, when the uplink on the projection was
-        # told of the append and had it asked and delivered before the verb looked again, that another settled it.
-        self.assertTrue("rover: recorded; the endpoint decides its delivery" in r.stdout
-                        or "rover: taken by another delivery" in r.stdout, r.stdout)
+        # told of the append and had it asked or delivered before the verb looked again, that another has it or did.
+        self.assertRegex(r.stdout, r"rover: (recorded; the endpoint decides its delivery|taken by another delivery|sent \(delivered by a concurrent)")
         ep.wait(lambda f: f["t"] == "words?")
         wait_for(lambda: self.bridge)
         received = ep.frames()
