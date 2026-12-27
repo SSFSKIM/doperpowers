@@ -56,6 +56,7 @@ NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the super
 OUTPUT = re.compile(r"/tasks/([A-Za-z0-9_-]+)\.output$")
 TAIL = 1 << 22
 MODEL_ROWS = ("user", "assistant")
+SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a loop was given on the way to its next request
 
 
 # ------------------------------------------------------------------ the bridge
@@ -352,16 +353,21 @@ class Agents:
 
 def _last(path):
     """The uuid of the last conversation row a transcript holds, None for none."""
+    return next(_talk(path, MODEL_ROWS), None)
+
+
+def _talk(path, kinds):
+    """The uuids of a transcript's rows of these types, last first."""
     mm = A._open_map(path)
-    if mm is None:
-        return None
-    try:
-        for row, _ in A._rows_back(mm):
-            if row.get("type") in MODEL_ROWS and isinstance(row.get("uuid"), str):
-                return row["uuid"]
-        return None
-    finally:
-        mm.close()
+    if mm is not None:
+        with contextlib.closing(mm):
+            yield from (row["uuid"] for row, _ in A._rows_back(mm) if _kind(row) in kinds)
+
+
+def _kind(row):
+    """What a row is; of the engine's own additions, what it brings the loop and what a compaction left count beside what was said."""
+    kind = row.get("type")
+    return (row.get("attachment") or {}).get("type") if kind == "attachment" else row.get("subtype") if kind == "system" else kind
 
 
 def _holds(path, uuid):
@@ -385,6 +391,13 @@ def _scheduled(session, jobs):
     except (OSError, ValueError, AttributeError):
         wakeup = None
     return [j for j in jobs if j["at"] != wakeup]
+
+
+_SEEN = {}    # by session: the last row that says anything of each loop, as of the last answer that found it at rest
+
+
+def _shown_rows(rest):
+    return {x["id"]: next(_talk(x["transcript"], SAID_ROWS), None) for x in rest["loops"] if x["transcript"]}
 
 
 def _shown(session, op, answer):
@@ -412,6 +425,7 @@ def _shown(session, op, answer):
             late.append(v["id"])
         loops.append(loop)
     at_rest = bool(answer.get("isAtRest")) and not late
+    _SEEN[session] = _shown_rows({"loops": loops}) if at_rest else None
     out = {"op": op, "session": session, "at_rest": at_rest, "now": answer.get("now"), "since": answer.get("since"),
            "limit_at": answer.get("limitAt"), "stall_at": answer.get("stallAt"), "sealed_until": answer.get("sealedUntil"),
            "waits_for": answer.get("waitsFor") or [], "unread": answer.get("unread") or [], "caught": answer.get("caught") or [],
@@ -638,12 +652,28 @@ def _name(command):
     return " ".join(command.split())[:200]
 
 
-def _moved_since(rest):
-    """The first loop whose transcript holds another last row than the answer it was sealed on, "" for none."""
+def _moved_since(rest, seen):
+    """The first loop of which something was written after the answer it was sealed on, "" for none: the row the answer names for it
+    must be the last that says anything, or one that was there when the session was last looked at before (`seen`), since not every
+    row is one the module names. Asked once the process is frozen. Then the answer is true of what lies on disk, and of a loop on
+    its way to its next request too: nothing of it is put right afterwards."""
     for x in rest["loops"]:
-        if x["transcript"] and _last(x["transcript"]) != x["disk_row"]:
+        last = next(_talk(x["transcript"], SAID_ROWS), None) if x["transcript"] else None
+        if last is not None and last != x["last_row"] and last != seen.get(x["id"]) and not _named(x["transcript"], x["last_row"], last):
             return x["id"]
     return ""
+
+
+def _named(path, uuid, last):
+    """Whether the row the module names stands after the last that says anything: it may be one of the engine's additions."""
+    mm = A._open_map(path) if uuid else None
+    if mm is None:
+        return False
+    with contextlib.closing(mm):
+        for row, _ in A._rows_back(mm):
+            if row["uuid"] in (uuid, last):
+                return row["uuid"] == uuid
+    return False
 
 
 def stop(session, op):
@@ -653,7 +683,8 @@ def stop(session, op):
     the move goes on with. It is kept in `moves/<op>/rest/stop.json` before the first signal: a caller that dies meanwhile calls
     this again, or thaw(), which reads it; nothing need be journaled but that the stop was begun. Refused, and
     the session thawed, where a loop wrote meanwhile, the seal ran out before the freeze (hold it again) or the
-    supervisor was surely not told to stop the job."""
+    supervisor was surely not told to stop the job. The answer is true of the session as it was ended, or the stop is refused: no
+    part of it is put right from what was written since."""
     note = _note(session, op)
     if note.get("done"):
         return note["done"]
@@ -668,6 +699,7 @@ def stop(session, op):
         engine, asked = {"pid": rec["pid"], "start": started(rec["pid"])}, time.time()
         if not engine["start"]:
             raise Refused("the session's process could not be looked at")
+        seen = _SEEN.get(session) or _shown_rows(state(session, op))
         rest = state(session, op, seal_s=SEAL_S)
         if not rest["at_rest"]:
             raise Refused("the session is not at rest: %s" % ", ".join("%s (%s)" % (w["id"], w["state"]) for w in rest["waits_for"]))
@@ -680,7 +712,7 @@ def stop(session, op):
         tree = [{"pid": p, "parent": table[p][0], "start": s, "command": _name(table[p][1])} for p, s in start.items()]
         note = {"session": session, "engine": engine, "short": short, "config": S.session_config_dir(session),
                 "record": os.path.join(S.session_config_dir(session), "sessions", "%d.json" % rec["pid"]), "tree": tree,
-                "rest": rest, "at": asked, "until": asked + (rest["sealed_until"] - rest["now"]) / 1000}
+                "rest": rest, "seen": seen, "at": asked, "until": asked + (rest["sealed_until"] - rest["now"]) / 1000}
         _keep(op, note)
     engine = note["engine"]
     if runs(engine):
@@ -693,7 +725,7 @@ def stop(session, op):
             if not note.get("telling") and time.time() > note["until"]:
                 _thaw(op, note)
                 raise Refused("the session was not stopped while its hold was sealed")
-            wrote = "" if note.get("telling") else _moved_since(note["rest"])
+            wrote = "" if note.get("telling") else _moved_since(note["rest"], note.get("seen") or {})
             if wrote:
                 _thaw(op, note)
                 raise Refused("loop %s wrote after it was at rest" % wrote)
@@ -718,7 +750,6 @@ def stop(session, op):
             note["told"] = bool(_claude_stop(note))
     elif not _gone(engine):
         raise Refused("the session's process could not be looked at")
-    _read_late(note["rest"])
     note["rest"]["caught"] = _caught(op, note["rest"]["caught"], note["rest"]["now"] or 0)
     # While the supervisor still counts the process, starting the session starts a copy of it under another id.
     _until(lambda: not _is_listed(note), 10, 0.1)
@@ -727,53 +758,6 @@ def stop(session, op):
     done = {"stopped": True, **after, "rest": note["rest"]}
     _keep(op, {**note, "done": done})
     return done
-
-
-def _read_late(rest):
-    """`unread` without what a row brought to its loop after the answer: one on its way to its next request goes on taking in what the
-    engine had for it until the freeze, and only a row says that it has it."""
-    for x in rest["loops"]:
-        mine = [u for u in rest["unread"] if u["loop"] == x["id"]] + x["unread"]
-        mm = A._open_map(x["transcript"]) if mine and x["transcript"] and x["last_row"] else None
-        if mm is None:
-            continue
-        late = []
-        with contextlib.closing(mm):
-            for r, _ in A._rows_back(mm):
-                if r["uuid"] == x["last_row"]:
-                    break
-                late.append([s.strip() for s in _strings(r.get("attachment") or (r.get("message") or {}).get("content"))])
-
-        def brings(u, said):
-            """How often a text brings it: the same words, and the same agent's name, may be owed more than once."""
-            mark = u.get("from")
-            if u["kind"] in ("notice", "event"):
-                return sum("<task-id>%s</task-id>" % mark in n and ("<event>" in n and "<status>" not in n) == (u["kind"] == "event")
-                           for n in NOTICE.findall(said))
-            if u["kind"] == "report":
-                return said.count('from="%s"' % mark) + said.count("<task-id>%s</task-id>" % mark)
-            return len(re.findall(r"(?:^|\n|>)[ \t]*%s[ \t]*(?:$|\n|<)" % re.escape(u["text"].strip()), said)) if u["text"].strip() else 0
-
-        def is_there(u):
-            key = (u["kind"], u.get("from") if u["kind"] in ("notice", "event", "report") else u["text"])
-            # A row holds what it brings once, in one of its texts or in several.
-            left[key] = left.get(key, sum(max((brings(u, s) for s in row), default=0) for row in late)) - 1
-            return left[key] >= 0
-        left = {}
-        rest["unread"] = [u for u in rest["unread"] if u["loop"] != x["id"] or not is_there(u)]
-        left = {}
-        x["unread"] = [u for u in x["unread"] if not is_there(u)]
-
-
-NOTICE = re.compile(r"<task-notification>.*?</task-notification>", re.S)
-
-
-def _strings(value):
-    """Every text a row holds."""
-    if isinstance(value, str):
-        yield value
-    for v in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
-        yield from _strings(v)
 
 
 def _is_listed(note):

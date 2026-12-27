@@ -12,7 +12,9 @@ import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state
  * before it, at the stop, the engine loses the call, on the main loop with its whole response, and on a subagent writes it as
  * the person's refusal (2.1.358). It need not have come to that next request: the engine makes one up for a minute and more on
  * a busy machine with a person's plugins, and nothing of that is lost, being made up again. What a loop was given and no row
- * of it holds yet (`owed`) is named to the mover, and given where it goes on.
+ * of it holds yet (`owed`) is named to the mover, and given where it goes on; one that still makes its request up may be about to
+ * take such a thing in, and is waited for until it stands at the request. An answer counts only as long as no row comes after
+ * the ones it names: the stop looks once nothing can write any more, and has the session sealed again where one did.
  *
  * The hold is a lease: the mover renews it with each look, and one it stops renewing lets go. The look that finds the
  * session at rest may seal the hold for as long as a stop may take.
@@ -247,14 +249,22 @@ export function rowShows(loop: Loop, door: string, text: string, result = ''): s
   return shown
 }
 
+/** Before a loop's next response: nothing of the last one is open. */
+export function clearCalls(loop: Loop) {
+  loop.isReady = false
+  loop.isEnding = false
+  loop.open.clear()
+}
+
 /** A row of a loop's: whether its next request has all it answers, every call of the last response having its result in one. */
 export function rowReadies(loop: Loop, door: string, content: unknown) {
-  const blocks = Array.isArray(content) ? (content as { type?: unknown; id?: unknown; tool_use_id?: unknown }[]) : []
+  const blocks = Array.isArray(content) ? (content as { type?: unknown; id?: unknown; name?: unknown; tool_use_id?: unknown }[]) : []
   if (door === 'response') {
     loop.isReady = false
     for (const b of blocks) {
       if (b?.type === 'tool_use' && typeof b.id === 'string') {
         loop.open.add(b.id)
+        loop.isEnding ||= typeof b.name === 'string' && isHand(b.name)
       }
     }
   } else if (door === 'prompt' || door === 'tool-result' || door === 'delivery') {
@@ -263,7 +273,7 @@ export function rowReadies(loop: Loop, door: string, content: unknown) {
         loop.open.delete(b.tool_use_id)
       }
     }
-    loop.isReady = loop.open.size === 0
+    loop.isReady = loop.open.size === 0 && !loop.isEnding
   }
 }
 
@@ -301,11 +311,12 @@ export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'pa
     if (loop !== undefined && loop.compacting > 0) {
       state = 'compacting'
     } else if (loop !== undefined && loop.phase !== 'idle') {
-      state = calls.length === 0 && (loop.phase === 'held' || (loop.phase === 'turn' && loop.isReady)) ? 'held' : loop.phase === 'request' ? 'request' : calls.length > 0 ? 'calls' : 'turn'
+      state = calls.length === 0 && (loop.phase === 'held' || (loop.phase === 'turn' && loop.isReady && loop.owed.length === 0)) ? 'held' : loop.phase === 'request' ? 'request' : calls.length > 0 ? 'calls' : 'turn'
     } else if (id === MAIN) {
       state = loop?.turnId !== undefined || isMainIdle ? 'idle' : 'unknown'
     } else if (info === undefined || ENDED.has(info.status)) {
-      state = 'idle'
+      // Its report is on its way to whoever waits for it, and in no row and no list of ours yet.
+      state = loop?.report === undefined ? 'idle' : 'turn'
     } else {
       state = info.status === 'waiting' || info.status === 'idle' ? 'waiting' : 'unknown'
     }

@@ -46,6 +46,10 @@ export type Loop = {
   open: Set<string>
   /** In a turn, with nothing out: what its next request answers is all in rows, and the engine makes that request up (viewLoops). */
   isReady: boolean
+  /** Its turn ends with the results of this response: it handed its report over. */
+  isEnding: boolean
+  /** An agent whose turn is over: `due` until the engine takes its report up, `sent` until that is with whoever it is for. */
+  report?: 'due' | 'sent'
   compacting: number
   /** The last row of its conversation this module saw kept, which must be on disk before the process is stopped. */
   lastRow?: string
@@ -150,7 +154,7 @@ export function loopOf(agentId: string | undefined | null): Loop {
   const id = loopName(agentId)
   let loop = moving.loops.get(id)
   if (loop === undefined) {
-    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, compacting: 0, owed: [], responses: 0 }
+    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, isEnding: false, compacting: 0, owed: [], responses: 0 }
     moving.loops.set(id, loop)
   }
   return loop

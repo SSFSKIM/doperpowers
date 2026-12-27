@@ -42,6 +42,8 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
   const parents = new Map<string, string | undefined>()
   /** How long the engine makes up a loop's next request before it asks whether that may go. */
   const preparing = new Map<string, number>()
+  /** Loops the engine has not started yet, by when it will have: it refuses a call made as one. */
+  const unstarted = new Map<string, number>()
   let now = 1_000_000
   let minted = 0
   const timers: { at: number; every?: number; fn: () => void; cancelled: boolean }[] = []
@@ -220,6 +222,9 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
       list: async () => [...listed.values()].map((a) => ({ ...a })),
       call: async (args: { tool: string; agentId: string; input: Record<string, unknown> }) => {
         calls.push({ op: `agent.${args.tool}`, args })
+        if ((unstarted.get(args.agentId) ?? 0) > now) {
+          return { deny: `$.agent.call: not yet: agent ${args.agentId} has not started its loop yet` }
+        }
         if (args.tool === 'SendMessage') {
           if (options.noSend?.includes(args.agentId)) {
             return { deny: '$.agent.call: that agent has no tool named "SendMessage"' }
@@ -343,7 +348,7 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await settle()
   }
   const submit = (text: string, kind = 'composer') => raise('prompt.submit', { text, origin: { kind } }, (e) => ({ text: e.text }))
-  return { $, answers, append, call, calls, crons, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, preparing, queues, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, toasts, turn }
+  return { $, answers, append, call, calls, crons, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, preparing, queues, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, unstarted, toasts, turn }
 }
 
 export const gateFile = (name: string) => `${HOME}/gate/${SID}/${name}`
