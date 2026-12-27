@@ -288,17 +288,20 @@ class Stop(Rig):
         """A loop on its way to its next request goes on taking in what the engine had for it until the freeze."""
         ask = self.ask
         owed = [{"loop": "a1", "kind": "report", "text": "B is done", "from": "a2"}, {"loop": "a1", "kind": "message", "text": "yes"},
-                {"loop": "a1", "kind": "message", "text": "no"}, {"loop": "main", "kind": "notice", "text": "ended", "from": "b7"}]
+                {"loop": "a1", "kind": "message", "text": "no"}, {"loop": "a1", "kind": "message", "text": "no"},
+                {"loop": "a1", "kind": "event", "text": "tick", "from": "m1"}, {"loop": "a1", "kind": "notice", "text": "ended", "from": "m1"},
+                {"loop": "main", "kind": "notice", "text": "ended", "from": "b7"}]
 
         def asked(*a, **k):
             got = ask(*a, **k)
             for r in ({"type": "attachment", "uuid": "u1", "attachment": {"type": "queued_command", "prompt": '<agent-message from="a2">B is done, yes</agent-message>'}},
-                      {"type": "attachment", "uuid": "u2", "attachment": {"type": "queued_command", "prompt": "no"}},
+                      {"type": "attachment", "uuid": "u2", "attachment": {"type": "queued_command", "prompt": "no", "shown": "no"}},
+                      {"type": "attachment", "uuid": "u3", "attachment": {"type": "queued_command", "prompt": "<task-notification><task-id>m1</task-id><event>1</event></task-notification>"}},
                       {"type": "queue-operation", "operation": "enqueue", "content": "<task-id>b7</task-id>"}):
                 self.write(self.agent, r)
             return {**got, "unread": owed}
         with mock.patch.object(R, "ask", asked):
-            self.assertEqual(R.stop(self.session, self.op)["rest"]["unread"], [owed[1], owed[3]])
+            self.assertEqual(R.stop(self.session, self.op)["rest"]["unread"], [owed[1], owed[3], owed[5], owed[6]])
 
     def test_a_pid_taken_by_another_process_gets_no_signal(self):
         with mock.patch.object(os, "kill") as kill:

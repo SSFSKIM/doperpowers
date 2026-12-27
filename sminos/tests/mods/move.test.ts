@@ -111,8 +111,19 @@ describe('coming to rest', () => {
     // What the engine puts in on the way changes nothing, but for a compaction, which is waited for.
     await row('delivery', { type: 'text', text: 'a reminder' })
     expect((await at()).isAtRest).toBe(true)
-    loopOf(undefined).compacting = 1
+    // What it was owed counts as read once the row that brought it is on disk, whatever that came by.
+    await h.op('move-release')
+    await h.raise('session.send', { to: A, text: 'hello' }, () => ({ isDelivered: true }))
+    await h.raise('session.append', { door: 'attachment', uuid: 'late', agentId: A, origin: { kind: 'engine' }, message: { type: 'user', content: [{ type: 'text', text: 'hello' }] } }, () => ({ uuid: 'late' }))
+    expect(loopOf(A)).toMatchObject({ owed: [], lastRow: 'late' })
+    // A compaction on the way is waited for, and after it the next request, since the summary may not be on disk.
+    let end: (r: unknown) => void = () => undefined
+    const compacted = h.raise('session.compact', { trigger: 'auto' }, () => new Promise((resolve) => (end = resolve)))
+    await h.settle()
     expect(await at()).toMatchObject({ isAtRest: false, waitsFor: [{ id: 'main', state: 'compacting' }] })
+    end({})
+    await compacted
+    expect(await at()).toMatchObject({ isAtRest: false, waitsFor: [{ id: 'main', state: 'turn' }] })
   })
 
   test('what a held loop is given makes it take no step: it is named as unread until a row brings it', async () => {
@@ -541,6 +552,8 @@ describe('behind the gate', () => {
     expect(h.requests).toEqual([])
     await h.pass(31_000, 1_000)
     expect(h.requests).toEqual(['main'])
+    // Nobody but the one that waits for it starts it meanwhile.
+    expect((await h.resume(D, 'main has a question', undefined)).deny).toContain('once more in a minute')
     await h.pass(400_000, 1_000)
     expect(revivalOf(h)).toMatchObject({ tree: true, agents: { [D]: { state: 'missing' }, [C]: { state: 'released' } } })
   })
@@ -557,6 +570,25 @@ describe('behind the gate', () => {
     expect(h.requests).toContain(D)
     expect(h.rows.filter((r) => r.text === PARKED).map((r) => r.agentId)).toEqual([A, B])
     expect(revivalOf(h).tree).toBe(true)
+    // And in the process after this one, where this ends first.
+    const two = moveHarness({ files: Object.fromEntries(h.files), pid: 4001 })
+    await two.start()
+    await two.pass(3_000)
+    expect(two.requests).toContain(D)
+  })
+
+  test('no message reaches main before its word of the move and what follows its commands', async () => {
+    const h = moveHarness({ files: gated(plan({ agents: [], commands: [{ task: 'b1', loop: 'main', description: 'build', run: 'follow b1' }] })) })
+    await h.start()
+    await h.turn(undefined, 'from the engine')
+    const { call } = h.$.tool
+    ;(h.$.tool as { call: unknown }).call = async (...args: Parameters<typeof call>) => (await h.$.clock.sleep(5_000), call(...args))
+    await open(h)
+    expect(h.requests).toEqual([])
+    expect(movingRefusal('deliver')).toMatchObject({ code: 'moving' })
+    await h.pass(5_000)
+    expect(movingRefusal('deliver')).toBeUndefined()
+    expect(revivalOf(h)).toMatchObject({ tree: true, main: 'prompted', commands: { b1: { id: 'bg1' } } })
   })
 
   test('the word an agent says when its turn is ended for it starts nobody; a later one goes through', async () => {

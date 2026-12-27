@@ -7,7 +7,7 @@ import type { Answer, Command } from './bridge-state'
 import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
 import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, notRun, owe, rowReadies, rowShows, viewLoops } from './move-rest'
-import { ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, spokenTo, takeReport, tellFinished, tookIn } from './move-gate'
+import { GATED, ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isToCome, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, rewordEnd, rewordOrphan, sessionIs, shutReason, spokenTo, takeReport, tellFinished, tookIn } from './move-gate'
 
 /**
  * The session's move to another machine, on this side of the engine (docs/doperpowers/specs/2026-12-26-session-move-design.md,
@@ -302,6 +302,9 @@ export function registerMove(on: On) {
     if (resumed !== undefined && e.prompt === '' && (gate === undefined || gate.kind === 'away' || (gate.kind === 'gated' && (gate.phase !== 'live' || !gate.revival.done)))) {
       return { deny: shutReason() ?? 'sminos starts this agent again itself' }
     }
+    if (resumed !== undefined && isToCome(resumed, e.prompt)) {
+      return { deny: 'that agent is being started again after this session was moved: send it once more in a minute' }
+    }
     const starter = loopName(e.parentAgentId)
     if (resumed === undefined && isHeld(starter)) {
       return { deny: moving.rest !== undefined ? notRun(moving.rest.to) : (shutReason(starter) ?? GATE_UNREAD) }
@@ -361,6 +364,9 @@ export function registerMove(on: On) {
       return await next(e)
     } finally {
       loop.compacting--
+      // Its summary may not be on disk yet: only its next request says that the loop stands.
+      loop.open.add('compaction')
+      loop.isReady = false
     }
   }).catch((_, e, next) => next(e))
 
@@ -473,7 +479,12 @@ export function registerMove(on: On) {
         loop.responses++
       }
       rowReadies(loop, e.door, e.message.content)
+      const owed = loop.owed.length
       const shown = rowShows(loop, e.door, text, e.door === 'tool-result' && loop.owed.length > 0 ? textOf(e.message.content, true) : '')
+      if (loop.owed.length < owed) {
+        // Whatever it came by, it is read only once it is on disk.
+        loop.lastRow = stored.uuid
+      }
       if (e.door !== 'response') {
         const ends = (text.match(NOTIFICATION) ?? []).filter((n) => !ORPHAN.test(n))
         await tookIn($, [...shown, ...ends.flatMap((n) => /<task-id>([^<]+)<\/task-id>/.exec(n)?.[1] ?? [])])
@@ -483,7 +494,7 @@ export function registerMove(on: On) {
   }).catch((_, e, next) => next(e))
 
   // An update installed meanwhile: a module loaded now would know none of the loops, and the move would wait for nothing.
-  on('command.run', { command: 'reload-plugins' }, (_, e, next) => (moving.rest === undefined ? next(e) : { text: `The plugins are not reloaded now: the session is being moved to ${moving.rest.to}.` }))
+  on('command.run', { command: 'reload-plugins' }, (_, e, next) => (moving.rest === undefined ? (gating.gate?.kind === 'gated' && isShut() ? { text: `The plugins are not reloaded now: ${GATED}, or its agents are only just being started again.` } : next(e)) : { text: `The plugins are not reloaded now: the session is being moved to ${moving.rest.to}.` }))
 }
 
 const GATE_UNREAD = 'whether this session may act here is not known yet'

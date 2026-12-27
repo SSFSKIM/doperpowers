@@ -742,16 +742,30 @@ def _read_late(rest):
             for r, _ in A._rows_back(mm):
                 if r["uuid"] == x["last_row"]:
                     break
-                late.extend(s.strip() for s in _strings(r))
+                late.append([s.strip() for s in _strings(r.get("attachment") or (r.get("message") or {}).get("content"))])
+
+        def brings(u, said):
+            """How often a text brings it: the same words, and the same agent's name, may be owed more than once."""
+            mark = u.get("from")
+            if u["kind"] in ("notice", "event"):
+                return sum("<task-id>%s</task-id>" % mark in n and ("<event>" in n and "<status>" not in n) == (u["kind"] == "event")
+                           for n in NOTICE.findall(said))
+            if u["kind"] == "report":
+                return said.count('from="%s"' % mark) + said.count("<task-id>%s</task-id>" % mark)
+            return len(re.findall(r"(?:^|\n|>)[ \t]*%s[ \t]*(?:$|\n|<)" % re.escape(u["text"].strip()), said)) if u["text"].strip() else 0
 
         def is_there(u):
-            text = u["text"].strip()
-            marks = ['from="%s"' % u["from"], "<task-id>%s</task-id>" % u["from"]] if u.get("from") and u["kind"] in ("report", "notice") else []
-            # A few words stand in many a row that does not bring them: those must be all that it says.
-            marks += [text[:400]] if len(text) >= 40 else [">%s<" % text] if text else []
-            return any(s == text or any(m in s for m in marks) for s in late)
+            key = (u["kind"], u.get("from") if u["kind"] in ("notice", "event", "report") else u["text"])
+            # A row holds what it brings once, in one of its texts or in several.
+            left[key] = left.get(key, sum(max((brings(u, s) for s in row), default=0) for row in late)) - 1
+            return left[key] >= 0
+        left = {}
         rest["unread"] = [u for u in rest["unread"] if u["loop"] != x["id"] or not is_there(u)]
+        left = {}
         x["unread"] = [u for u in x["unread"] if not is_there(u)]
+
+
+NOTICE = re.compile(r"<task-notification>.*?</task-notification>", re.S)
 
 
 def _strings(value):
