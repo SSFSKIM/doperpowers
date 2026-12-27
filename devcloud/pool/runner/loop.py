@@ -147,6 +147,9 @@ class Runner:
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
                       "reserves": self.systemd and launch.limits_memory()}
+        self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs"}
+        self.facts["cores"] = min(self.facts["cores"], self.part.get("cores", math.inf))
+        self.facts["gb"] = min(self.facts["gb"], self.part.get("gb", math.inf) + self.facts["reserve_gb"])
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
         self.login_ca, self.still = None, False
         self.cards, self.cards_why, self.owners = [], "", {}
@@ -607,6 +610,10 @@ class Runner:
         others = [x for x in self.attempts.values() if x.placed and x is not a]
         if others and (needs.get("alone") or any(x.asked["needs"].get("alone") for x in others)):
             return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
+        if self.part and (needs.get("alone") or needs.get("risky")):
+            return Refused("the pool has only a part of this machine, where nothing runs --alone or --risky")
+        if len(others) >= self.part.get("jobs", math.inf):
+            return Refused(f"the pool has only a part of this machine, for {self.part['jobs']} jobs at a time")
         most = self.facts["gb"] - self.facts["reserve_gb"]
         if needs["gb"] > most:
             return Refused(f"it wants {needs['gb']:g} GB and this machine gives jobs {most:.0f}", job_fault=True)
@@ -627,7 +634,8 @@ class Runner:
             same = [x for x in others if x.grant.get("gpu") == card]
             if same and (needs.get("risky") or any(x.asked["needs"].get("risky") for x in same)):
                 return Refused(f"job {same[0].job} is on the card, and one of the two is not to share it")
-            left = there["gb"] - there["used_gb"] - sum(max(0.0, (x.asked["needs"].get("gpu_gb") or 0) - x.gpu_gb) for x in same)
+            left = min(there["gb"] - there["used_gb"] - sum(max(0.0, (x.asked["needs"].get("gpu_gb") or 0) - x.gpu_gb) for x in same),
+                       self.card_gb(there) - sum(x.asked["needs"].get("gpu_gb") or 0 for x in same))
             if left < (needs.get("gpu_gb") or 0):
                 return Refused(f"no graphics memory: {max(left, 0):.1f} GB are left on card {card}")
         return None
@@ -829,12 +837,15 @@ class Runner:
                              if a.state == "running" and not a.asked.get("background"))
             aside_cores = sum(a.use["cores"] for a in self.attempts.values() if a.state == "running" and a.asked.get("background"))
             cards = [self.card(c) for c in self.cards]
-            facts = {**self.facts, "gpus": [{k: c[k] for k in ("index", "name", "gb")} for c in self.cards]}
+            facts = {**self.facts, "gpus": [{"index": c["index"], "name": c["name"], "gb": self.card_gb(c)} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
                     "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(machine.free_gb(), 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
                             "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
+
+    def card_gb(self, c):
+        return min(c["gb"], self.part.get("gpu_gb", math.inf))
 
     def card(self, c):
         """A card as the coordinator is to see it. The card's own figure is a mean of some time ago, in which a job that has ended
@@ -844,6 +855,8 @@ class Runner:
         use, used_gb = c["use"], c["used_gb"]
         if not c.get("others", True):
             use, used_gb = min(use, sum(a.gpu_use for a in on)), used_gb if on else 0.0
+        elif "gpu_gb" in self.part:         # a part of the card, whatever the others do beside it
+            use, used_gb = min(use, sum(a.gpu_use for a in on)), max(pool_gb, used_gb - (c["gb"] - self.card_gb(c)))
         return {"index": c["index"], "use": round(use, 2), "used_gb": used_gb, "pool_gb": round(pool_gb, 2)}
 
     def reporting(self):

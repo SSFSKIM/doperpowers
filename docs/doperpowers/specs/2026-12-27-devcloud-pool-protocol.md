@@ -232,7 +232,7 @@ A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|workspace|input|lo
 
 ## On a worker's disk
 
-`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `share`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
 with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
@@ -247,6 +247,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output. With status 75 the jobs that
   run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them.
+- `share`: `{"cores", "gb", "gpu_gb", "jobs"}`, each optional: the part of the machine that is the pool's. It is all that the reports tell of it, and
+  nothing runs `--alone` or `--risky` there.
 - `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
 - `claim`: `{"take", "every_s", "release"}`, two commands: the first is run when the runner starts and then every so often (an hour unless said), the
