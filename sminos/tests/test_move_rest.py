@@ -2,7 +2,6 @@
 """A session stopped at rest (sminos_move_rest, contract X3): what ends and what runs on, a stop refused, taken up again
 or thawed, on real processes standing in for the engine, its command and its helper. The bridge's answers and the supervisor
 are stand-ins; the module that gives those answers is tested in mods/move.test.ts."""
-import contextlib
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
