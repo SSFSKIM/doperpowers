@@ -151,6 +151,16 @@ class TestRecord(Pool):
         self.report(over, **card)
         self.assertEqual(tuple(self.store._one("SELECT gpu,gpu_gb,asked_gpu_gb FROM use_history WHERE job=?", jobs[0])), (.25, 2, 9))
 
+    def test_a_job_that_ended_for_want_of_memory_does_not_go_right_back_there(self):
+        g = self.grant()
+        over = ended(g, why="room")
+        over["end"].update(began=self.now - 20, ended=self.now)
+        self.report(over)
+        self.assertEqual((self.states(g["job"]), self.store.job(g["job"])["reason"]["kind"]), (["queued"], "memory"))
+        self.now += 130
+        self.report()
+        self.assertEqual(self.states(g["job"]), ["granted"])
+
     def test_what_the_machine_says_it_keeps_for_a_job_is_kept(self):
         grant, second = self.grant(), self.submit()
         self.assertEqual(self.states(second), ["queued"])

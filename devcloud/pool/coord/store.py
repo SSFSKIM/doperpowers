@@ -678,6 +678,13 @@ class Store(fleet.Fleet):
                     why = report.get("why") or "machine refused the job"
                     j.refusals[machine] = dict(reason("local-rule", f"{machine}: {why}; waiting to retry.", machine),
                                                until=until)
+        # Where its machine ran short of memory it would be the next to end again, for as long as others hold it there.
+        delays = {}
+        for machine, end in self._run("SELECT machine, end FROM attempts WHERE job=? AND state='ended' ORDER BY attempt", j.id):
+            if end["why"] in ("room", "machine-memory"):
+                delays[machine] = min(600, delays.get(machine, 60) * 2)
+                if (until := end["ended"] + delays[machine]) > now:
+                    j.refusals[machine] = dict(reason("memory", f"{machine}: it ran short of memory; waiting to retry.", machine), until=until)
         if len(faults) >= 3:
             return faults[-1].get("why") or "Three refusals for a reason of the job's own."
 
