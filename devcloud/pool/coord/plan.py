@@ -38,7 +38,7 @@ class _Forecast:
         names, projects = defaultdict(list), defaultdict(list)
         for run in history:                 # the latest first
             names[run.project, run.name].append(run)
-            if run.asked_gb and run.asked_cores and len(projects[run.project]) < 200:
+            if run.asked_gb and run.asked_cores and run.exit == 0 and run.seconds >= 5 and len(projects[run.project]) < 200:     # that did their work
                 projects[run.project].append((run.gb / run.asked_gb, run.cores / run.asked_cores))
         for key, runs in names.items():
             if sum(r.exit == 0 for r in runs) >= KNOWN:
