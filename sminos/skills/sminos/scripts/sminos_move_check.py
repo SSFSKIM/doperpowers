@@ -909,18 +909,36 @@ def trial_folder(req):
     return next((d for d in req.get("cwds") or () if isinstance(d, str) and os.path.isdir(d)), None)
 
 
+# What Claude Code's config says of a folder that a session's start there rests on: trust, and the answers to its .mcp.json.
+STARTS = ("hasTrustDialogAccepted", "mcpServers", "enabledMcpjsonServers", "disabledMcpjsonServers", "enableAllProjectMcpServers")
+
+
 def trial_kind(req):
-    """What a trial's outcome rests on, as one word: the engine, sminos, the settings and plugins, the folder, the options."""
+    """What a trial's outcome rests on, as one word: the engine, sminos, the settings and plugins, the options, the folder,
+    its .mcp.json (Claude Code reads those above it too) and what was answered to it. "" where that cannot be told: such a
+    trial answers for no other."""
     claude = os.path.realpath(shutil.which("claude", path=shell_path()) or "")
     cwd, home = trial_folder(req) or "", sminos.config_dir({})
     said = [claude, sminos_version(), os.path.realpath(SCRIPT_DIR), cwd, req.get("options") or {}]
+    folders = {}
+    for d in req.get("cwds") or ():
+        while isinstance(d, str) and d not in folders and os.path.isdir(d):
+            folders[d], d = True, os.path.dirname(d)
+    try:
+        config = claude_config()
+        projects = config.get("projects") or {}
+        said += [[e.get(k) for k in STARTS] for e in (config, *(projects.get(d) or {} for d in folders))]
+    except Exception:  # noqa: BLE001 — whatever is wrong with that file, the trial itself shows it
+        return ""
     for path in (claude, *(os.path.join(home, *p) for p in (("settings.json",), ("settings.local.json",), ("plugins", "installed_plugins.json"))),
-                 *(os.path.join(cwd, ".claude", n) for n in ("settings.json", "settings.local.json"))):
+                 *(os.path.join(d, *n) for d in folders for n in ((".mcp.json",), (".claude", "settings.json"), (".claude", "settings.local.json")))):
         try:
             st = os.stat(path)
             said.append([st.st_ino, st.st_size, st.st_mtime_ns])
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             said.append(None)
+        except OSError:
+            return ""
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
