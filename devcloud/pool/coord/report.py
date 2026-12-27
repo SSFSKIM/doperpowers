@@ -394,7 +394,7 @@ class _Past(_Calendar):
             if room != same:
                 same = room
                 gb, cores, _, held = room or (0, 0, 0, ())
-                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0) for i, use, free in held}, (), room is None))
+                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0, 0) for i, use, free in held}, (), room is None))
         for r, d in booked:
             self.hold(r.start, r.end, d, r.gpu)
 
@@ -412,7 +412,7 @@ class _Past(_Calendar):
                 break
             others = self.outside.get(int(max(start, span.start) // 60), 0)
             fits = (card is None or card in span.cards) and not span.blocker(d, card) and not (
-                d.alone and (others or any(free < 1 for free, _, _ in span.cards.values())))
+                d.alone and (others or any(free < 1 for free, *_ in span.cards.values())))
             if fits:        # as slow as at the worst moment of its run
                 slower = max(1, (self.cores - span.cores + others + d.cores) / self.cores) if others else 1
                 end = max(end or 0, start + seconds * slower)

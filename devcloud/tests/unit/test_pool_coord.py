@@ -125,6 +125,24 @@ class TestRecord(Pool):
         self.assertEqual(self.states(b), ["granted"])
         self.assertEqual(len(self.wait()["grants"]), 1)
 
+    def test_of_a_card_the_record_keeps_what_the_grants_say_and_room_for_one_to_grow(self):
+        card = dict(facts=dict(os="linux", cores=8, gb=60, reserve_gb=2, gpus=[dict(index=0, gb=20)]),
+                    now=dict(open=True, busy_cores=0, pool_cores=0, free_gb=60, disk_free_gb=80, people=0, gpus=[dict(index=0, use=0, used_gb=0, pool_gb=0)]))
+        self.report(**card)
+        kept = {}
+        self.store.planner = lambda now, jobs, machines, history: [
+            Decision(j.id, "one", gpu=0, reserve_gpu_gb=kept.get(j.id, 3)) for j in jobs if j.state == "queued"]
+        needs = dict(cores=1, gb=1, gpu=True, gpu_gb=9, alone=False, risky=False, os="linux")
+        jobs = [self.submit(needs=needs) for _ in range(5)]
+        self.assertEqual(self.states(*jobs), ["granted"] * 4 + ["queued"])         # 12 kept, and 6 more for any one of them
+        self.assertEqual(self.store.job(jobs[4])["reason"]["kind"], "gpu-memory")
+        first = next(g for g in self.wait()["grants"] if g["job"] == jobs[0])
+        self.assertEqual(first["reserve_gpu_gb"], 3)
+        over = ended(first)
+        over["end"].update(began=self.now, ended=self.now + 100, gpu_s=25, gpu_gb=2, why="exit")
+        self.report(over, **card)
+        self.assertEqual(tuple(self.store._one("SELECT gpu,gpu_gb,asked_gpu_gb FROM use_history WHERE job=?", jobs[0])), (.25, 2, 9))
+
     def test_what_the_machine_says_it_keeps_for_a_job_is_kept(self):
         grant, second = self.grant(), self.submit()
         self.assertEqual(self.states(second), ["queued"])

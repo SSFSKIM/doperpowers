@@ -108,13 +108,13 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
              "disk_wanted_gb": 30, "people": 1, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
@@ -223,6 +223,10 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   runner lets such a job grow by its part of the memory that is free, less what jobs that keep their whole limit have not used yet. When less than the machine's reserve is, one of these jobs ends as `room` and is queued
   again, with all it asks for kept: a background job, else one beyond what is kept for it, the latest begun; so does one that grows faster than that.
   From what is left then a job may take up to three times what it asked for; such a one is the first to end, as `memory`.
+- Of a card's memory likewise, on a machine whose facts say `"gpu_reserves": true` (`reserve_gpu_gb` in the grant): from three runs of its name that went
+  well, the highest peak of the last ten and a quarter more; from twenty of its project, the part of their claims that three in four stayed below, and a
+  tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there always stays room for any one job there to
+  reach its claim. When several grow at once and less than 1 GB is left on the card, the latest to begin of those beyond what was kept for them ends as `room`.
 - Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
   had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
   and the estimate says "about".

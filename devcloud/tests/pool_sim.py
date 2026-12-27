@@ -237,6 +237,7 @@ def baseline(waiting, loads, policy):
 def launch(t, m, decision, now, policy):
     j = t.job
     j.state, j.began, j.machine, j.gpu = "running", now, m.name, decision.gpu
+    j.reserve_gpu_gb = decision.reserve_gpu_gb
     t.left = t.duration(m)
     ws = next((w for w in m.workspaces if w["id"] == decision.workspace), None)
     if policy != "plan":
@@ -312,7 +313,7 @@ def replay(tasks, machines, policy):
                     running[load.m.name].remove(t)
                     next(w for w in load.m.workspaces if w["id"] == t.job.workspace)["busy"] = False
                     history.append(History(t.project, t.name, end - t.job.began, load.m.name, t.cores,
-                                           t.gb / 2, t.gpu, t.gpu_gb / 2))
+                                           t.gb / 2, t.gpu, t.gpu_gb / 2, asked_gpu_gb=t.gpu_gb, exit=0))
                     scores.end(t, end)
         now = end
 
@@ -342,6 +343,7 @@ def main():
     parser.add_argument("--train", action="store_true")
     parser.add_argument("--ordinary", action="store_true")
     parser.add_argument("--jobs", type=int, default=250)
+    parser.add_argument("--card-claims", action="store_true", help="keep of a card's memory all that a job asks for, not what its like used")
     parser.add_argument("--prior", type=float, default=scheduler.GPU_PRIOR)
     args = parser.parse_args()
     scheduler.GPU_PRIOR = args.prior
@@ -356,6 +358,8 @@ def main():
             tasks, machines = workload(seed, args.jobs, bursty=not args.ordinary), fleet()
             if args.ordinary:
                 ordinary(tasks, machines)
+            for m in machines:
+                m.facts["gpu_reserves"] = not args.card_claims
             runs.append(replay(tasks, machines, policy))
         show(policy, runs)
 
