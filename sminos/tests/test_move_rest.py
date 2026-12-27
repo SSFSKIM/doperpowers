@@ -69,7 +69,12 @@ class Rig(unittest.TestCase):
         self.engine = subprocess.Popen([sys.executable, "-c", ENGINE, self.output, *self.extra], stdout=subprocess.PIPE, text=True)
         self.engine.stdout.readline()
         self.addCleanup(self.end)
-        self.tree = [p for p in R._under(R._table(), self.engine.pid)]
+        looks = [None, None]   # the shells it started may not have started their own commands yet
+        while looks[-1] is None or looks[-1] != looks[-2] or "sleep 60" not in looks[-1].values():
+            table = R._table()
+            looks.append({p: table[p][1] for p in R._under(table, self.engine.pid)})
+            time.sleep(0.05)
+        self.tree = list(looks[-1])
         self.job = os.path.join(self.dir, "jobs", self.session[:8], "state.json")
         self.record_path = os.path.join(self.dir, "sessions", "%d.json" % self.engine.pid)
         for path, value in ((self.job, {"sessionId": self.session, "state": "working"}), (self.record_path, {"sessionId": self.session})):
@@ -275,7 +280,8 @@ class Stop(Rig):
         with open(path, "w") as f:
             json.dump([{"text": "late", "at": 1500}], f)
         self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
-        with mock.patch.object(R.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "")), self.assertRaisesRegex(R.Refused, "could not be listed"):
+        with mock.patch.object(R.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "")), \
+                mock.patch.object(S, "PROC", os.path.join(self.dir, "none")), self.assertRaisesRegex(R.Refused, "could not be listed"):
             R._table()
 
     def test_what_was_caught_after_the_last_answer_is_kept(self):
