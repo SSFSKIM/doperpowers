@@ -801,11 +801,15 @@ def asker_moved(session, thread):
 
     def change(st):
         del made[:]
+
+        def its(t):   # by the thread, which may fill another session there by now
+            s, tid, _ = _resolved(st.state, _asker(t))
+            return tid == thread if tid and thread else s == session
         for t in (st.state["tasks"].values() if st is not None else ()):
             for o in t.get("outcomes") or []:
                 if o.get("shown") is None and not (isinstance(o.get("send"), dict)
                                                    and o["send"].get("state") in ("due", "sent")) \
-                        and _resolved(st.state, _asker(t))[:2] in ((session, thread or None), (session, None)):
+                        and its(t):
                     o["send"] = {"state": "due", "since": st.at, "seq": st.seq}
                     made.append((t["id"], o["key"]))
         if made:

@@ -690,6 +690,7 @@ def hold(session, op, to):
             **({"before": {k: v for k, v in m.items() if k != "before"}} if m else {})})
         try:
             _barrier(session, thread)
+            _readable(session, thread)
             if thread and thread.get("pending") and not S.finish_thread(thread["thread"], lock_until=time.time() + 5):
                 raise Refused("a change of its thread's record is not finished")
         except (S.LockBusy, Refused) as e:
@@ -704,6 +705,18 @@ def _barrier(session, thread):
     for log in _logs(session, thread):
         with log.lock():
             pass
+
+
+def _readable(session, thread):
+    """Refused where something the comparisons rest on does not read: found now, while its process still works, since
+    an undone move needs it as well before the session starts again."""
+    try:
+        for log in _logs(session, thread):
+            landing.handed_over(log.p, log.key, session)
+        with contextlib.suppress(FileNotFoundError), open(os.path.join(S.root(), "bridge", session + ".json"), "rb"):
+            pass
+    except OSError as e:
+        raise Refused("what was handed to it cannot be read: %s" % e)
 
 
 def release(session, op):
@@ -747,10 +760,11 @@ def export(session, op, transcripts=None):
         with S.threads_module().claims_held(time.time() + LOCK_WAIT):
             pass   # a writer of its records looked at the marker under this lock, or looks at it now
         with S.sibling_module("sminos_visibility").still(time.time() + LOCK_WAIT):
-            rec = S.records_module().read(session)   # and what was written until then was not in the last check
-            why = _not_plain(session, rec or {})
-            if S.records_module().unreadable(session):
-                why = ["this machine's record of it cannot be read"]
+            try:   # what was written until then was not in the last check
+                rec = S.records_module().read_strictly(session)
+            except S.PositionsUnread as e:
+                raise Refused(str(e))
+            why = _not_plain(session, rec) if rec is not None else ["sminos has no record of it on this machine"]
             if why:
                 raise Refused("; ".join(why))
         b = _bundled(session, op, m, thread, _transcripts(session, op, transcripts))
@@ -1192,7 +1206,8 @@ def rejoin(project, session, joined):
         # A sminos from before moves goes by the time alone: said again once this machine's clock has passed the last
         # thing the session said at the machine it left (the check lets them be a minute apart).
         after = str(m.get("after") or "")
-        if joined["ts"] > after:
+        last = _last_word(_lifecycle(project, session), home)
+        if joined["ts"] > after or last is not None and "home" in last and last["ts"] > after:
             return []
         if S.now(ms=True) <= after:
             S.due_at((S._ts_epoch(after) or 0) + 1.0, "%s's joined, said again by this machine's clock" % session[:8])
@@ -1373,13 +1388,16 @@ def _retired_again(project, session, m, e, required):
 def _state_again(project, session, m, state=False):
     """The session's last word of this home said again as it is: `joined`, with `state` its state after it (its
     channels follow by the reconciliation: sminos._keep_sets), or its retirement, which nothing here takes back.
-    With `state` a write that fails raises."""
-    e = _last_word(_lifecycle(project, session), m["home"])
+    With `state` a read or a write that fails raises; without, the next look does it."""
+    unread = []
+    own = S._own_events(project, session, unread=unread)
+    if unread and state:
+        raise OSError("its own events cannot be read: %s" % ", ".join(os.path.basename(p) for p in unread))
+    e = None if unread else _last_word(own, m["home"])
     if e is None:
         return []
     if e["kind"] == "retired":
         return _retired_again(project, session, m, e, required=state)
-    own = S._own_events(project, session)
     fields = S.joined_again(own, session)
     out = S.lifecycle(project, session, "joined", required=state, guard=_said_still(m["home"], e), **fields)
     said = next((x for x in reversed(own) if x["kind"] == "state"), None)
@@ -1494,8 +1512,10 @@ def _lifecycle(project, session):
             key.append((path, st.st_ino, st.st_size, st.st_mtime_ns))
     held = _LIFECYCLE.get((project.home, session))
     if held is None or held[0] != key:
-        held = _LIFECYCLE[project.home, session] = (key, [
-            e for e in S._own_events(project, session) if e["kind"] in S.MEMBERSHIP])
+        unread = []
+        held = (key, [e for e in S._own_events(project, session, unread=unread) if e["kind"] in S.MEMBERSHIP])
+        if not unread:
+            _LIFECYCLE[project.home, session] = held
     return held[1]
 
 
