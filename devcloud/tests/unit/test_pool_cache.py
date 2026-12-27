@@ -47,7 +47,7 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.ask("GET"), (200, b"x" * 3_000_000))
         self.assertEqual(self.ask("HEAD"), (200, b""))
         self.ask("PUT", body=b"new")
-        self.assertEqual((self.ask("GET"), self.server.store.size), ((200, b"new"), 3))
+        self.assertEqual((self.ask("GET"), self.server.store.size), ((200, b"new"), 4096))
         with concurrent.futures.ThreadPoolExecutor(16) as many:
             self.assertEqual({s for s, _ in many.map(lambda n: self.ask("PUT", f"key-number-{n}", b"y" * n), range(200))}, {201})
             self.assertEqual([len(b) for _, b in many.map(lambda n: self.ask("GET", f"key-number-{n}"), range(200))], list(range(200)))
@@ -81,14 +81,26 @@ class Cache(unittest.TestCase):
     def test_the_least_recently_used_go_when_it_is_full(self):
         for n in range(10):
             self.ask("PUT", f"key-number-{n}", b"x" * 1000)
-            os.utime(self.server.store.where("a/b", f"key-number-{n}"), (time.time() - 9e5 + n,) * 2)
+            os.utime(self.server.store.where("a/b", f"key-number-{n}"), (time.time() - 9e5 + 60 * n,) * 2)
         self.ask("GET", "key-number-0")
         self.server.shutdown()
-        self.start(gb=8e-6)           # counts what an earlier one left
+        self.start(gb=8 * 4096e-9)           # counts what an earlier one left
         with mock.patch.object(cache, "FREE_GB", 0):
             self.server.store.empty()
         self.assertEqual([n for n in range(10) if self.ask("GET", f"key-number-{n}")[0] == 200], [0, 4, 5, 6, 7, 8, 9])
-        self.assertEqual(self.server.store.size, 7000)
+        self.assertEqual(self.server.store.size, 7 * 4096)
+
+
+    def test_no_entry_takes_the_room_that_the_coordinator_needs(self):
+        with mock.patch.object(cache.Store, "free", lambda _: 15.5e9):
+            self.assertEqual(self.ask("PUT", body=b"x" * 1000)[0], 201)
+            self.server.store.coming = int(5e8)
+            self.assertEqual(self.ask("PUT", body=b"x" * 1000)[0], 507)
+            self.assertEqual(self.server.store.coming, 5e8)
+
+    def test_projects_never_share_a_directory(self):
+        store = self.server.store
+        self.assertEqual(len({store.where(p, KEY).parents[1] for p in ("x/y", "./x", "x/.", "x")}), 4)
 
 
 if __name__ == "__main__":

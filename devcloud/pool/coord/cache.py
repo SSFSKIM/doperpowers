@@ -34,26 +34,36 @@ def leave(key, project, expires):
     return wire.ticket(key, f"cache/{project}", expires)
 
 
+def room(about):
+    """What a file takes of the disk, about."""
+    return max(4096, about.st_size)
+
+
+class Full(Exception):
+    """No room for another entry at the moment."""
+
+
 class Store:
     def __init__(self, at, gb):
         self.at, self.gb = at, gb
         self.lock, self.emptying = threading.Lock(), threading.Lock()
+        self.coming = 0         # bytes of entries on their way in
         self.counts = {}        # hour -> what was asked for, was there, came, and the bytes of the last two
         at.mkdir(parents=True, exist_ok=True)
-        for left in at.glob("*/*/*/.new-*"):
+        for left in at.glob("*/*/.new-*"):
             left.unlink(missing_ok=True)
-        self.size = sum(size for _, size, _ in self.entries())
+        self.size = sum(room(about) for about, _ in self.entries())
 
     def entries(self):
         for place, _, names in os.walk(self.at):
             for name in names:
-                with contextlib.suppress(FileNotFoundError):
-                    about = os.lstat(at := os.path.join(place, name))
-                    yield about.st_mtime, about.st_size, at
+                if not name.startswith(".new-"):
+                    with contextlib.suppress(FileNotFoundError):
+                        yield os.lstat(at := os.path.join(place, name)), at
 
     def where(self, project, key):
         name = wire.digest(key)
-        return self.at / project / name[:2] / name[2:]
+        return self.at / wire.digest(project)[:32] / name[:2] / name[2:]
 
     def count(self, **what):
         with self.lock:
@@ -65,6 +75,10 @@ class Store:
         at = self.where(project, key)
         at.parent.mkdir(parents=True, exist_ok=True)
         new = at.parent / f".new-{secrets.token_hex(6)}"
+        with self.lock:
+            if self.free() - self.coming - length < FREE_GB * 1e9:
+                raise Full
+            self.coming += length           # counted twice while it arrives, which errs on the safe side
         try:
             with open(new, "wb") as f:
                 left = length
@@ -73,34 +87,42 @@ class Store:
                     left -= len(piece)
             if left:
                 raise ConnectionError("the entry was cut short")
-            before = at.stat().st_size if at.exists() else 0
-            os.replace(new, at)
+            with self.lock:
+                before = room(at.stat()) if at.exists() else 0
+                self.size += room(new.stat()) - before
+                os.replace(new, at)
         finally:
             new.unlink(missing_ok=True)
-        with self.lock:
-            self.size += length - before
+            with self.lock:
+                self.coming -= length
         self.count(came=1, into=length)
 
-    def full(self):
-        return self.size > self.gb * 1e9 or shutil.disk_usage(self.at).free < FREE_GB * 1e9
+    def free(self):
+        return shutil.disk_usage(self.at).free
 
     def empty(self):
-        """Down to nine tenths, the entries least recently used first."""
-        if not self.full() or not self.emptying.acquire(blocking=False):
+        """When it is full, or the disk nearly, down to nine tenths: the least recently used go first, by the minute, so that
+        what this holds in memory doesn't grow with the entries."""
+        over = max(self.size - self.gb * 1e9, 1.3 * FREE_GB * 1e9 - self.free())
+        if over <= 0 or not self.emptying.acquire(blocking=False):
             return
         try:
-            found = sorted(self.entries())
-            size = sum(s for _, s, _ in found)
-            room = max(size - .9 * self.gb * 1e9, 1.2 * FREE_GB * 1e9 - shutil.disk_usage(self.at).free)
-            gone = 0
-            for _, s, at in found:
-                if gone >= room:
+            minutes = {}
+            for about, _ in self.entries():
+                minute = int(about.st_mtime // 60)
+                minutes[minute] = minutes.get(minute, 0) + room(about)
+            over += .1 * self.gb * 1e9
+            last = None
+            for last in sorted(minutes):
+                over -= minutes[last]
+                if over <= 0:
                     break
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(at)
-                    gone += s
-            with self.lock:
-                self.size = size - gone
+            for about, at in self.entries():
+                if last is not None and about.st_mtime // 60 <= last:
+                    with self.lock, contextlib.suppress(FileNotFoundError):
+                        if (now := os.lstat(at)).st_mtime // 60 <= last:        # not used since, nor replaced
+                            os.unlink(at)
+                            self.size -= room(now)
         finally:
             self.emptying.release()
 
@@ -160,7 +182,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = self.headers.get("Content-Length", "")
         if not length.isdigit() or int(length) > LARGEST:
             return self.refuse(413 if length.isdigit() else 411)
-        self.server.store.put(*asked, self.rfile, int(length))
+        try:
+            self.server.store.put(*asked, self.rfile, int(length))
+        except Full:
+            return self.refuse(507)
         self.say(201)
 
 

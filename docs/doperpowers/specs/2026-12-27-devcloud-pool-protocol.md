@@ -409,7 +409,7 @@ A unit at every boot joins the tailnet again when the node is forgotten, with th
 `<url>/<owner>/<repository>/<key>` for `GET`, `HEAD` and `PUT` (`Content-Length`, at most 256 MB) with `Authorization: Bearer <token>`. A job
 has the address up to its project as `DEVCLOUD_CACHE` and the token as `DEVCLOUD_CACHE_TOKEN`; a token opens its own project's entries only and holds
 for 14 days. A key is 8 to 300 of `A-Za-z0-9_.-/`. An entry goes when the store is over its bound or the disk short, the least recently used
-first. It isn't synced, so a reader checks what it gets. A build that gets no answer goes on without. `state/cache-use.json` counts by the
+first; a write that would leave the disk under 15 GB is refused with `507`. It isn't synced, so a reader checks what it gets. A build that gets no answer goes on without. `state/cache-use.json` counts by the
 hour what was asked for (`asked`), was there (`had`) and came (`came`), and the bytes `out` and `into`; `report` has their sums as `compiled`.
 
 ## The report

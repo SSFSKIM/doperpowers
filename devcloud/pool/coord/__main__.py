@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import json
 import os
 import pathlib
 import shutil
@@ -77,6 +78,8 @@ def install(path, listen, cache=None):
         raise ValueError("invalid service path or address")
     host, _, port = listen.rpartition(":")
     config = path / "cache.json"
+    if cache is None and config.exists():
+        cache = json.loads(config.read_text())["gb"]        # beside the address there is now
     if cache:
         wire.write_durably(config, dict(gb=cache, listen=f"{host}:{int(port) + 1}"))
     elif cache == 0:
