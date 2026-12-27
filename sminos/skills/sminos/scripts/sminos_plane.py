@@ -423,16 +423,17 @@ class Index:
                 carry = lines.pop()
                 self.crc = zlib.crc32(memoryview(data)[:len(data) - len(carry)], self.crc)
                 for line in lines:
+                    row = None
                     if ROW_KEY in line:
                         self.parsed += len(line)
                         row = parse_row(line)
-                        if row is not None:
-                            self.at.setdefault(row["uuid"], len(self.uuids))
-                            self.uuids.append(row["uuid"])
-                            self.offsets.append(at)
-                            self.lengths.append(len(line))
-                            if on_row is not None:
-                                on_row(row)
+                    if row is not None:
+                        self.at.setdefault(row["uuid"], len(self.uuids))
+                        self.uuids.append(row["uuid"])
+                        self.offsets.append(at)
+                        self.lengths.append(len(line))
+                        if on_row is not None:
+                            on_row(row)
                     else:
                         rec = parse_queued(line) if on_queued is not None else None
                         if rec is not None:
@@ -1603,7 +1604,7 @@ class Subscription:
 
     def __init__(self, project, machine, session, agent, sub, locate, reader, presence, alive,
                  clock=time.monotonic, transcripts=None, wake=lambda: None, disk=None, received=None, wall=time.time,
-                 host=None, standing=None, began=lambda: 0.0):
+                 host=None, standing=None, waits=lambda stands: stands.waits(0.0)):
         self.project, self.machine, self.session, self.agent, self.sub = project, machine, session, agent, sub
         self.locate = locate          # () → the session's main transcript path, "" while there is none
         # () → the session's host events, in order (sminos.host_events_of),
@@ -1614,11 +1615,11 @@ class Subscription:
         # () → (the launch its bridge serves, or None; whether nothing runs
         # there or waits to enter; the bridge child that says so, its pid): on
         # a main subscription whose endpoint takes `conversation`, None on any
-        # other, which says nothing of it. `began`: () → when the session's
-        # process took it up, 0 where that cannot be told.
-        self.standing, self.began = standing, began
+        # other, which says nothing of it. `waits`: (its point) → whether a
+        # message waits for the session's process outside that bridge.
+        self.standing, self.waits_outside = standing, waits
         self.point = point.Point()    # where the conversation stands, as everything read so far leaves it (sminos_point)
-        self.missing = False          # the cut's row never came, nor any row since: the bridge knows of more than the disk
+        self.missing = None           # the cut whose row never came, and the point's row then: said again past either
         self.point_said = None        # the `conversation` body last sent
         self.host_at = {}             # writer → the last seq of its host events this subscription carried
         self.reader = reader
@@ -1979,7 +1980,7 @@ class Subscription:
         if not self.bridged or child is None or child != self.snap.get("pid"):
             launch = None
         return self.point.said(self.session, launch, rest and not self.pool and not self.noticed and not self.missing
-                               and not self.point.waits(self.began))
+                               and not self.waits_outside(self.point))
 
     def stood(self, out):
         """A `conversation` message whenever that changed, after what changed it."""
@@ -2129,7 +2130,8 @@ class Subscription:
 
     def read(self, now):
         for u, row in self.tail.read(self.path(now), None if self.standing is None else self.point):
-            self.missing = self.missing and u is None
+            if self.missing and (u == self.missing[0] or self.point.last != self.missing[1]):
+                self.missing = None
             self.ledger.add(row)
             self.dirty = True
             if u is not None and u not in self.emitted and u not in self.pool:
@@ -2156,7 +2158,7 @@ class Subscription:
                 continue
             if u in self.loose:
                 self.forget(u)
-                self.missing = True
+                self.missing = u, self.point.last
                 continue
             out += self.end("discontinuity", "row %s, named by the bridge, did not reach the transcript "
                                              "within %g s of its step's end or its notice" % (u, NOTICE_WAIT))
@@ -2822,10 +2824,10 @@ class Bridges:
             return (h[7], h[10], (h[4] or [None, None])[1]) if h and h[1] else (None, False, None)
 
 
-def taken_up(sid):
-    """When the process that runs a session took it up, 0 where that cannot be told."""
-    peer = sminos.peer_for_session(sid)
-    return arrival.took_up(peer) if peer else 0.0
+def waits_outside(sid, record, stands):
+    """Whether a message waits for the session's process, `record` the engine's own of it, that no bridge was given:
+    in the engine's queue, or handed to its inbox and not seen to arrive."""
+    return stands.waits(arrival.took_up(record) if record else 0.0) or arrival.waiting(sid, record)
 
 
 def turn_reading(status):
@@ -3219,7 +3221,7 @@ class Plane:
             transcripts=self.transcripts, wake=self.wake, disk=self.disk, received=received,
             host=(lambda: sminos.host_events_of(project, sid)) if agent is None else None,
             standing=(lambda: self.bridges.standing(sid)) if agent is None and self.states else None,
-            began=lambda: taken_up(sid))
+            waits=lambda stands: waits_outside(sid, self.live.get(sid), stands))
         self.warmer.in_use(time.monotonic(), True)   # one that ends in this very pump counts too
         return out + self.pump_one(sub)
 

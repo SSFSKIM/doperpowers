@@ -409,6 +409,12 @@ def unread(led, peer, now):
     return old + [x for x in mine if now - x["t1"] < LAG]
 
 
+def waiting(session, peer):
+    """Whether a message handed over to the process may still be on its way in, its queue row written or not. Of a
+    machine that watches none (`on`) nothing is known."""
+    return os.path.exists(_path(session)) and bool(unread(load(session), peer, time.time()))
+
+
 def refusal(led, peer, now, mine=None):
     """Why no push goes to the session now, or "". `mine`: (project id, writer) of the push."""
     n = len(unread(led, peer, now))

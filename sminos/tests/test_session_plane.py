@@ -209,7 +209,7 @@ class Session(unittest.TestCase):
         self.fake.stop_bridge()
 
     def subscribe(self, agent=None, bridge=True, fake=None, clock=None, received=None, redial=0.0, host=None,
-                  standing=None, began=lambda: 0.0):
+                  standing=None, waits=lambda stands: stands.waits(0.0)):
         """A subscription on the test's clock, which stands for the wall
         clock too: the subscribe's arrival (`received`, by default now) and
         the reader's stamps read it, and so does its redial window (`redial`,
@@ -225,7 +225,7 @@ class Session(unittest.TestCase):
                                  presence=lambda: {"record": {"status": "busy"}, "bridge": bridge},
                                  alive=lambda: self.alive, clock=clock, transcripts=self.transcripts,
                                  disk=self.disk, received=received, wall=clock, host=host,
-                                 standing=standing, began=began)
+                                 standing=standing, waits=waits)
         self.subs.append(sub)
         return sub, dx4_consumer.Consumer(agent)
 
@@ -1640,7 +1640,7 @@ class WhereItStands(Session):
 
     def open(self, **kw):
         sub, _ = self.subscribe(standing=lambda: (self.launch, self.rest, self.child),
-                                began=lambda: self.began, **kw)
+                                waits=lambda stands: plane.waits_outside(self.sid, {"startedAt": self.began * 1000}, stands), **kw)
         got = []
         self.take(sub, got, lambda: got)
         return sub, got
@@ -1776,6 +1776,9 @@ class WhereItStands(Session):
         self.clock.advance(plane.NOTICE_WAIT + 1)
         self.take(sub, got)
         self.assertIsNone(self.said(got)["mark"], "nothing drawn waits for it any more; it was in the conversation all the same")
+        self.write(self.t.turn_end())
+        self.take(sub, got)
+        self.assertIsNone(self.said(got)["mark"], "a note of the engine's says nothing of it")
         self.write(self.t.prompt("two"))
         self.take(sub, got)
         self.assertIsNotNone(self.said(got)["mark"])
@@ -1785,7 +1788,7 @@ class WhereItStands(Session):
         sub, got = self.begin()
         def queue(op, **kw):
             self.line(type="queue-operation", operation=op, sessionId=self.sid, timestamp="2026-12-27T00:00:00.000Z", **kw)
-        was, now = self.after(sub, got, lambda: queue("enqueue", content="from a peer"))
+        was, now = self.after(sub, got, lambda: queue("enqueue", content='"uuid"'))
         self.assertEqual(now, {"name": was["name"], "mark": None})
         cold, again = self.open()
         self.assertIsNone(self.said(again)["mark"], "a build reads it too")
@@ -1793,7 +1796,18 @@ class WhereItStands(Session):
         self.take(sub, got)
         self.assertEqual(self.said(got), was, "one an ended process held went with it")
         self.began = 0.0
-        queue("remove", content="from a peer")
+        queue("remove", content='"uuid"')
+        self.take(cold, again)
+        self.assertEqual(self.said(again), was)
+        arrival = plane.arrival
+        now = time.time()
+        led = dict(arrival._empty(), proc=arrival.proc_of({"startedAt": 0.0}), sent=[
+            {"key": "p w 1", "project": "p", "writer": "w", "seq": 1, "t0": now, "t1": now, "proc": arrival.proc_of({"startedAt": 0.0})}])
+        os.makedirs(arrival.home(), exist_ok=True)
+        arrival._save(self.sid, led)
+        self.take(cold, again)
+        self.assertIsNone(self.said(again)["mark"], "handed to the engine's inbox, which has not taken it up")
+        os.unlink(arrival._path(self.sid))
         self.take(cold, again)
         self.assertEqual(self.said(again), was)
 

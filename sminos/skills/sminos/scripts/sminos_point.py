@@ -114,9 +114,9 @@ class Point:
             self.queued.pop()   # which one it took says nothing here; one a process that ended left is never taken
 
     def waits(self, since):
-        """Whether the engine's queue holds something: `since()`, when the process that runs the session began (0
-        where that cannot be told), since what an earlier one held went with it."""
-        return bool(self.queued) and max(self.queued) >= since()
+        """Whether the engine's queue holds something: `since`, when the process that runs the session began (0 where
+        that cannot be told), as what an earlier one held went with it."""
+        return bool(self.queued) and max(self.queued) >= since
 
     def said(self, session, launch, rest):
         """`{name, mark}` of the session its bridge serves as `launch` (None: no bridge says), at `rest` or not."""
