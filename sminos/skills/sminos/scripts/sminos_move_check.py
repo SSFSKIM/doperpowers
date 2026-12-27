@@ -74,6 +74,7 @@ NEEDED = {
     "gate": "the trial start at the other machine",
 }
 OPTIONAL = {
+    "running": "which background commands of the session run",
     "used": "the machines and tools it uses",
     "leaned": "which of the machines and tools it uses are there",
 }
@@ -920,6 +921,9 @@ def tried(req):
     cwd = next((d for d in req.get("cwds") or () if isinstance(d, str) and os.path.isdir(d)), None)
     if cwd is None:
         return {"holds": None, "why": "none of the session's folders is there yet"}
+    barred = may_run(req.get("options"))   # nothing starts on a machine whose own policy does not let it
+    if barred:
+        return {"holds": None, "refusals": [{"code": "policy", "text": t} for t in barred]}
     try:
         return part_of(parts_here(), "gate", "prove")(cwd, req.get("options") or {})
     except Exception as e:  # noqa: BLE001 — the other end reads a sentence, whatever broke
@@ -958,7 +962,7 @@ def there(req):
         try:
             yes = json.loads(text).get("loggedIn") is True
         except (ValueError, AttributeError):
-            return None
+            raise RuntimeError("`claude auth status` gave no answer")
         return True if yes else None if keychain_shut() and config.get("oauthAccount") else False
 
     def tools():
@@ -1068,23 +1072,33 @@ def judge_clock(f, to, there_, began, ended):
             to, span(abs(skew)), "ahead" if skew > 0 else "behind"))
 
 
-def judge_disk(f, to, there_, cargo_bytes, left=DISK_LEFT):
-    """Refused where the cargo would leave less than `left`, or a tenth of a small disk."""
-    for d in {v["device"]: v for v in (there_.get("disk") or {}).values()}.values():
-        floor = min(left, d["size"] // 10)
-        if d["free"] - cargo_bytes < floor:
-            f.refuse("disk", "%s has %s free, and the session needs %s there with %s to spare." % (
-                to, size(d["free"]), size(cargo_bytes), size(floor)))
-            return
+def judge_disk(f, to, there_, need, left=DISK_LEFT):
+    """Refused where a disk there would be left with less than `left`, or than a tenth of a small one, by what of the cargo
+    comes to it: `need`, {its number, as text: bytes}."""
+    for path, d in {str(v["device"]): (p, v) for p, v in reversed((there_.get("disk") or {}).items())}.values():
+        floor, comes = min(left, d["size"] // 10), need.get(str(d["device"]), 0)
+        if d["free"] - comes < floor:
+            f.refuse("disk", "%s has %s free on the disk of %s, and the session needs %s there with %s to spare." % (
+                to, size(d["free"]), path, size(comes), size(floor)))
 
 
-def judge_policy(f, to, there_, mode=""):
-    policy = there_.get("policy") or {}
+def judge_policy(f, to, there_, mode=None):
+    """`mode`: the session's; None where it is not asked about here, since who looked at the session says that it is not known."""
+    policy = there_.get("policy")
+    if "policy" in (there_.get("unread") or {}):
+        return   # said with what else it could not say
+    if not isinstance(policy, dict):
+        return f.refuse("policy", "What %s allows from other machines could not be told." % to)
     if policy.get("read_only"):
         f.refuse("read-only", "%s takes nothing from other machines (its policy is read-only)." % to)
     modes = sminos.PERMISSION_MODES
     ceiling = policy.get("ceiling")
-    if mode in modes and ceiling in modes and modes.index(mode) > modes.index(ceiling):
+    if ceiling not in modes:
+        f.refuse("ceiling", "Which permission mode %s allows from other machines at most could not be told (%s)." % (to, ceiling))
+    elif mode is not None and mode not in modes:
+        f.refuse("mode", "The session's permission mode (%s) is none that %s can hold to what it allows from other machines." % (
+            mode or "unknown", to))
+    elif mode is not None and modes.index(mode) > modes.index(ceiling):
         f.refuse("ceiling", "The session runs in %s mode, and %s allows at most %s from other machines." % (
             mode, to, ceiling))
 
@@ -1117,7 +1131,7 @@ def judge_there(f, to, mine, there_, options):
         if not yes:
             f.refuse("trust", "Claude Code on %s was not told to trust %s: open it there once, in that folder or its "
                      "repository's main checkout, and say yes." % (to, short_path(path, mine["home"])))
-    judge_policy(f, to, there_, str(options.get("permission_mode") or options.get("mode") or ""))
+    judge_policy(f, to, there_, options.get("permission_mode"))
     here_v, there_v = numbers(mine["version"]), numbers(there_.get("claude"))
     if there_v and here_v and there_v < here_v:
         f.warn("claude", "Claude Code on %s is older (%s, the session runs %s): update it first if you can." % (
@@ -1233,7 +1247,27 @@ def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host=""):
 # ------------------------------------------------------------------ the check
 
 
-def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
+def judge_back(f, to, rest, looked, back):
+    """What goes on running here needs a way back: it is followed from there. `looked`: the look at which commands do."""
+    if back:
+        return
+    running = (looked[1] if looked[0] == "ok" else {}).get("commands") or ()
+    if running:
+        f.refuse("back", "%d background command%s of the session run%s here and would go on, and %s cannot reach this machine by ssh to "
+                 "follow %s: %s. Let %s end first, or name a way back with `--ssh-back <host>`." % (
+                     len(running), *(("", "s") if len(running) == 1 else ("s", "")), to, "it" if len(running) == 1 else "them",
+                     some(("\u201c%s\u201d" % command_name(c) for c in running), 5), "it" if len(running) == 1 else "them"))
+    elif looked[0] != "ok" and rest.get("can_rest"):
+        f.refuse("back", "Which background commands of the session run here could not be told%s, and %s cannot reach this machine by "
+                 "ssh to follow them: name a way back with `--ssh-back <host>`, or try again." % (
+                     " (%s)" % looked[1].rstrip(".") if len(looked) > 1 else " in time", to))
+    else:
+        f.warn("back", "%s cannot reach this machine by ssh: files that stay here cannot be read from there, and the session can "
+               "only move while no background command of its own runs. `--ssh-back <host>` names a way." % to)
+
+
+def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back=""):
+    """`back`: the ssh name by which the other machine reaches this one, "" where none does."""
     looks = Looks(limit, say)
     f = Findings()
     mine = here(session)
@@ -1283,6 +1317,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
     looks.start("home_there", home_there)
     looks.start("cargo", lambda: part_of(parts, "cargo", "plan")(session, link, folders))
     looks.start("gate", gate)
+    looks.start("running", lambda: part_of(parts, "rest", "running")(session))
     looks.start("used", lambda: used(session, min(SCAN_S, limit / 3), mine["transcript"]))
     looks.start("leaned", leaned)
     got = looks.settle()
@@ -1298,8 +1333,10 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
             f.refuse(name, "%s could not be looked at: %s" % (what[0].upper() + what[1:], state[1]) + end_of(state[1]))
         elif state[0] == "late" and not (name in ("home_there", "gate") and got["there"][0] != "ok"):
             f.refuse(name, "%s was not looked at within %s: try again." % (what[0].upper() + what[1:], span(limit)))
+    can_rest = (value.get("rest") or {}).get("can_rest")
     for name, what in OPTIONAL.items():
-        if got[name][0] != "ok" and not (name == "leaned" and got["used"][0] != "ok"):
+        if got[name][0] != "ok" and not (name == "leaned" and got["used"][0] != "ok") and not (
+                name == "running" and not (back and can_rest)):   # judge_back's, or said with what the session is doing
             f.warn(name, "It could not be told %s%s" % (
                 what, " in time." if got[name][0] == "late" else ": %s" % got[name][1] + end_of(got[name][1])))
 
@@ -1316,17 +1353,18 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None):
     options = options_of(value.get("rest"))
     cargo = cargo_of(value.get("cargo"))
     facts = {"session": session, "name": mine["name"], "from": mine["machine"], "to": to, "here": mine,
-             "seconds": round(limit - looks.left(), 1), "rest": value.get("rest")}
+             "seconds": round(limit - looks.left(), 1), "rest": value.get("rest"), "running": value.get("running")}
+    judge_back(f, to, value.get("rest") or {}, got["running"], back)
     if "there" in value:
         began, ended, far = value["there"]
         facts["there"] = far_machine = far
         judge_there(f, to, mine, far, options)
         judge_clock(f, to, far, began, ended)
-        judge_disk(f, to, far, cargo["bytes"])
+        judge_disk(f, to, far, cargo["need"])
         judge_plugins(f, to, mine, far, value.get("used") or {})
         for name, why in (far.get("unread") or {}).items():
-            if name in ("identity", "policy", "disk", "daemon", "move_v", "trust", "config"):
-                f.refuse("there", "%s could not say its %s: %s" % (to, name.replace("_", " "), why) + end_of(why))
+            needed = name in ("identity", "policy", "disk", "daemon", "move_v", "trust", "config")
+            (f.refuse if needed else f.warn)("there", "%s could not say its %s: %s" % (to, name.replace("_", " "), why) + end_of(why))
     if "used" in value:
         use = value["used"]
         facts["used"] = {k: use[k] for k in ("commands", "read", "total", "whole")}
@@ -1359,6 +1397,7 @@ def cargo_of(plan):
     left = [str(x.get("text") or x.get("path") or x) if isinstance(x, dict) else str(x) for x in plan.get("left") or ()]
     return {"bytes": total, "files": sum(i["files"] for i in items),
             "items": sorted(items, key=lambda i: -i["bytes"]), "left": left, "large": plan.get("large") or [],
+            "need": plan.get("need") if isinstance(plan.get("need"), dict) else {},
             "seconds": plan.get("seconds") if isinstance(plan.get("seconds"), (int, float)) else None}
 
 
@@ -1408,8 +1447,8 @@ def again(session, op, link, parts):
         for name, why in (far.get("unread") or {}).items():
             if name in ("policy", "disk", "daemon"):
                 f.refuse("there", "%s could not say its %s: %s" % (to, name, why) + end_of(why))
-        judge_policy(f, to, far, options_of(got["rest"][1] if got["rest"][0] == "ok" else None).get("permission_mode") or "")
-        judge_disk(f, to, far, 0, left=DISK_LEFT_AGAIN)
+        judge_policy(f, to, far, options_of(got["rest"][1] if got["rest"][0] == "ok" else None).get("permission_mode"))
+        judge_disk(f, to, far, {}, left=DISK_LEFT_AGAIN)
         if far.get("daemon") is False:
             f.refuse("daemon", "The sminos daemon on %s no longer runs." % to)
     return f.refusals
@@ -1443,7 +1482,7 @@ def words(report):
                 ("%s (%s)" % (path, size(n)) for path, n, _ in cargo["large"]), 5))
         if cargo["seconds"]:
             out.append("Most of it is copied while the session works on, in about %s." % span(cargo["seconds"]))
-    stays = list(cargo["left"]) + commands_left(facts.get("rest"), facts["from"])
+    stays = list(cargo["left"]) + commands_left(facts.get("running"))
     if stays:
         out += ["", "Stays on %s:" % facts["from"]] + ["  - " + s for s in stays[:LISTED]]
         if len(stays) > LISTED:
@@ -1467,15 +1506,13 @@ def from_here(text, to):
     return re.sub(r"\bhere\b", "there", text)
 
 
-def commands_left(rest, machine):
-    """The commands that go on running at the source, as the loops' owners named them."""
-    commands = rest.get("commands") if isinstance(rest, dict) else None
-    out = []
-    for c in commands or ():
-        text = str(c.get("description") or c.get("command") or c.get("id") or "") if isinstance(c, dict) else str(c)
-        if text:
-            out.append("a running command, followed from there: %s" % " ".join(text.split())[:100])
-    return out
+def command_name(c):
+    return " ".join(str(c.get("description") or c.get("command") or c.get("task") or "").split())[:100]
+
+
+def commands_left(running):
+    """The commands that go on running at the source (rest.running), as the loops' owners named them."""
+    return ["a running command, followed from there: %s" % command_name(c) for c in (running or {}).get("commands") or ()]
 
 
 def size(n, unit=None):
