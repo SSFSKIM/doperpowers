@@ -263,7 +263,7 @@ def walk(unit, root, unread=None):
     """{rel: (kind letter, stat or link target)} of what a unit holds under `root` now. A path that goes away while it
     is read is not there; what cannot be looked at is named in `unread`, and refuses for a caller that gives no such list:
     it is not nothing. The root itself is not an entry; for a `file` unit it is the entry "". A tree's root that is a link
-    or a file holds nothing of the unit: it is not followed."""
+    or a file cannot be looked at as one: it is not followed."""
     out = {}
 
     def closed(rel, e):
@@ -294,6 +294,8 @@ def walk(unit, root, unread=None):
         return out
     top = look_at(root)
     todo = [""] if top and top[0] == "d" else []
+    if top and not todo:
+        closed("", NotADirectoryError(errno.ENOTDIR, "is a link or a file, and no folder"))
     while todo:
         base = todo.pop()
         try:

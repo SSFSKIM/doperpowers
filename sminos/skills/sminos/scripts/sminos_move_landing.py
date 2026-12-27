@@ -160,6 +160,8 @@ class Here:
         self.found = walk(unit, unit["path"], self.unread) if self.there else {}
         root = look_at(unit["path"]) if unit["shape"] == "tree" else None
         self.odd = root is not None and root[0] != "d"   # a link or a file where the folder would be: not followed
+        if self.odd:
+            self.unread = []
         self.ids = {}
         self.loose = set()
 
@@ -1103,14 +1105,14 @@ class Landing:
                     self.set_aside(unit["path"], self.staged(unit, ""))
                     for rel in list(idx):
                         self.note(key, rel, None)
-                else:
+                elif top:
                     self.beside(unit, idx)
             for rel, found in walk(unit, self.staged(unit, "")).items():
                 if rel not in idx:
                     continue
                 e, where = idx[rel]
                 path = self.staged(unit, rel)
-                if found[0] == "d" or where == "s" and tells(found, e):
+                if found[0] == e[0] == "d" or where == "s" and tells(found, e):
                     continue
                 if where == "s" and unchanged(path, found, e):   # the renames there and back moved its change time
                     self.settle_file(unit, rel, e[1], e[3], e[4], e[5])
@@ -1122,6 +1124,21 @@ class Landing:
             if unit["kind"] == "gitdir" and lexists(unit["stage"] + "-index"):
                 self.staged_since(unit)
         self.end()
+
+    def clear_way(self, path, stood):
+        """A link or a file that took the place of a folder above `path`, in a unit of the move, is kept as it is: a step is
+        not undone through it. False where it is what `stood` there, {path: where it was moved to}, and is back: then the
+        step is undone already."""
+        for unit in self.meta["units"].values():
+            if unit["shape"] == "tree" and unit["rule"] != "theirs" and path.startswith(unit["path"] + "/"):
+                rel = os.path.relpath(path, unit["path"])
+                for up in [""] + sorted(ups(rel)):
+                    spot = at(unit["path"], up)
+                    if (look_at(spot) or "d")[0] != "d":
+                        if spot in stood and not lexists(stood[spot]):
+                            return False
+                        self.set_aside(spot, spot)
+        return True
 
     def beside(self, unit, idx):
         """Everything in the stage of a folder that the copy did not bring, what a copy would pass over included: a
@@ -1166,7 +1183,8 @@ class Landing:
     def cut_back(self, unit, idx, was):
         """The conversation's files that stood here already, equal to what came, and that a start wrote on or added to. One
         it only wrote on ends where it did. Another goes, whole: the other machine has what it was."""
-        for rel, found in walk(unit, unit["path"]).items():
+        root = look_at(unit["path"])
+        for rel, found in walk(unit, unit["path"]).items() if root and root[0] == "d" else ():
             e, where = idx.get(rel, (None, None))
             path = at(unit["path"], rel)
             if found[0] == "d" or rel in was or not spoken(unit, rel) or where == "p" and unchanged(path, found, e):
@@ -1376,7 +1394,8 @@ def undo(op, aside):
                 os.utime(op[1], ns=(time.time_ns(), op[2]))
     elif kind == "mode":
         with contextlib.suppress(FileNotFoundError):
-            os.chmod(op[1], op[2] | 0o700)
+            if not os.path.islink(op[1]):
+                os.chmod(op[1], op[2] | 0o700)
     elif kind == "ref":
         # Only what this move did, and what nobody took up since: another checkout may be on the branch by now.
         _, repo, name, new, old, by, places = op
@@ -1387,7 +1406,7 @@ def undo(op, aside):
                 gitside.git(repo, "update-ref", "-d", name, new)
     elif kind == "chmod":
         with contextlib.suppress(FileNotFoundError):
-            if stat.S_IMODE(os.lstat(op[1]).st_mode) == op[3]:
+            if stat.S_IMODE(os.lstat(op[1]).st_mode) == op[3] and not os.path.islink(op[1]):
                 os.chmod(op[1], op[2])
     elif kind == "config":
         # A branch another checkout is on by now keeps what was set of it.
@@ -1505,13 +1524,15 @@ def unplace(l):
     l.meta["gen"] = secrets.token_hex(8)
     with contextlib.suppress(OSError):
         l.save("placing")
-    for _, _, spare in steps["spare"]:
+    for _, _, spare in [] if steps.get("undone") else steps["spare"]:
         remove(spare)   # a copy: the thing itself goes back to its place
+    stood = {step[2]: step[3] for step in steps["ops"] if step[0] == "swap" and step[3]}
     for i, step in reversed([] if steps.get("undone") else list(enumerate(steps["ops"]))):
         if step[0] == "config" and i not in steps["set"]:
             continue
         try:
-            undo(step, l.set_aside)
+            if step[0] in ("ref", "config") or l.clear_way(step[2] if step[0] == "swap" else step[1], stood):
+                undo(step, l.set_aside)
         except (OSError, Refused) as e:
             failed.append(str(e))
     try:
@@ -1563,7 +1584,7 @@ def verify(op):
         before = len(wrong)
         unread = []
         idx, found, held_here, known = l.load(key), walk(unit, unit["path"], unread), set(kept.get(key, ())), {}
-        wrong += [[at(unit["path"], rel), "cannot be looked at"] for rel in unread]
+        wrong += [[at(unit["path"], rel), "cannot be looked at"] for rel in unread if unit["rule"] != "theirs"]
         if digest({r: e for r, (e, _) in idx.items()}) != expect["digests"][key][1]:
             wrong.append([unit["path"], "the record of what came is not the source's"])
         for rel, (e, _) in idx.items():
