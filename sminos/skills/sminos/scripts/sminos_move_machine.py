@@ -176,7 +176,7 @@ def shell(got):
 
 def ends_with_login(proc="/proc", kept="/var/lib/systemd/linger"):
     """Whether the sminos daemon here, a unit of the user's on Linux, stops with the user's last login. None: there is none, or it runs
-    otherwise."""
+    otherwise. What cannot be read raises: it is no word that all is well."""
     if not sys.platform.startswith("linux"):
         return None
     try:
@@ -184,7 +184,7 @@ def ends_with_login(proc="/proc", kept="/var/lib/systemd/linger"):
             pid = re.match(r"pid (\d+)", f.read(100)).group(1)
         with open(os.path.join(proc, pid, "cgroup")) as f:
             groups = f.read()
-    except (OSError, AttributeError):
+    except (FileNotFoundError, ProcessLookupError, AttributeError):
         return None
     if "/user@%d.service/" % os.getuid() not in groups:
         return None

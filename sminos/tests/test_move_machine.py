@@ -157,6 +157,10 @@ class Login(Rig):
             self.assertIsNone(ask(), "no daemon")
             self.write("s/daemon/run.lock", "pid 41 since then\n")
             self.assertIsNone(ask())
+            os.makedirs(os.path.join(proc, "41", "cgroup"))   # there, and not to be read
+            with self.assertRaises(OSError):
+                ask()
+            os.rmdir(os.path.join(proc, "41", "cgroup"))
             self.write("proc/41/cgroup", "0::/system.slice/ssh.service\n")
             self.assertIsNone(ask(), "it is no unit of the user's")
             self.write("proc/41/cgroup", "0::/user.slice/user-%d.slice/user@%d.service/app.slice/x.service\n" % (os.getuid(), os.getuid()))

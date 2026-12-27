@@ -23,7 +23,10 @@ import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from 
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
+import re
+import shlex
 import shutil
+import subprocess
 import sys
 import time
 import types
@@ -127,6 +130,13 @@ class Scan(Machine):
         self.assertEqual((list(use["mcp"]), use["whole"], use["read"]), (["plan"], True, use["total"]))
         self.assertEqual(check.leaned_on(use)["hosts"], ["alpha", "gamma", "beta"])   # longago is no loss
         self.assertEqual(check.leaned_on(use)["tools"], ["ssh"], "not gh, which it never ran")
+        self.assertEqual(use["models"], {})
+        said = [{"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)), "message": {
+            "model": model, "role": "assistant", "content": [{"type": "text", "text": 'it says "message":{"model":"quoted"}'}]}}
+            for model, at in (("star", 1000), ("sun", 2000), ("star", 3000), ("<synthetic>", 4000))]
+        self.transcript(said, "s", "subagents", "agent-e.jsonl")
+        self.assertEqual({m: at for m, (_, at) in check.used("s", 9, main)["models"].items()}, {"star": 3000.0, "sun": 2000.0},
+                         "of an agent that called neither Bash nor an MCP server too")
         self.assertFalse(check.used("s", 0, main)["whole"])
         self.assertEqual(check.used("s", 9, "")["commands"], 0)
 
@@ -670,7 +680,7 @@ class Check(Stands):
         path = os.path.join(os.environ["HOME"], ".claude", "projects", "-w", self.sid + ".jsonl")
         rows = [call("ls"), call("ls")]
         for r, model in zip(rows, ("star", "claude-opus-9")):
-            r["message"]["model"] = model
+            r["message"] = {"model": model, **r["message"]}
         with open(path, "a") as f:
             f.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in rows)
         direct = {"at": "x", "state": "answers", "names": None, "why": ""}
@@ -734,6 +744,22 @@ class Check(Stands):
             self.assertIn("`sudo useradd -m -u %d -d %s <name>`" % (os.getuid(), sminos.home_dir()), said[code])
         self.assertIn("(`ssh -t beta 'cd %s && claude'` from here)" % check.short_path(self.root, sminos.home_dir()), said["trust"])
 
+    def test_the_commands_it_suggests_hold_whatever_a_path_is_called(self):
+        home = "/Users/a b"
+        mine = {"home": home, "uid": 501, "mains": {}, "version": "", "rss": 0}
+        paths = [home + "/it's; rm -rf x", home + "/plain", "/srv/$(id)", home]
+        f = check.Findings()
+        check.judge_there(f, "beta", mine, {"os": "linux", "home": "/x", "uid": 501, "trust": dict.fromkeys(paths, False)}, {}, "beta")
+        said = [r["text"] for r in f.refusals]
+        [made] = [re.search(r"`(sudo useradd .*) <name>`", t).group(1) for t in said if "useradd" in t]
+        self.assertEqual(shlex.split(made)[-2:], ["-d", home])
+        for path, text in zip(paths, [t for t in said if "ssh -t" in t]):
+            words = shlex.split(re.search(r"\(`(.*)` from here\)", text).group(1))
+            self.assertEqual(words[:3], ["ssh", "-t", "beta"])
+            got = subprocess.run(["/bin/sh", "-c", words[3].replace("cd ", "printf %s ", 1).replace("&& claude", "")], capture_output=True, text=True,
+                                 env={"HOME": home, "PATH": os.environ["PATH"]}).stdout
+            self.assertEqual((len(words), got), (4, path))
+
     def test_again(self):
         self.assertEqual(check.again(self.sid, "0" * 16, Link(self.answers), self.parts), [])
         self.assertEqual(self.asked[-1]["only"], ["policy", "disk", "daemon", "route", "models"])
@@ -786,6 +812,39 @@ class Check(Stands):
             for state, said in (("checking", []), ("resting", ["home"])):     # a slow machine: waited for while nothing stands still
                 with mock.patch.object(J, "read", return_value={"state": state, "peer": {"machine": "s"}}):
                     self.assertEqual([r["code"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)], said, state)
+
+    def test_the_model_is_asked_for_again_at_the_cut(self):
+        """Lost there meanwhile, or switched to since: what is started again is what the session runs on now."""
+        self.models = {**self.models, "names": ["claude/star-2[1m]", "claude/sun"]}
+        gateway = {**check.route({}, {}), "gateway": True}
+        again = lambda: [r["text"] for r in check.again(self.sid, "0" * 16, Link(self.answers), self.parts)]  # noqa: E731
+        for ours, theirs, model, lost in ((self.models["names"], ["claude/sun"], "star-2", True), (self.models["names"], ["claude/sun"], "sun", False),
+                                          (self.models["names"], ["claude/sun"], "claude-opus-9", False), (["claude/sun"], ["claude/sun"], "star-2", False),
+                                          (None, ["claude/sun"], "star-2", True), (None, ["claude/sun"], "opus", False), (None, None, "star-2", False)):
+            with self.subTest((ours, theirs, model)), mock.patch.object(check.machine, "models", lambda s: {"state": "answers", "at": "x", "names": ours, "why": ""}):
+                self.far = {"models": {"at": "x", "state": "answers", "names": theirs, "why": ""}, "route": gateway}
+                self.parts.rest.facts = lambda s: {"options": {"permission_mode": "auto", "model": model}, "can_rest": True}
+                self.assertEqual(again(), ["The session runs on %s, which beta has no way to." % model] if lost else [])
+
+        def gone(s):
+            raise RuntimeError("its bridge gave no answer")
+        self.far, self.parts.rest.facts = {}, gone
+        self.assertEqual(again(), ["What the session is doing could not be looked at again before the cut: its bridge gave no answer."])
+
+    def test_what_the_other_machine_does_not_say_of_itself_refuses(self):
+        always, at_the_cut = ("disk", "daemon", "route", "models", "shell", "ends_with_login"), ("disk", "daemon", "route", "models")
+        for name in always:
+            for far, says in (({"unread": {name: "it broke"}}, "beta could not say %s: it broke."), ({}, "beta did not say %s.")):
+                with self.subTest((name, far)):
+                    def answers(obj, name=name, far=far):
+                        got = {**self.answers(obj), **far}
+                        got.pop(name, None)
+                        return got
+                    says = says % check.BINDING[name]
+                    link = Link(answers)
+                    report = check.run(self.sid, "beta", link, self.parts, limit=20, back="alpha")
+                    self.assertEqual([r["text"] for r in report["refusals"]], [says])
+                    self.assertEqual([r["text"] for r in check.again(self.sid, "0" * 16, link, self.parts)], [says] if name in at_the_cut else [])
 
     def test_what_this_machine_lets_run_right_before_the_start(self):
         policy = check.sminos.sibling_module("sminos_policy")

@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -79,6 +80,12 @@ NEEDED = {
     "home_there": "what sminos at the other machine is",
     "cargo": "what would come along",
     "gate": "the trial start at the other machine",
+}
+# What a move is judged by of the other machine: what it cannot say of these refuses, with the words it is asked for by.
+BINDING = {
+    "identity": "its name", "config": "its config", "settings": "its settings", "policy": "its policy", "disk": "its disk", "daemon": "its daemon",
+    "move_v": "its move v", "trust": "its trust", "route": "its model route", "models": "whether a model answers there", "shell": "its shell",
+    "ends_with_login": "whether its daemon outlives a login",
 }
 OPTIONAL = {
     "running": "which background commands of the session run",
@@ -355,9 +362,13 @@ def ssh_target(words):
     return (m.group(1) or user, m.group(2)) if m else None
 
 
-def newest_lines(path, until, budget, wanted, block=8 << 20):
+MODEL = re.compile(rb'"message":\{"model":"([^"\\]+)"')   # as the engine's rows have it (2.1.358)
+
+
+def newest_lines(path, until, budget, wanted, block=8 << 20, models=None):
     """The lines of a file holding any of `wanted`, from its end backwards in
-    blocks: (lines, bytes read, whether all of it was read)."""
+    blocks: (lines, bytes read, whether all of it was read). `models` is given
+    {a model's name: the newest line it wrote}."""
     found, read, tail = [], 0, b""
     with open(path, "rb") as f:
         pos = f.seek(0, os.SEEK_END)
@@ -375,6 +386,11 @@ def newest_lines(path, until, budget, wanted, block=8 << 20):
                     tail = data
                     continue
                 tail, data = data[:cut + 1], data[cut + 1:]
+            if models is not None:
+                last = {m.group(1): m.start() for m in MODEL.finditer(data)}
+                for name, at in last.items():
+                    end = data.find(b"\n", at)
+                    models.setdefault(name, data[data.rfind(b"\n", 0, at) + 1:len(data) if end < 0 else end])
             for want in wanted:
                 at = data.find(want)
                 while at >= 0:
@@ -421,13 +437,18 @@ def used(session, seconds=SCAN_S, transcript=None):
         # Main's share is half of the bound, so that a long main conversation does not hide its agents.
         budget = SCAN_BYTES // 2 if i == 0 else SCAN_BYTES - read
         bound = min(until, time.monotonic() + seconds / 2) if i == 0 else until
+        spoke = {}
         try:
-            lines, n, all_of_it = newest_lines(path, bound, budget, (b'"name":"Bash"', b'"name":"mcp__'))
+            lines, n, all_of_it = newest_lines(path, bound, budget, (b'"name":"Bash"', b'"name":"mcp__'), models=spoke)
         except OSError:
             whole = False
             continue
         read += n
         whole = whole and all_of_it
+        for name, line in spoke.items():
+            with contextlib.suppress(ValueError, UnicodeDecodeError, AttributeError):
+                if name != b"<synthetic>":   # the engine's own words, no model's
+                    note("models", name.decode(), stamp(json.loads(line).get("timestamp")))
         for line in lines:
             try:
                 row = json.loads(line)
@@ -439,8 +460,6 @@ def used(session, seconds=SCAN_S, transcript=None):
                 if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("id") in seen:
                     continue
                 seen.add(block.get("id"))
-                if row["message"].get("model"):
-                    note("models", str(row["message"]["model"]), at)
                 name = str(block.get("name") or "")
                 if name.startswith("mcp__"):
                     note("mcp", name.split("__")[1], at)
@@ -1202,7 +1221,7 @@ def judge_there(f, to, mine, there_, options, host=""):
         f.refuse("version", "The sminos on %s (%s) is older than this one (%s) and cannot say all that a move is judged by: "
                  "update it." % (to, there_.get("sminos") or "unknown", sminos_version()))
     is_linux = there_.get("os") == "linux"
-    fits = " A user that fits is made there with `sudo useradd -m -u %d -d %s <name>`." % (mine["uid"], mine["home"]) if is_linux else ""
+    fits = " A user that fits is made there with `sudo useradd -m -u %d -d %s <name>`." % (mine["uid"], shlex.quote(mine["home"])) if is_linux else ""
     if there_.get("home") != mine["home"]:
         f.refuse("home", "The home folder is %s here and %s on %s: a session names its files by their whole path.%s" % (
             mine["home"], there_.get("home"), to, fits))
@@ -1220,7 +1239,7 @@ def judge_there(f, to, mine, there_, options, host=""):
         if not yes:
             f.refuse("trust", "Claude Code on %s was not told to trust %s: open it there once, in that folder or its "
                      "repository's main checkout, and say yes%s." % (to, short_path(path, mine["home"]),
-                     " (`ssh -t %s 'cd %s && claude'` from here)" % (host, short_path(mine["mains"].get(path, path), mine["home"]))
+                     " (`ssh -t %s %s` from here)" % (shlex.quote(host), shlex.quote("cd %s && claude" % remote_path(mine["mains"].get(path, path), mine["home"])))
                      if is_linux and host else ""))
     judge_policy(f, to, there_, options.get("permission_mode"))
     here_v, there_v = numbers(mine["version"]), numbers(there_.get("claude"))
@@ -1281,9 +1300,10 @@ def plain_model(name):
     return str(name or "").partition("[")[0].rpartition("/")[2]
 
 
-def judge_models(f, to, there_, mine=None, model=None, used_=()):
+def judge_models(f, to, there_, mine, model=None, used_=()):
     """The model route of that machine. A session that came to one without an answer would be there and never speak again. `mine`: this
-    end's facts, for what its route offers more: a route lists what it adds to Anthropic's models, not always those too."""
+    end's facts, for what its route offers more: a route lists what it adds to Anthropic's models, not always those too. Where this
+    end's list is not known, a model that is no name of Anthropic's (a version in it, so no short name either) has to be on that one's."""
     route_, got = there_.get("route") or {}, there_.get("models")
     if not got:
         return
@@ -1297,11 +1317,11 @@ def judge_models(f, to, there_, mine=None, model=None, used_=()):
         f.warn("model-route", "Whether a model answers a session on %s was not tried: %s." % (to, got["why"]))
     elif got["names"] is None and route_.get("gateway"):
         f.warn("model-route", "%s on %s answers, and does not say which models it has." % (at[0].upper() + at[1:], to))
-    if mine is None:
-        return
-    offered = (mine.get("models") or {}).get("names") or ()
     if got["names"] is None and (route_.get("gateway") or got["state"] != "answers"):
-        offered = ()   # said above, or nothing known of it
+        return   # said above, or nothing known of it
+    offered = (mine.get("models") or {}).get("names")
+    if offered is None:
+        offered = [m for m in (model,) if re.search(r"\d", plain_model(m))]
     lost = {plain_model(m) for m in offered} - {plain_model(m) for m in got["names"] or ()}
     lost = {m for m in lost if not m.startswith("claude-")}
     if plain_model(model) in lost:
@@ -1315,6 +1335,20 @@ def judge_models(f, to, there_, mine=None, model=None, used_=()):
         f.warn("model-route", "Model requests of a session on %s go through %s: it stands still whenever %s." % (
             to, "this machine" if route_.get("is_here") else via, "this machine is off, asleep or cut off" if route_.get("is_here") else
             "that machine is off or cannot be reached"))
+
+
+def judge_unread(f, to, there_, asked, binding=tuple(BINDING)):
+    """What that machine could not say. Of what a move is judged by (`binding`) it refuses; so does one of `asked` that is
+    in its answer in no way, unless its sminos is another one, which is said."""
+    unread = there_.get("unread") or {}
+    for name, why in unread.items():
+        (f.refuse if name in binding else f.warn)("there", "%s could not say %s: %s" % (
+            to, BINDING.get(name) or "its " + name.replace("_", " "), why) + end_of(why))
+    if any(r["code"] == "version" for r in f.refusals):
+        return
+    for name in asked:
+        if name not in there_ and name not in unread:
+            f.refuse("there", "%s did not say %s." % (to, BINDING[name]))
 
 
 def judge_memory(f, to, there_, rss):
@@ -1578,9 +1612,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
         if bare_:
             f.warn("set-up", "`devenv up` has not run on %s for %s: what building and running it takes may be missing there." % (to, some(bare_)))
             f.differ("`devenv up` has not run here for: %s." % some(bare_))
-        for name, why in (far.get("unread") or {}).items():
-            needed = name in ("identity", "policy", "disk", "daemon", "move_v", "trust", "config")
-            (f.refuse if needed else f.warn)("there", "%s could not say its %s: %s" % (to, name.replace("_", " "), why) + end_of(why))
+        judge_unread(f, to, far, ("disk", "daemon", "route", "models", "shell", "ends_with_login"))
     if "used" in value:
         use = value["used"]
         facts["used"] = {k: use[k] for k in ("commands", "read", "total", "whole")}
@@ -1632,7 +1664,7 @@ def again(session, op, link, parts):
     """What must be true once more at the cut, as refusals alone: the
     session's owners, access, lane and openness (home.check), and that the other
     machine still takes it, by the facts as they are now (home.check_there) and in
-    the mode it is in now, has a model that answers, and has room for what is still written. Asked first as
+    the mode it is in now, has a model that answers and the one the session runs on now, and has room for what is still written. Asked first as
     the move begins, while the session works on and costs nothing by waiting: as
     long as the check itself, then, since a machine short of memory was measured
     to take half a minute for a new connection alone."""
@@ -1656,10 +1688,11 @@ def again(session, op, link, parts):
     looks.start("home_there", home_there)
     looks.start("there", lambda: insisted(link, {"only": ["policy", "disk", "daemon", "route", "models"]}, looks))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
+    looks.start("own_models", lambda: machine.models(machine.settings(sminos.config_dir({}))[0]))
     got = looks.settle()
     for name, state in got.items():
-        if name == "rest":
-            continue   # for the mode alone, which the other machine judges itself before it starts anything (may_run)
+        if name == "own_models":
+            continue   # judge_models does without
         if name == "home_there" and got["home"][0] != "ok":
             continue   # it rests on that one, which is said
         if state[0] == "missing":
@@ -1674,12 +1707,11 @@ def again(session, op, link, parts):
         f.fold("home_there", got["home_there"][1])
     if got["there"][0] == "ok":
         far = got["there"][1]
-        for name, why in (far.get("unread") or {}).items():
-            if name in ("policy", "disk", "daemon"):
-                f.refuse("there", "%s could not say its %s: %s" % (to, name, why) + end_of(why))
-        judge_policy(f, to, far, options_of(got["rest"][1] if got["rest"][0] == "ok" else None).get("permission_mode"))
+        judge_unread(f, to, far, ("disk", "daemon", "route", "models"), ("settings", "policy", "disk", "daemon", "route", "models"))
+        options = options_of(got["rest"][1] if got["rest"][0] == "ok" else None)
+        judge_policy(f, to, far, options.get("permission_mode"))
         judge_disk(f, to, far, {}, left=DISK_LEFT_AGAIN)
-        judge_models(f, to, far)
+        judge_models(f, to, far, {"models": got["own_models"][1] if got["own_models"][0] == "ok" else None}, options.get("model"))
         if far.get("daemon") is False:
             f.refuse("daemon", "The sminos daemon on %s no longer runs." % to)
     return f.refusals
@@ -1774,6 +1806,12 @@ def end_of(text):
 
 def short_path(path, home):
     return "~" + path[len(home):] if path == home or path.startswith(home + "/") else path
+
+
+def remote_path(path, home):
+    """A path as a word of a shell there."""
+    short = short_path(path, home)
+    return "~/" + shlex.quote(short[2:]) if short.startswith("~/") else short if short == "~" else shlex.quote(path)
 
 
 def numbers(version):
