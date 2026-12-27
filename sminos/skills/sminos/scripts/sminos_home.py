@@ -686,7 +686,7 @@ def hold(session, op, to):
             "machine": {"name": str(to.get("machine") or ""), "ref": str(to.get("ref") or "")},
             "thread": thread["thread"] if thread else "", "project": project.id if project else "",
             "address": "%s/%s" % (project.name, alias) if alias else "",
-            "started": S.sibling_module("sminos_arrival")._since(peer) if peer else None, **kept,
+            "started": S.sibling_module("sminos_arrival").took_up(peer) if peer else None, **kept,
             **({"before": {k: v for k, v in m.items() if k != "before"}} if m else {})})
         try:
             _barrier(session, thread)
