@@ -75,7 +75,7 @@ class Share(unittest.TestCase):
         self.assertEqual(self.share(100, (2, 1, 30), (2, 0, 30), part=8)[0], [4.5, 3.5])
         self.assertEqual(self.share(100, (2, 1, 30), (2, 8, 30), part=8)[1], [1])
 
-    def test_a_background_job_that_has_run_for_a_while_keeps_what_it_seems_to_need(self):
+    def test_a_job_that_has_run_for_a_while_keeps_what_it_seems_to_need(self):
         with tempfile.TemporaryDirectory() as folder:
             at = pathlib.Path(folder, "3-1")
             at.mkdir()
@@ -84,12 +84,19 @@ class Share(unittest.TestCase):
             a = loop.Attempt(at)
             a.state = "running"
             (at / "use.json").write_text(json.dumps({"cores": 1, "gb": .2, "peak_gb": 1}))
-            for ago, background, peak, kept in ((600, False, 1, 8), (60, True, 1, 8), (600, True, 1.001, 2.01), (600, True, 20, 2.01)):     # settled once
+            for ago, background, peak, kept in ((400, False, 1, 8), (60, True, 1, 8), (600, True, 1.001, 2.01), (600, True, 20, 2.01)):     # settled once
                 (at / "began").write_text(json.dumps({"at": time.time() - ago}))
                 (at / "use.json").write_text(json.dumps({"cores": 1, "gb": .2, "peak_gb": peak}))
                 sub["background"] = a.grant["submission"]["background"] = background
                 self.assertEqual((a.reserve_gb, a.entry(False)["use"]["kept_gb"]), (kept, kept))
             self.assertEqual(loop.Attempt(at).settled, 2.01)
+            (at / "settled.json").unlink()
+            sub["background"] = False
+            (at / "use.json").write_text(json.dumps({"cores": 1, "gb": .2, "peak_gb": 1.5}))
+            (at / "grant.json").write_text(json.dumps({"submission": sub, "reserve_gb": 8}))
+            a = loop.Attempt(at)
+            a.state = "running"
+            self.assertEqual(a.reserve_gb, 5, "more room for one that somebody waits for")
             for whole in (None, 30):            # not to be started twice, or on a machine that cannot move limits
                 (at / "grant.json").write_text(json.dumps({"submission": sub, "reserve_gb": whole}))
                 (at / "settled.json").unlink(missing_ok=True)

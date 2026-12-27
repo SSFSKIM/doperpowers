@@ -566,14 +566,15 @@ class Fleet:
 
     # --- letting go -------------------------------------------------------------------
 
-    def _needed(self, m, held, now):
-        """Why a machine that is on is not idle, or None."""
+    def _needed(self, m, held, now, outputs=True):
+        """Why a machine that is on is not idle, or None. Without `outputs`, those that jobs wait for don't count: a machine that is to be
+        deleted sends them to the coordinator before it goes, and the jobs may wait long for something else, a GPU say."""
         name, load = m["name"], m["load"] or {}
         if self._one(self.CURRENT + "WHERE " + self.ACTIVE + " AND a.machine=?", name):
             return "jobs"
         if any(host == name for host, _ in held):
             return "a workspace that is waited for"
-        if self._waited_output(name):
+        if outputs and self._waited_output(name):
             return "an output that is waited for"
         for r in self._run("SELECT a.grant_body FROM attempts a JOIN jobs j ON j.id=a.job AND j.attempt=a.attempt WHERE "
                            "j.state='granted' AND a.state IN ('granted','preparing')"):
@@ -618,7 +619,7 @@ class Fleet:
             if what != "on" or not ours or change or m["heard"] is None or now - m["heard"] >= wire.UNHEARD_S:
                 continue
             held = self._holds() if held is None else held
-            if self._needed(m, held, now):
+            if self._needed(m, held, now, outputs=not may.get("delete") or (power.get("price") or {}).get("stops") is not False):
                 if power.get("idle") or power.get("handing"):
                     self._power(m, idle=None, handing=False)
                 continue
@@ -740,7 +741,7 @@ class Fleet:
                         self._begin(name, "delete", "asked for", by, dict(yes=True, was="off", force=bool(body.get("force"))))
                     elif self._is(m) != "on" or self._change(name):
                         fail(409, "power", f"{name} is {self._is(m)}.")
-                    elif why := self._needed(m, self._holds(), self.clock()):
+                    elif why := self._needed(m, self._holds(), self.clock(), outputs=how != "delete"):
                         fail(409, "in-use", f"{name} is in use: {why}.")
                     else:
                         self._ask_to_go(m, how, "asked for", by)

@@ -46,7 +46,7 @@ def provisions(profile, projects):
 
 
 def descriptor(name, profile, projects, expires, creator, spot, seed, adopted=False, *,
-               created=None, hourly_price=None, currency=None, creator_project=None):
+               created=None, hourly_price=None, currency=None, creator_project=None, timezone=None):
     """The descriptor's text. `seed` is `file` (the driver delivers the key
     file) or `gce-metadata`; `expires` None means keep (no lease); `adopted`
     marks a machine the driver did not make (§6.5), released at its end."""
@@ -73,7 +73,8 @@ def descriptor(name, profile, projects, expires, creator, spot, seed, adopted=Fa
         pairs += [("DEVCLOUD_MAWS_SECRET", profile.maws_secret),
                   ("DEVCLOUD_MAWS_DELEGATION_ID", profile.delegation_id)]
     for key, value in (("CREATED", created), ("HOURLY_PRICE", hourly_price),
-                       ("CURRENCY", currency), ("CREATOR_PROJECT", creator_project)):
+                       ("CURRENCY", currency), ("CREATOR_PROJECT", creator_project),
+                       ("TIMEZONE", timezone)):
         if value is not None:
             rendered = format(decimal.Decimal(str(value)), "f") if key == "HOURLY_PRICE" else str(value)
             pairs.append((f"DEVCLOUD_{key}", rendered))

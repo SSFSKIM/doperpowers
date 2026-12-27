@@ -73,6 +73,13 @@ class DescriptorTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(descriptor.DescriptorError, key):
                 descriptor.parse(body)
 
+    def test_the_time_zone_is_a_name(self):
+        self.assertIsNone(descriptor.parse(text()).timezone)
+        self.assertEqual(descriptor.parse(text(DEVCLOUD_TIMEZONE="America/Los_Angeles")).timezone,
+                         "America/Los_Angeles")
+        with self.assertRaises(descriptor.DescriptorError):
+            descriptor.parse(text(DEVCLOUD_TIMEZONE="../etc/passwd"))
+
     def test_config_repo_is_https_unless_plain_http_is_allowed(self):
         plain = text(DEVCLOUD_CONFIG_REPO="http://fixtures:8083/config.git")
         with self.assertRaisesRegex(descriptor.DescriptorError, "https"):

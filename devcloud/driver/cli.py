@@ -8,6 +8,7 @@
   devcloud vm owned-by <tag|short>...
   devcloud vm info [--within <seconds>] <name>...
   devcloud vm ssh <name> [--root] [-- command...]
+  devcloud vm compare <name>
   devcloud vm lease <name> <duration|keep>
   devcloud vm owner <name> <thread>
   devcloud vm down <name> [--force]
@@ -25,7 +26,7 @@ import os
 import signal
 import sys
 
-from . import adopt, conformance, images, info, ops, owned, owner, reaper, up
+from . import adopt, compare, conformance, images, info, ops, owned, owner, reaper, up
 from .context import Context, Paths
 from .errors import FAILED, NOT_DRIVER, USAGE, DriverError
 
@@ -90,6 +91,8 @@ def parser():
                        description="One argument after -- is a shell line as given; several are quoted as words.")
     p.add_argument("name")
     p.add_argument("--root", action="store_true")
+    p = sub.add_parser("compare", help="whether a Claude Code session on a host loads what one on this Mac does")
+    p.add_argument("name")
     p = sub.add_parser("lease", help="set a host's lease end to now + duration, or keep it without one")
     p.add_argument("name")
     p.add_argument("duration")
@@ -130,6 +133,8 @@ def _dispatch(ctx, args, command):
         return info.run(ctx, args.names, args.within)
     if args.command == "ssh":
         return ops.ssh(ctx, args.name, root=args.root, command=command)
+    if args.command == "compare":
+        return compare.run(ctx, args.name)
     if args.command == "lease":
         return ops.lease(ctx, args.name, args.duration)
     if args.command == "owner":

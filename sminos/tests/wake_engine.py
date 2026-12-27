@@ -53,7 +53,8 @@ state directory, where sminos does not look); `fail-before-start`;
 shorts it names, every one when empty); `late-inbox` and `late-process`
 (seconds); `process-gate` (a launch's process, started, writes nothing and does not listen until the file
 is removed, as `late-process` but for no set time; read at the launch, so a later launch with the file gone is
-not held); `agents-fail`; `no-banner` (seconds the launch sleeps, its
+not held); `taken-spare` (seconds: the session's process is a waiting one the engine takes for it, whose record and
+job go by its first session id for so long, as on a loaded machine); `agents-fail`; `no-banner` (seconds the launch sleeps, its
 process started, before it exits with nothing printed); `barrier` (each
 launch waits until the file is removed; `launches` counts those entered);
 `no-reply`, `reply-delay` (seconds), `reply-reversed` (two frames' whole
@@ -487,7 +488,7 @@ def start(sid, flags, run_with, cwd, path, message, row, note, defaults=False):
     spec = {"sid": sid, "short": short, "cwd": row["cwd"], "name": name, "nameSource": source,
             "mode": mode_of(run_with, defaults), "model": model_of(run_with, defaults), "transcript": path,
             "message": message, "late_inbox": seconds("late-inbox"), "late_process": seconds("late-process"),
-            "process_gate": switch("process-gate") is not None, "bridge": switch("bridge") is not None,
+            "process_gate": switch("process-gate") is not None, "taken_spare": seconds("taken-spare"), "bridge": switch("bridge") is not None,
             "state": state()}
     spec_path = os.path.join(state(), "spec-%s.json" % uuid.uuid4().hex[:8])
     write_json(spec_path, spec)
@@ -503,7 +504,7 @@ def start(sid, flags, run_with, cwd, path, message, row, note, defaults=False):
         f.write(spec_path)
     # The banner once the process is ready (E18): its record, its job's pid and its inbox listening; a late
     # switch breaks that order on purpose (late-inbox: the record only; late-process: nothing).
-    stage = None if spec["late_process"] or spec["process_gate"] else ("record" if spec["late_inbox"] else "inbox")
+    stage = None if spec["late_process"] or spec["process_gate"] or spec["taken_spare"] else ("record" if spec["late_inbox"] else "inbox")
     if stage:
         mark = os.path.join(state(), "ready", "%d.%s" % (proc.pid, stage))
         end = time.monotonic() + 15
@@ -642,6 +643,12 @@ class Helper:
             end = time.monotonic() + 120
             while switch("process-gate", self.st) is not None and time.monotonic() < end:
                 time.sleep(0.01)
+        if self.spec.get("taken_spare"):
+            job, first = os.path.join(self.st, "jobs", self.spec["short"] + ".json"), {"sessionId": str(uuid.uuid4())}
+            write_json(self.record, {"pid": self.pid, "cwd": self.spec["cwd"], "kind": "bg", "jobId": self.spec["short"], **first})
+            write_json(job, {**read_json(job), **first})
+            time.sleep(self.spec["taken_spare"])
+            write_json(job, {**read_json(job), "sessionId": self.sid})
         write_json(self.record, {"pid": self.pid, "sessionId": self.sid, "cwd": self.spec["cwd"], "kind": "bg",
                                  "name": self.spec["name"], "nameSource": self.spec["nameSource"],
                                  "messagingSocketPath": self.sock, "status": "idle", "jobId": self.spec["short"],

@@ -123,8 +123,9 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
 
 `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
-a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less for a background job that had
-run for three minutes: half as much again as its peak until then, settled once. A grant that keeps the whole limit is never lessened.
+a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less, settled once, for a job that had
+run for a while: a background one for three minutes, then half as much again as its peak until then; any other for eight, then twice
+its peak and 2 GB. A grant that keeps the whole limit is never lessened.
 
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
 "gpu_gb", "log_bytes"}`. `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),
@@ -340,7 +341,8 @@ is committed before the first request, a machine has at most one open, and it st
   `kept_until` is when the last of those left behind runs out, and the machine is not deleted before.
 - **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, less than half a
   processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
-  one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping.
+  one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping. An output that a queued job needs keeps no
+  machine that is to be deleted, idle or by hand: it is sent away before the runner's yes, and the job may wait for hours for something else.
 - **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
   `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
   the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,

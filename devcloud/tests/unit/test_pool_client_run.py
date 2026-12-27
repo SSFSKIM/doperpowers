@@ -324,6 +324,7 @@ class RunTest(ClientBase):
         for name in (signal.SIGTERM, signal.SIGINT):
             command = self.command("run", "--", "sleep 100")
             self.assertEqual(command.stdout.readline(), "abc\n")
+            time.sleep(.3)          # it notes how far it has shown the log after it has shown it
             command.send_signal(name)
             _, err = command.communicate(timeout=20)
             number = max(self.pool.jobs)

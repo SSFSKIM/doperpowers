@@ -35,11 +35,18 @@ checks and prices any of them. A host is x86-64 unless its type is Arm
 its default branch, so work that exists only in this checkout never
 reaches it: commit and push it to a branch, then name the branch,
 `--project owner/repo@<branch>`. The boot sets each project up through its
-`devenv/`; a repository without one needs it first (`devcloud:devenv`
-writes it). A VM runs until `devcloud vm down`: it is usually made for
+`devenv/`; a repository without one is cloned and nothing more
+(`devcloud:devenv` writes one). A VM runs until `devcloud vm down`: it is usually made for
 sustained work, so it is kept by default. Give it `--ttl` when the work
 has a known end (a test matrix, a soak), so it deletes itself even if
 nobody downs it.
+
+A session there is meant to load what one on this Mac does. `up` ends by
+comparing the two, and `devcloud vm compare <name>` does it at any time:
+a line it prints as a difference nothing explains (a tool, a plugin, a
+program) is something the thread there will lack. What is meant to
+differ, and why, is in the person's profile
+(`~/.claude/devcloud/compare.toml`).
 
 ## What needs the person's yes
 

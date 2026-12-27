@@ -168,18 +168,27 @@ class Stop(Rig):
         self.assertEqual([(w["id"], w["state"]) for w in got["waits_for"]], [("a1", "writing")])
 
     def test_a_row_written_after_the_answer_refuses_the_stop(self):
-        answered = R.state
+        """The answer is true of what lies on disk, or it is asked for again; what the engine only adds on the way changes nothing."""
+        ask, late = self.ask, []
 
-        def late(*a, **k):
-            rest = answered(*a, **k)
-            for x in rest["loops"]:
-                x["disk_row"] = None
-            return rest
-        with mock.patch.object(R, "state", late), mock.patch.object(R, "_last", side_effect=["r1", "r2", "r1", "r3"]):
-            with self.assertRaisesRegex(R.Refused, "loop .* wrote after"):
-                R.stop(self.session, self.op)
-        self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
-        self.assertFalse(os.path.exists(R._note_path(self.op)))
+        def asked(session, op, body, wait_ms=0):
+            got = ask(session, op, body)
+            if "sealMs" in body:
+                for r in late:
+                    self.write(self.agent, r)
+            return got
+        with mock.patch.object(R, "ask", asked):
+            for r in (row("user"), {"type": "attachment", "uuid": "u1", "attachment": {"type": "queued_command", "prompt": "yes"}},
+                      {"type": "system", "uuid": "u2", "subtype": "compact_boundary"}):
+                late[:] = [r]
+                with self.assertRaisesRegex(R.Refused, "loop a1 wrote after"):
+                    R.stop(self.session, self.op)
+                self.assertNotEqual(R._stat(self.engine.pid)[:1], "T")
+                self.assertFalse(os.path.exists(R._note_path(self.op)))
+                R._SEEN.clear()
+                self.assertTrue(R.state(self.session, self.op)["at_rest"])    # seen now, though the module does not name it
+            late[:] = [{"type": "attachment", "uuid": "u3", "attachment": {"type": "output_style"}}]
+            self.assertTrue(R.stop(self.session, self.op)["stopped"])
 
     def test_a_supervisor_that_does_not_stop_the_job_leaves_the_session_running(self):
         self.during_stop = lambda: 1
@@ -290,24 +299,25 @@ class Stop(Rig):
         self.write(path, [{"text": "given before", "at": 500}, {"text": "late", "at": 1500}])
         self.assertEqual(R.stop(self.session, self.op)["rest"]["caught"], [{"text": "late", "at": 1500}])
 
-    def test_what_a_row_brought_to_its_loop_after_the_answer_is_read_and_nothing_else_is(self):
-        """A loop on its way to its next request goes on taking in what the engine had for it until the freeze."""
-        ask = self.ask
-        owed = [{"loop": "a1", "kind": "report", "text": "B is done", "from": "a2"}, {"loop": "a1", "kind": "message", "text": "yes"},
-                {"loop": "a1", "kind": "message", "text": "no"}, {"loop": "a1", "kind": "message", "text": "no"},
-                {"loop": "a1", "kind": "event", "text": "tick", "from": "m1"}, {"loop": "a1", "kind": "notice", "text": "ended", "from": "m1"},
-                {"loop": "main", "kind": "notice", "text": "ended", "from": "b7"}]
+    def test_a_transcript_that_cannot_be_read_any_more_refuses_the_stop(self):
+        real = R._talk
+        with mock.patch.object(R, "_talk", lambda path, kinds: iter(()) if R._stat(self.engine.pid)[:1] == "T" else real(path, kinds)):
+            with self.assertRaisesRegex(R.Refused, "wrote after"):
+                R.stop(self.session, self.op)
 
-        def asked(*a, **k):
-            got = ask(*a, **k)
-            for r in ({"type": "attachment", "uuid": "u1", "attachment": {"type": "queued_command", "prompt": '<agent-message from="a2">B is done, yes</agent-message>'}},
-                      {"type": "attachment", "uuid": "u2", "attachment": {"type": "queued_command", "prompt": "no", "shown": "no"}},
-                      {"type": "attachment", "uuid": "u3", "attachment": {"type": "queued_command", "prompt": "<task-notification><task-id>m1</task-id><event>1</event></task-notification>"}},
-                      {"type": "queue-operation", "operation": "enqueue", "content": "<task-id>b7</task-id>"}):
-                self.write(self.agent, r)
-            return {**got, "unread": owed}
-        with mock.patch.object(R, "ask", asked):
-            self.assertEqual(R.stop(self.session, self.op)["rest"]["unread"], [owed[1], owed[3], owed[5], owed[6]])
+    def test_a_row_written_as_the_answer_came_is_none_it_names(self):
+        """The module names no row of a loop it has not seen write: what was there before the question counts, not what came with the answer."""
+        ask = self.ask
+
+        def asked(session, op, body, wait_ms=0):
+            got = ask(session, op, body)
+            for x in got["loops"]:
+                x.pop("lastRow")
+            if "sealMs" in body:
+                self.write(self.agent, row("user"))
+            return got
+        with mock.patch.object(R, "ask", asked), self.assertRaisesRegex(R.Refused, "loop a1 wrote after"):
+            R.stop(self.session, self.op)
 
     def test_a_pid_taken_by_another_process_gets_no_signal(self):
         with mock.patch.object(os, "kill") as kill:

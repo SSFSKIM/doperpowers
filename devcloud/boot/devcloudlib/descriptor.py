@@ -22,7 +22,8 @@ OPTIONAL = ("DEVCLOUD_TS_SECRET", "DEVCLOUD_TS_AUTHKEY_FILE", "DEVCLOUD_CONFIG_B
             # a spot VM; MAWS's provisioning code and its delegation (P5 O14).
             "DEVCLOUD_EXPIRES", "DEVCLOUD_CREATOR", "DEVCLOUD_INBOUND", "DEVCLOUD_ADOPTED",
             "DEVCLOUD_SPOT", "DEVCLOUD_MAWS_SECRET", "DEVCLOUD_MAWS_DELEGATION_ID",
-            "DEVCLOUD_CREATED", "DEVCLOUD_HOURLY_PRICE", "DEVCLOUD_CURRENCY", "DEVCLOUD_CREATOR_PROJECT")
+            "DEVCLOUD_CREATED", "DEVCLOUD_HOURLY_PRICE", "DEVCLOUD_CURRENCY", "DEVCLOUD_CREATOR_PROJECT",
+            "DEVCLOUD_TIMEZONE")
 
 _HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 _PROJECT = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?(?:@\S+)?\Z")
@@ -33,6 +34,7 @@ RETIRED = {"DEVCLOUD_SMINOS_SECRET": "the desk's v1 provisioning key, which enro
                                      "refuses DX2, and a host's enrollment is its MAWS endpoint's"}
 # A sminos tag a lease warning can reach: @alias, @alias#short, @short, @project/alias.
 _CREATOR = re.compile(r"@[A-Za-z0-9][A-Za-z0-9._/-]*(?:#[0-9a-f]+)?\Z")
+_ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}\Z")
 _UNIX = re.compile(r"[0-9]{1,12}\Z")
 # A delegation's id in the org state (RL5): public, so the descriptor carries the value.
 _DELEGATION_ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -70,6 +72,7 @@ class Descriptor:
     hourly_price: float | None = None
     currency: str | None = None
     creator_project: str | None = None   # that thread's project, by name or id: where a notice goes on to
+    timezone: str | None = None      # the zone of the Mac that made it, before the profile's TZ
     ignored: tuple = ()              # the RETIRED keys it named, ignored
 
     @property
@@ -147,13 +150,17 @@ def parse(text, allow_http=False):
     if mirror_dir and not mirror_dir.startswith("/"):
         raise DescriptorError("DEVCLOUD_MIRROR_DIR must be an absolute path")
 
+    timezone = values.get("DEVCLOUD_TIMEZONE") or None
+    if timezone and not _ZONE.match(timezone):
+        raise DescriptorError(f"DEVCLOUD_TIMEZONE {timezone!r} is not a time zone's name")
+
     lifecycle = _lifecycle(values, role, tailscale)
     return Descriptor(
         name=name, kind=kind, role=role, tailscale=tailscale, ts_secret=ts_secret, ts_authkey_file=authkey,
         seed_kind=seed_kind, seed_path=seed_path, sm_project=values["DEVCLOUD_SM_PROJECT"],
         config_repo=repo, config_branch=values.get("DEVCLOUD_CONFIG_BRANCH") or "main",
         config_token_secret=token_secret, projects=projects,
-        mirror_dir=mirror_dir, **lifecycle, **_notice(values), ignored=ignored,
+        mirror_dir=mirror_dir, timezone=timezone, **lifecycle, **_notice(values), ignored=ignored,
     )
 
 
