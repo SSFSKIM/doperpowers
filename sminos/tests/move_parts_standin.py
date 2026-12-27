@@ -88,6 +88,18 @@ def tick(w):
                 x["disk"].append(x["settled"])
 
 
+def resumed(w, m):
+    """The session's process ends, long after the move, and an ordinary resume starts the next one: behind a gate that was
+    opened, that one brings the agents back once more unless the gate was told that the move is over."""
+    x = w[m]
+    event(w, m, "closed")
+    w["ids"] += 1
+    x["proc"] = {"pid": w["ids"], "start": "", "at": time.time(), "short": "resumed", "gated": False, "open": True}
+    event(w, m, "open")
+    if str(x["plan"]).startswith("opened") and w.get("over") != m:
+        w["again"] = True
+
+
 def link_up():
     if os.path.exists(os.path.join(root(), "cut")):
         raise L.NoRoute("the link is cut")

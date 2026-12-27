@@ -337,6 +337,16 @@ class Flags(unittest.TestCase):
             said["outside"] = []
             self.assertTrue(parts.cargo.verify(OP, True)["equal"])
 
+    def test_every_part_the_worker_calls_is_there(self):
+        """By the names it calls them by, in the modules they are bound to, not in a stand-in's."""
+        for name in (*W.SOURCE_CALLS, *W.BRING_UP_CALLS, *W.DESTINATION_CALLS, "rest.noted", "rest._note", "rest.running", "rest.release",
+                     "gate.proof", "gate.revival", "home.marked", "home.owed_again", "home.moved_seen", "check.may_run"):
+            part, _, fn = name.partition(".")
+            if part != "link":
+                with self.subTest(name):
+                    self.assertTrue(callable(getattr(getattr(parts, part), fn) if fn else getattr(parts, part)))
+        self.assertTrue(callable(parts._module("sminos_landing").frame_name))
+
     def test_a_part_that_is_not_there_is_a_refusal(self):
         class odd(metaclass=parts._Part):
             module = "sminos_move_nosuch"
