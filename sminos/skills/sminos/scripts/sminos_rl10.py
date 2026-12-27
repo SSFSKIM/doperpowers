@@ -299,7 +299,9 @@ class Connection:
 # `ledger-name`: its RPC ledger has a name (sminos_rpc.Ledger), on the hello, on every `queried` and `tombstoned` for
 # a device while the ledger can be read, and, to an endpoint whose welcome lists it, in a `{t: 'ledger', name}` frame
 # when it becomes known only after the hello. An sminos without it also uses `failed` for an RPC that may have run.
-CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "moved")
+# `sends-entered`: a `query` of a `send` answered `{submitted: true}` answers what became of it since (sminos_rpc.
+# send_since), so asking again is worth it; its session's bridge child has to be as new.
+CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "moved", "sends-entered")
 
 
 def hello_frame(token, version, policy, ledger=None):

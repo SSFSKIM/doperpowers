@@ -260,7 +260,9 @@ def as_pinned(want, f):
     """`f` as the pinned line knows it: the RPC ledger's name (sminos's
     `ledger-name`, on hello, queried and tombstoned) is taken out only where
     that line says none (the stranger's hello) and `f`'s is a name; a line
-    that states it is held to whole."""
+    that states it is held to whole. So is the hello's `sends-entered`."""
+    if "sends-entered" in (f.get("capabilities") or ()) and "sends-entered" not in want.get("capabilities", ()):
+        f = {**f, "capabilities": [c for c in f["capabilities"] if c != "sends-entered"]}
     if f.get("t") not in ("hello", "queried", "tombstoned") or "ledger" in want \
             or not LEDGER_RE.fullmatch(str(f.get("ledger"))):
         return f
