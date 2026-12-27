@@ -411,8 +411,13 @@ def unread(led, peer, now):
 
 def waiting(session, peer):
     """Whether a message handed over to the process may still be on its way in, its queue row written or not. Of a
-    machine that watches none (`on`) nothing is known."""
-    return os.path.exists(_path(session)) and bool(unread(load(session), peer, time.time()))
+    machine that watches none (`on`) nothing is known. A session that has long sat idle is no answer for one handed over
+    since (_idle)."""
+    if peer is None or not os.path.exists(_path(session)):
+        return False
+    led, now = load(session), time.time()
+    return bool(unread(led, peer, now)) or any(
+        x["proc"] == proc_of(peer) and "lost" not in x and now - x["t1"] < LAG for x in led["sent"])
 
 
 def refusal(led, peer, now, mine=None):

@@ -1636,11 +1636,12 @@ class WhereItStands(Session):
         super().setUp()
         self.t = Thread()
         self.launch, self.rest = "launch-1", True
+        self.record = {"status": "idle", "statusUpdatedAt": 1000}   # the engine's: idle for long
         self.child, self.began = os.getpid(), 0.0   # the scripted endpoint's own pid
 
     def open(self, **kw):
         sub, _ = self.subscribe(standing=lambda: (self.launch, self.rest, self.child),
-                                waits=lambda stands: plane.waits_outside(self.sid, {"startedAt": self.began * 1000}, stands), **kw)
+                                waits=lambda stands: plane.waits_outside(self.sid, dict(self.record, startedAt=self.began * 1000), stands), **kw)
         got = []
         self.take(sub, got, lambda: got)
         return sub, got
@@ -1788,7 +1789,7 @@ class WhereItStands(Session):
         sub, got = self.begin()
         def queue(op, **kw):
             self.line(type="queue-operation", operation=op, sessionId=self.sid, timestamp="2026-12-27T00:00:00.000Z", **kw)
-        was, now = self.after(sub, got, lambda: queue("enqueue", content='"uuid"'))
+        was, now = self.after(sub, got, lambda: queue("enqueue", content='uuid'))
         self.assertEqual(now, {"name": was["name"], "mark": None})
         cold, again = self.open()
         self.assertIsNone(self.said(again)["mark"], "a build reads it too")
@@ -1796,7 +1797,7 @@ class WhereItStands(Session):
         self.take(sub, got)
         self.assertEqual(self.said(got), was, "one an ended process held went with it")
         self.began = 0.0
-        queue("remove", content='"uuid"')
+        queue("remove", content='uuid')
         self.take(cold, again)
         self.assertEqual(self.said(again), was)
         arrival = plane.arrival
