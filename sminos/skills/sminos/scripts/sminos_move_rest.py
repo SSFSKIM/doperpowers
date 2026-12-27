@@ -235,15 +235,11 @@ def _engine_reads(fds):
 # ------------------------------------------------------------------ the session
 
 
-def _record(session):
-    return S.running_now(session)
-
-
 def who(session, wait=P.WAIT_S):
     """(the engine's record, the name of its process) of the process that has the session; None where it is established that none has it.
     Anything between is looked at again and then Unknown: a record that is being written, or that may mean another process."""
     def ask():
-        rec = _record(session)
+        rec = S.running_now(session)
         if rec is None and S.absent_now(session):
             return None
         named = P.of_record(rec) if rec else None

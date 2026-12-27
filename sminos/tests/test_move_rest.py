@@ -56,7 +56,8 @@ class Rig(unittest.TestCase):
                   mock.patch.object(S, "session_config_dir", lambda s: self.dir),
                   mock.patch.object(R, "HELPERS_S", 0.3),
                   mock.patch.object(R, "_transcript", lambda s: self.transcript),
-                  mock.patch.object(R, "_record", lambda s: self.record()),
+                  mock.patch.object(S, "running_now", lambda s: self.record()),
+                  mock.patch.object(S, "absent_now", lambda s: self.engine.poll() is not None),
                   mock.patch.object(R, "ask", self.ask),
                   mock.patch.object(R.subprocess, "run", self.run_)):
             p.start()
