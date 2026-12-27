@@ -465,6 +465,17 @@ class Link(Home):
         with self.assertRaisesRegex(L.NoRoute, "gone: .*; old was not tried any more"):
             L.reach("ref-c", ["gone", "old"], within=0)
 
+    def test_a_kept_connection_is_given_up(self):
+        with mock.patch.dict(os.environ, {"SMINOS_MOVE_SSH": ""}), mock.patch.object(L.subprocess, "run") as ran:
+            with mock.patch.object(J, "folder", lambda: "/s/" + "x" * 90):   # no room for a socket's name: no connection is kept
+                L.Link("b").afresh()
+            ran.assert_not_called()
+            with mock.patch.object(J, "folder", lambda: "/s"):
+                L.Link("b").afresh()
+            argv = ran.call_args[0][0]
+            self.assertIn("ControlPath=/s/cm-%C", argv)
+            self.assertEqual(argv[-4:], ["-O", "stop", "--", "b"])
+
     def test_both_ends_must_speak_one_version(self):
         with self.assertRaisesRegex(J.Refused, "different versions"):
             L.Link("b").call("open", {"v": 0, "op": OP, "session": S, "peer": {}})

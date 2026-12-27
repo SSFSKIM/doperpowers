@@ -79,6 +79,7 @@ class Far:
         self.cond = threading.Condition()
         self.out, self.waiting, self.n, self.held = queue.SimpleQueue(), {}, 0, 0
         self.exc, self.sent, self.heard, self.closing, self.busy = None, 0, time.monotonic(), False, 0
+        self.stuck = False
         self.read, self.writing, self.waited = 0, None, 0   # read here for it; since when a write has not returned; how long it has waited
         self.pool, self.rate = ThreadPoolExecutor(3), rate
         self.threads = [threading.Thread(target=t, daemon=True) for t in (self.writer, self.reader)]
@@ -166,6 +167,7 @@ class Far:
                     self.exc = LinkLost("the other machine has not answered for %d s" % STALL)
                 writing = self.writing
                 if self.waited > STUCK and writing and time.monotonic() - writing > STUCK:
+                    self.stuck = self.exc is None
                     self.exc = self.exc or LinkLost("the connection has carried nothing to the other machine for %d s" % STUCK)
             self.check()
 
@@ -237,6 +239,10 @@ def far_end(link, cancelled=None, progress=None, rate=None):
         if not said["same_home"]:   # D4: everything keeps its path, and transcripts name absolute ones
             raise Refused("the home folder there is %s and here %s, and a session keeps its paths" % (said["home"], os.path.expanduser("~")))
         yield far
+    except LinkLost:
+        if far.stuck:
+            link.afresh()   # what carries nothing for this one would carry nothing for the next
+        raise
     finally:
         far.close()
 

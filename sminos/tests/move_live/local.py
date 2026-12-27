@@ -218,6 +218,10 @@ def cut_ssh(on):
         if rec.get("start"):
             ended += C.end(rec["pid"], rec["start"], 3) != "gone"
         os.unlink(os.path.join(notes, n))
+    for n in os.listdir(C.LIVE):
+        if n.startswith("mx-%s-" % os.path.basename(ROOT)):     # the kept connection, whose process nobody noted
+            ended += subprocess.run(["/usr/bin/ssh", "-o", "ControlPath=" + os.path.join(C.LIVE, n), "-O", "exit", "x"],
+                                    capture_output=True).returncode == 0
     return {"cut_ssh": True, "ended": ended}
 
 

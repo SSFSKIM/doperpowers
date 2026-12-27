@@ -85,6 +85,14 @@ class Link:
             options += ["ControlMaster=auto", "ControlPath=" + socket, "ControlPersist=600"]
         return ["ssh"] + [x for o in options for x in ("-o", o)] + ["--", self.host, command]
 
+    def afresh(self):
+        """The next call opens a connection of its own: the kept one takes no more, and what runs over it runs on."""
+        argv = self.argv("")
+        if any(x.startswith("ControlPath=") for x in argv):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run([*argv[:argv.index("--")], "-O", "stop", "--", self.host], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+
     def _run(self, verb, args, stdin, timeout):
         os.makedirs(J.folder(), mode=0o700, exist_ok=True)
         command = " ".join([FAR, shlex.quote(verb)] + [shlex.quote(a) for a in args])

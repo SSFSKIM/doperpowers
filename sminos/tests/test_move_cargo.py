@@ -2148,6 +2148,7 @@ class Wire(unittest.TestCase):
                     far.post({"do": "put"}, os.urandom(1 << 20), then=lambda _: None)
                     far.drain()
                 self.assertLess(time.monotonic() - began, 5)
+                self.assertTrue(far.stuck)
             finally:
                 far.close()
         far = cargo.Far([sys.executable, "-c", lives % (here, "0")])     # and one that reads is no such thing, however long it is asked nothing
