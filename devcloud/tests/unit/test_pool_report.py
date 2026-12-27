@@ -322,8 +322,20 @@ class Else(Record):
         self.job("one", 3 * H, 4 * H, cores=16, gb=32, peak=(1, 1), name="twice")
         self.assertEqual(self.report()["asked"], [dict(project="example/p", name="build", runs=3, gb=[32, 4])])
 
-    def change(self, machine, what, made, ended, state="done", error=""):
-        self.put("changes", id=next(self.ids) + 1000, machine=machine, what=what, made=T0 + made, ended=T0 + ended, state=state, error=error, step={}, why="")
+    def change(self, machine, what, made, ended, state="done", error="", why=""):
+        self.put("changes", id=next(self.ids) + 1000, machine=machine, what=what, made=T0 + made, ended=T0 + ended, state=state, error=error, step={}, why=why)
+
+    def test_what_was_used_of_what_was_there_and_why_it_was_there(self):
+        self.machine("big-1", on=[(0, H)], kind="big", pool_cores=4, busy_cores=4, load_cores=2, free_gb=48)
+        self.billed("big-1", 0, None)
+        self.samples("big-1", H, 2 * H, pool_cores=16, busy_cores=16, load_cores=9)
+        job = self.job("big-1", 0, 2 * H, name="render")
+        self.change("big-1", "create", 0, M, why=f"for jobs {job}, 999")
+        self.at = T0 + 2 * H
+        found = self.report(end=2 * H)
+        self.assertEqual(found["used"], dict(cores=[6 + 16, 32], gb=[16 + 4, 128]))
+        self.assertEqual(found["made"], [dict(machine="big-1", what="create", at=T0, why=f"for jobs {job}, 999",
+                                              jobs=[dict(job=job, name="render", project="example/p")])])
 
     def test_a_job_that_waited_while_its_machine_came_up(self):
         self.machine("big-1", kind="big")
@@ -391,6 +403,8 @@ class Told(Record):
         self.assertIn("idle: one stood 9h without a job ($18.00)", text)
         self.assertNotIn("failed", text)
         self.assertLessEqual(max(map(len, lines)), 100)
+        self.assertIn("used of the 20h that machines were on: 0% of their processors and 6% of their memory", lines)
+        self.assertEqual(self.text("--since", "1d", "--brief").splitlines(), lines[:lines.index("waiting: 1 of 2 jobs waited over a minute, 30m in all") + 1])
         mine = self.text("--project", "example/p", "--since", "1d")
         self.assertIn("example/p: 2 jobs, 1h of machine time, $2.00", mine)
         self.assertNotIn("$21", mine)

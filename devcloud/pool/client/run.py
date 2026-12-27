@@ -40,7 +40,19 @@ def interruptible():
 def _stop(signum, frame):
     for name in SIGNALS:
         signal.signal(name, signal.SIG_IGN)     # a second one must not cut off what is said about the first
-    sys.unraisablehook = lambda ignored: None   # an object half made where the signal struck is no news
+    sys.unraisablehook = _swallowed
+    raise Left()
+
+
+def _swallowed(ignored):
+    """Python drops what is raised while it clears an object away. A Left that met this is raised again, a moment later; whatever
+    else an object half made where the signal struck may say is no news."""
+    if isinstance(ignored.exc_value, Left):
+        signal.signal(signal.SIGALRM, _raise_left)
+        signal.setitimer(signal.ITIMER_REAL, .01)
+
+
+def _raise_left(signum, frame):
     raise Left()
 
 

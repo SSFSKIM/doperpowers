@@ -28,6 +28,7 @@ from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_
 
 COME_UP_S = 10         # how long a supervisor may take to begin before another is started
 FORGOTTEN = f"what is left of a job is kept for {wire.KEEP_ENDED_S // 86400} days after its end"
+FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
@@ -108,7 +109,8 @@ class Runner:
         self.config = json.loads(pathlib.Path(config_path).read_bytes())
         self.base = pathlib.Path(config_path).resolve().parent
         self.store, self.attempts_at, self.retired_at = self.base / "store", self.base / "store/attempts", self.base / "store/retired"
-        for at in (self.attempts_at, self.retired_at):
+        self.fetched_at = self.store / "fetched"        # outputs of other machines, for the next job that starts from them
+        for at in (self.attempts_at, self.retired_at, self.fetched_at):
             at.mkdir(parents=True, exist_ok=True)
         self.alone = self.take_store()
         self.lock = threading.RLock()       # the attempts' states, the workspaces' holders, the generation
@@ -130,7 +132,7 @@ class Runner:
         self.load, self.crowd = machine.Load(), machine.Crowd() if procs.LINUX else None
         self.cards, self.cards_why, self.owners = [], "", {}
         self.now = {"open": True, "why": "", "busy_cores": 0.0, "people": 0}
-        self.attempts = {}
+        self.attempts, self.fetching = {}, {}
         self.leaving = Leaving(self)
 
     # --- the store ---------------------------------------------------------------
@@ -473,10 +475,51 @@ class Runner:
         if here and (here.at / "out" / path).exists():
             outputs.copy(here.at / "out" / path, tree, path, a.stopped)
             return
+        if machine.disk_free(self.base) < machine.disk_wanted(self.base):       # no room for a second copy
+            return self.fetch(a, given, name, tree, path)
+        with self.from_elsewhere(a, f"{given['job']}-{given['attempt']}-{wire.digest(path)[:16]}") as kept:
+            if not os.path.lexists(kept / path):
+                self.fetch(a, given, name, kept, path)
+            outputs.copy(kept / path, tree, path, a.stopped)
+
+    @contextlib.contextmanager
+    def from_elsewhere(self, a, key):
+        """Where an output of another machine is kept here, `key` naming it, for one job at a time: whoever else wants the same
+        waits and then has it."""
+        with self.lock:
+            turn = self.fetching.setdefault(key, [threading.Lock(), 0])
+            turn[1] += 1
+        try:
+            while not turn[0].acquire(timeout=1):
+                if a.stopped.is_set():
+                    raise Stopped()
+            try:
+                (self.fetched_at / key).mkdir(exist_ok=True)
+                os.utime(self.fetched_at / key)
+                yield self.fetched_at / key
+            finally:
+                turn[0].release()
+        finally:
+            with self.lock:
+                turn[1] -= 1
+                if not turn[1]:
+                    del self.fetching[key]
+
+    def drop_fetched(self, unused_s):
+        """What nobody asked for in that time goes. It is still where it came from."""
+        for at in list(self.fetched_at.iterdir()):
+            with self.lock:
+                if at.name in self.fetching or time.time() - at.lstat().st_mtime < unused_s:
+                    continue
+                gone = self.retired_at / f"fetched-{secrets.token_hex(4)}"
+                os.rename(at, gone)
+            outputs.delete(gone)
+
+    def fetch(self, a, given, name, root, path):
         begun = time.monotonic()
         while True:
             try:
-                outputs.fetch(given["url"], given["ticket"], tree, path, a.stopped)
+                outputs.fetch(given["url"], given["ticket"], root, path, a.stopped)
                 return
             except Refused as error:
                 raise Refused(f"the input {name} cannot be had: {error.why}", error.job_fault) from None
@@ -751,15 +794,23 @@ class Runner:
                     entries.append({"job": job, "attempt": attempt, "not_kept": dict.fromkeys(paths, FORGOTTEN)})
             pool_cores = sum(a.use["cores"] for a in self.attempts.values()
                              if a.state == "running" and not a.asked.get("background"))
-            cards = [{"index": c["index"], "use": round(c["use"], 2), "used_gb": c["used_gb"],
-                      "pool_gb": round(sum(a.gpu_gb for a in self.attempts.values() if a.active and a.grant.get("gpu") == c["index"]), 2)}
-                     for c in self.cards]
+            cards = [self.card(c) for c in self.cards]
             facts = {**self.facts, "gpus": [{k: c[k] for k in ("index", "name", "gb")} for c in self.cards]}
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
                     "now": {**self.now, "pool_cores": round(pool_cores, 2), "free_gb": round(machine.free_gb(), 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
                             "disk_wanted_gb": round(machine.disk_wanted(self.base), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
+
+    def card(self, c):
+        """A card as the coordinator is to see it. The card's own figure is a mean of some time ago, in which a job that has ended
+        since would pass for somebody else's load: where only jobs of the pool are on it, theirs is all there is."""
+        on = [a for a in self.attempts.values() if a.active and a.grant.get("gpu") == c["index"]]
+        pool_gb = sum(a.gpu_gb for a in on)
+        use, used_gb = c["use"], c["used_gb"]
+        if not c.get("others", True):
+            use, used_gb = min(use, sum(a.gpu_use for a in on)), used_gb if on else 0.0
+        return {"index": c["index"], "use": round(use, 2), "used_gb": used_gb, "pool_gb": round(pool_gb, 2)}
 
     def reporting(self):
         pause, down = 0.2, False
@@ -1025,6 +1076,8 @@ class Runner:
                 if figure and same and a.gpu_gb > figure * 1.05 + 0.1:       # alone on the card it takes nothing from anybody
                     say(f"{a.key}: {a.gpu_gb:.1f} GB on the card, its figure is {figure}")
                     record.stop(a.at, "memory")
+            for card in cards:
+                card["others"] = any(self.owner(pid) is None for pid in card["programs"])
             self.cards = cards
 
     def owner(self, pid):
@@ -1076,6 +1129,8 @@ class Runner:
 
     def make_room(self):
         with self.room_lock:
+            if not self.roomy():
+                self.drop_fetched(0)
             for a in sorted(list(self.attempts.values()), key=lambda a: (a.job, a.attempt)):
                 if self.roomy():
                     return
@@ -1110,10 +1165,11 @@ class Runner:
         self.changed(a)
 
     def housekeeping(self):
+        self.drop_fetched(0)        # what a runner that was killed left here may be half of it
         for gone in [*self.retired_at.iterdir(), *(self.base / "ws").glob(".gone-*"), *(self.base / "repos").glob("*/.gone-*")]:
             outputs.delete(gone)
         while True:
-            for work in (login_environment, self.forget, self.make_room, lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
+            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.make_room, lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
                 try:
                     work()
                 except Exception:
