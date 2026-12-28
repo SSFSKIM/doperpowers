@@ -361,7 +361,7 @@ class Follow:
         if state in OVER or state != "queued" and not job.get("machine"):
             return
         news = (state, job.get("machine"), [reason.get(name) for name in ("kind", "machine", "holders")]
-                if state == "queued" else stands(job))
+                if state == "queued" else stands(job) and job["doing"])
         if self.told and state == "running" and not stands(job) and self.told[0][:2] == ("granted", job["machine"]) and now - self.told[1] < SOON_S:
             return              # it went there a moment ago: that it runs is what was to be expected
         if not self.told or self.told[0] != news or state == "queued" and now - self.told[1] > REASON_S:

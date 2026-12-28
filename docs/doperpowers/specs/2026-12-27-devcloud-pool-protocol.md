@@ -109,7 +109,7 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "again": <whether it may be started once more>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "again": <whether it may be started once more>, "elsewhere": <likewise, and another machine could have taken it>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
 "cache": {"url", "token"} where there is a store of compiled files}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
@@ -275,7 +275,7 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output. With status 75 the jobs that
   run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them, and their `doing` begins with
-  "stands still". One that has stood for ten minutes and had run for less than five before ends as `still`, to run again elsewhere, where its grant said `again`.
+  "stands still". One that has stood for ten minutes and had run for less than five before ends as `still`, to run again elsewhere, where its grant said `elsewhere`.
 - `share`: `{"cores", "gb", "gpu_gb", "jobs", "limit_s"}`, each optional: the part of the machine that is the pool's. It is all that the reports tell of it (`facts.share`: `{"jobs", "limit_s"}`), and
   nothing runs `--alone` or `--risky` there. With `limit_s` only jobs whose `--limit` is no longer go there, so that the machine's owner never waits longer than that for it.
   All the pool's jobs together get `cores` processors at most: the runner says so to their slice when it starts.

@@ -22,7 +22,6 @@ DISK_GB = 25                # a job that has taken more than this of a disk that
 TICKET_S = 600             # how long a leave to read an output holds
 FINAL = ("finished", "cancelled", "lost")
 STATES = ("queued", "granted", "running", *FINAL)
-ENDS = ("exit", "cancelled", "memory", "room", "machine-memory", "disk", "disk-room", "still", "limit", "gpu-fault", "interrupted")
 
 
 class WireError(Exception):

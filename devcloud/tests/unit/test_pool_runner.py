@@ -667,8 +667,8 @@ class JobsInUnits(Jobs):
         c, at = self.c, self.base / "closed"
         m = self.machine(rule=f"test ! -e {at} || {{ echo a landing runs; exit 75; }}")
         commit = c.state({"a": "1"})
-        for job, again in ((1, True), (2, False)):
-            c.grant(job, f"touch {self.base}/{job}; sleep 60", commit, again=again)
+        for job, elsewhere in ((1, True), (2, False)):
+            c.grant(job, f"touch {self.base}/{job}; sleep 60", commit, again=True, elsewhere=elsewhere)
             c.until((self.base / str(job)).exists, "the job")
         at.touch()
         c.until(lambda: c.attempts[(1, 1)]["doing"] and c.attempts[(2, 1)]["doing"], "that they stand still")
@@ -910,6 +910,25 @@ class Store(unittest.TestCase):
         self.assertEqual(loop.growth.Growth(r.growth.path).expect({"project": "a/b", "name": "x", "needs": {}}, True), 6.0)
         (self.base / "some").write_bytes(b"x" * 3_000_000)
         self.assertAlmostEqual(loop.growth.taken(self.base / "some", self.base / "none"), .003, places=3)
+
+    def test_how_long_a_job_ran_before_it_stood_still(self):
+        r, now = self.runner(), [10_000.0]
+        r.take(self.grant(r, 1, elsewhere=True))
+        a = r.attempts["1-1"]
+        a.state = "running"
+        (a.at / "began").write_text(json.dumps({"at": now[0]}))
+        still = r.store / "still"
+        with mock.patch.object(loop.time, "time", lambda: now[0]):
+            for ran, stood, ends in ((60, 480, False), (200, 599, False), (30, 601, True)):
+                now[0] += ran
+                r.stand_still(True)
+                os.utime(still, (now[0], now[0]))
+                r.standing()
+                now[0] += stood
+                r.standing()
+                self.assertEqual((a.at / "stop").exists(), ends)
+                r.stand_still(False)
+                r.standing()
 
     def test_a_disk_that_runs_full_ends_the_job_that_took_the_most(self):
         for sizes, ends in (((41, 3), "disk"), ((12, 3), "disk-room"), ((12,), None), ((41,), "disk"), ((.5, .4), None)):

@@ -76,6 +76,7 @@ class Attempt:
         self.to_go = 0                               # bytes of that, still here for those who were sent here before
         self.version, self.told = 1, 0
         self.shipper = None
+        self.stood, self.stands = 0.0, None           # seconds that it stood still, and since when it does now
         self.disk, self.grown = record.read(at / "disk.json"), 0.0      # {"start", "fresh", "want"}: GB of its workspace, and what it will probably take more
         self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
         self.gpu_short = card.get("short", False)       # whether the card ever had less left than it could still take of its claim
@@ -1044,7 +1045,10 @@ class Runner:
             if a.doing != said and (said or a.doing.startswith(STANDS)):
                 self.changed(a, said)
             began = (record.read(a.at / "began") or {}).get("at")
-            if since and began and time.time() - since > STOOD_S and since - began < HARDLY_S and a.grant.get("again"):
+            if a.stands and not since:
+                a.stood += time.time() - a.stands
+            a.stands = since
+            if since and began and time.time() - since > STOOD_S and since - began - a.stood < HARDLY_S and a.grant.get("elsewhere"):
                 record.stop(a.at, "still")
 
     def stand_still(self, still):
