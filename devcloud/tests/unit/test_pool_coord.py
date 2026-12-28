@@ -673,6 +673,19 @@ class TestPlacementAndRecovery(Pool):
         self.assertEqual(self.states(a, b), ["queued", "granted"])
         self.assertEqual(self.store.job(a)["reason"]["holders"], [b])
 
+    def test_an_output_asked_for_under_a_resubmission_s_number_is_kept(self):
+        copy = self.store.backup()
+        body = self.submission()
+        self.store.submit(body, self.pack)
+        [g] = self.wait()["grants"]
+        self.open("copy", copy)
+        alias = self.store.submit(body, self.pack)["id"]
+        self.store.ticket(alias, "out")
+        self.report(ended(g), workspaces=[self.workspace(g)])
+        self.assertNotEqual(alias, g["job"])
+        self.assertEqual(self.wait()["keep"], [dict(job=g["job"], attempt=1, path="out")])
+        self.assertIn(("one", self.workspace(g)["id"]), self.store._holds())
+
     def test_continuation_grant_names_the_imported_predecessor_and_preserves_the_request(self):
         copy = self.store.backup()
         body = self.submission()
@@ -774,11 +787,7 @@ class TestPlacementAndRecovery(Pool):
         self.assertEqual(said() - told, 2)
         self.now += 15 * 86400
         self.store.expired()
-        self.assertEqual(said(), told + 2)      # one is left to tell where the new ones begin
-        self.report()
-        self.store.tick()
-        self.store.expired()
-        self.assertEqual(said(), 1)
+        self.assertEqual(said(), 0)
 
     def test_only_what_changes_something_plans_and_wakes(self):
         g = self.grant()

@@ -66,9 +66,10 @@ CREATE TABLE IF NOT EXISTS samples(machine TEXT, minute INTEGER, sample JSON, PR
 _CURRENT = """SELECT j.*, a.machine, a.granted, a.generation, a.grant_body, a.report, a.use, a.end,
  a.state AS phase, m.heard FROM jobs j LEFT JOIN attempts a ON j.id=a.job AND j.attempt=a.attempt
  AND j.state!='queued' LEFT JOIN machines m ON m.name=a.machine """
-# Outputs that somebody asked to have kept, where they are or will be. Read at every wait of every machine: in one go.
-_KEPT_FOR = ("FROM keeps k JOIN jobs j ON j.id=k.job JOIN attempts a ON a.job=j.id AND a.attempt=j.attempt AND j.state!='queued' "
-             "WHERE k.until>? AND NOT EXISTS(SELECT 1 FROM json_each(a.report,'$.not_kept') WHERE key=k.path) ")
+# Outputs that somebody asked to have kept, where they are or will be. Read at every wait of every machine: in one go, and CROSS, which
+# has SQLite begin with the few that are kept: by itself it began with all that ever ran on the machine.
+_KEPT_FOR = ("FROM keeps k CROSS JOIN jobs j ON j.id=coalesce((SELECT job FROM aliases WHERE id=k.job),k.job) "
+             "CROSS JOIN attempts a ON a.job=j.id AND a.attempt=j.attempt AND j.state!='queued' WHERE k.until>? AND NOT EXISTS(SELECT 1 FROM json_each(a.report,'$.not_kept') WHERE key=k.path) ")
 _LIVE = "j.state IN ('queued','granted','running')"
 _ACTIVE = "j.state IN ('granted','running')"
 
@@ -977,7 +978,7 @@ class Store(fleet.Fleet):
                 if leave := self._leave_word(m):
                     reply["leave"] = leave
                 reply["keep"] = [dict(r) for r in self._run(
-                    "SELECT j.id AS job,j.attempt,k.path " + _KEPT_FOR + "AND a.machine=? ORDER BY j.id,k.path", self.clock(), machine)]
+                    "SELECT DISTINCT j.id AS job,j.attempt,k.path " + _KEPT_FOR + "AND a.machine=? ORDER BY j.id,k.path", self.clock(), machine)]
                 reserved = {ws for host, ws in self._holds() if host == machine}
                 reserved.update(r["grant_body"]["workspace"] for r in self._run(
                     _CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine) if r["submission"].get("in"))
