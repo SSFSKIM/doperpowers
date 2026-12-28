@@ -1198,6 +1198,10 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — the check asks for a model by the settings in force at the destination and by what a shell opened by ssh has: a route that only the daemon there has in its environment is not seen, and another one is asked in its place. Left because each machine here has its route in a settings file. **Trigger:** a machine whose sessions get their route from the service's unit.
 - **T3** — a switch of the permission mode during the copy, to one above what the Mac left allows, is not held against that Mac's policy (`sminos_move_check.judge_back`, asked by the check alone). No loss: the way home then refuses and says why, and switching the mode back opens it. **Trigger:** seen once.
 
+- **T3** — a stopped session cannot be moved: it has to be woken with a message first, since only a running one is brought to rest and handed over. Left because the waking is one message. **Trigger:** moving a machine's stopped sessions off it in number.
+- **T3** — a copy takes all the upload a line has, and other programs' requests are lost or late meanwhile. By hand, `taskpolicy -b -p <pid of the copy's shared ssh connection>` on a Mac makes it yield. Left because the last pass, for which the session stands still, must not yield and uses the same connection. **Trigger:** the next evening of many moves over a home line.
+- **T3** — the far end's look can take over two minutes for a session with about 900 folders on a loaded machine; the check then says that the other machine is slow. Left because the second try passes. **Trigger:** a session refused for it twice.
+
 ## A moved session's cargo and worktrees (`sminos_move_{wire,find,git,landing,cargo}.py`)
 
 - **T3** — a crash between writing down that a git setting is about to be set and setting it, with the same value set by hand before the move is taken back: that value is unset. Left because it needs a crash and a coincidence in one step. **Trigger:** seen once.
