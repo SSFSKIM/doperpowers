@@ -124,6 +124,7 @@ TIMES = {
     "carry": 60.0,           # what the carriers (sminos_move_carriers) take at both ends together, the way between not counted
     "far": 200.0,            # one far verb, a new connection to a slow machine (sminos_move_link.CONNECT) included
     "silence": 5.0,          # B's, before it is said to who looks on
+    "cargo": 86400.0,        # what an undone move had copied to here stays for the next try, which goes on from it
     "keep": 7 * 86400.0,     # an undone move's journal once B has heard; and a move at B never offered to be proven
 }
 TIMES.update(json.loads(os.environ.get("SMINOS_MOVE_TIMES") or "{}"))
@@ -1462,11 +1463,21 @@ def duty(say=None):
 
 
 def tidy(say=None):
-    """`daemon run`'s slow pass over the moves: the journal of one long undone goes, and what sminos still holds back for a
-    move that is no more is let go."""
+    """`daemon run`'s slow pass over the moves: what an undone one had copied to here goes after a day, its journal after
+    a week, and what sminos still holds back for a move that is no more is let go."""
     for path, rec in list(_OVER.items()):
         op = rec["op"]
-        if path == J.path(op) and rec["state"] in J.UNDONE.values() and time.time() - max(rec["at"].values()) > TIMES["keep"]:
+        if path != J.path(op) or rec["state"] not in J.UNDONE.values():
+            continue
+        since = time.time() - max(rec["at"].values())
+        if rec["state"] == J.UNDONE[J.DESTINATION] and since > TIMES["cargo"] and os.path.isdir(os.path.join(path[:-len(".json")], "cargo")):
+            try:
+                load_parts().cargo.clean(op)
+            except (Exception, SystemExit) as e:  # noqa: BLE001 — looked at again at the next pass
+                if say:
+                    say("move %s: what it had copied could not be removed: %s" % (op, words_of(e)))
+                continue
+        if since > TIMES["keep"]:
             fd = J.lock(op)
             if fd is not None:
                 J.forget(op)
