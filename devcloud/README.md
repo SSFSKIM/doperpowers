@@ -997,6 +997,21 @@ longer lists; one that did not answer at the creation is given it the same way. 
 Macs therefore need to reach each other by ssh, and one of them the scheduled
 reaper. Hosts made otherwise, adopted machines and the pool's have no such key.
 
+The other way, from a Mac to a host by its name, is one block in each Mac's
+`~/.ssh/config`, written once by hand (devcloud leaves that file alone). A
+session's move by `sminos move … --to dc-…` needs it, and a session's own
+`ssh dc-…` too. Every host takes both Macs' driver keys, so nothing changes
+with a new one:
+
+```
+Host dc-*
+  User <DEVCLOUD_USER>
+  IdentityFile ~/.local/state/devcloud/ssh/id_ed25519
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile ~/.local/state/devcloud/ssh/known_by_name
+```
+
 **The reaper**, `devcloud vm reap`, deletes what outlived its lease (a
 reachable host departs first; a label older than the host's lease is
 repaired, not acted on; a running host that does not answer gets 6 hours; a
