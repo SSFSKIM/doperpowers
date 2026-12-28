@@ -460,8 +460,8 @@ class Told(Record):
             self.store.db.execute("UPDATE machines SET facts=json_set(facts,'$.cloud',json(?)) WHERE name=?",
                                   (json.dumps({"name": "google", "network": "n", "zone": zone}), name))
         job = self.job("two", H, 2 * H, name="films")
-        self.store.db.execute("UPDATE attempts SET report=json_object('workspace',json_object('copied_gb',20)),grant_body=json(?)",
-                              (json.dumps({"inputs": [{"machine": "one", "job": 7, "path": "bin"}]}),))
+        self.store.db.execute("UPDATE attempts SET report=json(?)",
+                              (json.dumps({"workspace": {"copied_gb": 25, "copied_from": {"one": 20, "": 5}}}),))
         for k, gb in enumerate((100, 130, 140, 5, 15)):        # it started again before the fourth
             self.store.db.execute("UPDATE samples SET sample=json_set(sample,'$.sent_gb',?) WHERE machine='one' AND minute=?", (gb, (T0 + k * H // 2) // 60))
         found = self.report()

@@ -371,12 +371,23 @@ class Store(unittest.TestCase):
         size = {"3-1": 1000}
         left = lambda: [a.job for a in r.attempts.values() if a.outputs]
         with mock.patch.object(outputs, "bytes_in", lambda at: size.get(at.parent.name, 1 << 30)):
-            for free, after in ((85, [1, 4, 5]), (20, [1, 5])):       # trees could still go, and then not
+            for free, after in ((85, [1, 2, 4, 5]), (85, [1, 4, 5]), (20, [1, 5])):       # what is wanted isn't known yet; trees could still go; and then not
                 with mock.patch.object(loop.machine, "disk_free", lambda _: free):
                     r.send_off()
                 self.assertEqual((left(), self.paths()), (after, ["of 3"]))
-        self.assertRegex(r.attempts["2-1"].not_kept["of 2"], "kept for 15 hours, until its machine needed the room")
-        self.assertFalse((r.attempts["2-1"].at / "out").exists())
+                r.wants_at = time.monotonic()
+        a = r.attempts["2-1"]
+        self.assertRegex(a.not_kept["of 2"], "kept for 15 hours, until its machine needed the room")
+        a.told = a.version
+        r.clear_moved()
+        outputs.READERS[a.key] += 1         # somebody began to read while that was still allowed
+        self.addCleanup(outputs.READERS.clear)
+        for later, there in ((0, True), (700, True), (700, False)):
+            with mock.patch.object(loop.time, "monotonic", lambda t=time.monotonic() + later: t):
+                r.clear_moved()
+            self.assertEqual((a.at / "out").exists(), there)
+            if later:
+                outputs.READERS[a.key] = 0
 
     def test_outputs_that_changed_while_they_were_sent_stay(self):
         r = self.runner()

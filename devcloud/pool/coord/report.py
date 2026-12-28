@@ -42,7 +42,8 @@ class _Run:
     cut: bool               # the machine went away under it
     card: tuple | None      # of a job that had a card and is over: (seconds there, those with nothing of it on the card, of the card's time used)
     copied: float           # GB of outputs that were fetched from other machines for it, as they went over the line
-    toll: float             # dollars that this cost, where the clouds they left are known
+    billed: float           # and those of them that left a cloud that bills for it
+    toll: float             # dollars that this cost
     h: float = 0
     unpriced_h: float = 0
     cost: dict = field(default_factory=dict)
@@ -112,7 +113,7 @@ def _read(store, since, until):
         states = "','".join(("queued", "granted", "running", *wire.FINAL))
         db.execute(f"INSERT OR IGNORE INTO mine SELECT id FROM jobs WHERE state IN ('{states}') AND submitted>=? AND submitted<?", (since - BEFORE_S, until))
         jobs = rows("SELECT id,submission,submitted,state,ended FROM jobs WHERE id IN (SELECT id FROM mine)")
-        attempts = rows("SELECT a.job,a.attempt,a.machine,a.granted,a.state,a.end,json_extract(a.grant_body,'$.gpu') AS gpu,json_extract(a.report,'$.workspace.copied_gb') AS copied,json_extract(a.grant_body,'$.inputs') AS inputs "
+        attempts = rows("SELECT a.job,a.attempt,a.machine,a.granted,a.state,a.end,json_extract(a.grant_body,'$.gpu') AS gpu,json_extract(a.report,'$.workspace.copied_gb') AS copied,json_extract(a.report,'$.workspace.copied_from') AS copied_from "
                         "FROM attempts a WHERE a.job IN (SELECT id FROM mine) ORDER BY a.job,a.attempt")
         used = rows("SELECT * FROM use_history WHERE job IN (SELECT id FROM mine)")
         before = rows("SELECT * FROM use_history WHERE job<(SELECT max(id) FROM mine) AND job NOT IN (SELECT id FROM mine) ORDER BY job DESC LIMIT 5000")
@@ -168,12 +169,13 @@ def _place_runs(past, attempts):
                          *next(([s.end] for s, more in zip(m.spans, [*m.spans[1:], None])
                                 if s.on and s.end > a["granted"] and not (more and more.on and more.start == s.end)), [])])
         seconds = end and end["ended"] - end["began"]
-        there = [past.machines[i["machine"]].facts for i in json.loads(a["inputs"] or "[]") if a["copied"] and i["machine"] != a["machine"] and i["machine"] in past.machines]
+        billed = [(gb, past.machines[name].facts) for name, gb in json.loads(a["copied_from"] or "{}").items()
+                  if name in past.machines and past.machines[name].facts.get("cloud")]
         run = _Run(job, a["attempt"], a["machine"], a["granted"], max(ended, a["granted"]), a["gpu"],
                    end["cpu_s"] / seconds if seconds and seconds > 0 and end.get("cpu_s") is not None else None,
                    a["state"] == "lost" or bool(end) and end["why"] == "interrupted" or not end and job.state == "lost",
                    (seconds, end["gpu_off_s"], end.get("gpu_s") or 0) if seconds and end.get("gpu_off_s") is not None else None, a["copied"] or 0,
-                   sum(copy_price(facts, m.facts) for facts in there) / len(there) * a["copied"] if there else 0)
+                   sum(gb for gb, _ in billed), sum(gb * copy_price(facts, m.facts) for gb, facts in billed))
         job.runs.append(run)
         if run.end > past.since and run.start < past.until:
             m.runs.append(run)
@@ -602,23 +604,24 @@ def _cards(runs):
 
 def _copied(runs):
     """What came from other machines for jobs, and the jobs, by name, for which most did."""
-    by = defaultdict(lambda: [0, 0, 0])
+    by = defaultdict(lambda: [0, 0, 0, 0])
     for r in runs:
         if r.copied:
             found = by[r.job.project, r.job.name, r.job.by]
             found[0] += r.copied
             found[1] += 1
             found[2] += r.toll
-    return dict(gb=sum(b[0] for b in by.values()), usd=sum(b[2] for b in by.values()), most=[
+            found[3] += r.billed
+    return dict(gb=sum(b[0] for b in by.values()), usd=sum(b[2] for b in by.values()), billed_gb=sum(b[3] for b in by.values()), most=[
         dict(project=project, name=name, by=who, gb=gb, runs=n, usd=usd)
-        for (project, name, who), (gb, n, usd) in sorted(by.items(), key=lambda b: (-b[1][2], -b[1][0]))[:20]])
+        for (project, name, who), (gb, n, usd, _) in sorted(by.items(), key=lambda b: (-b[1][2], -b[1][0]))[:20]])
 
 
 def _sent(past):
     """GB that left the machines whose cloud bills for that, by their own count, which begins anew with each start: most first."""
     found = []
     for m in past.machines.values():
-        said = [s["sent_gb"] for minute, s in sorted(m.samples.items()) if past.since <= minute * 60 < past.until and s.get("sent_gb") is not None]
+        said = [s["sent_gb"] for _, s in sorted(m.samples.items()) if s.get("sent_gb") is not None]     # from the minute before on
         if gb := sum(b - a if b >= a else b for a, b in zip(said, said[1:])):
             found.append(dict(machine=m.name, gb=gb))
     return dict(gb=sum(f["gb"] for f in found), usd=OUT * sum(f["gb"] for f in found), most=sorted(found, key=lambda f: -f["gb"])[:20])

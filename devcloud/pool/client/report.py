@@ -117,7 +117,7 @@ def _network(found):
     if (sent.get("gb") or 0) < 10:
         return []
     return [_line(f"network, not in that sum: {number(round(sent['gb']))} GB left the clouds' machines, {money({'USD': sent['usd']})} at the most; "
-                  f"{number(round(copied.get('gb') or 0))} GB of it, about {money({'USD': copied.get('usd') or 0})}, outputs that jobs elsewhere read. Most left "
+                  f"{number(round(copied.get('billed_gb') or 0))} GB of it, about {money({'USD': copied.get('usd') or 0})}, outputs that jobs elsewhere read. Most left "
                   + ", ".join(f"{m['machine']} ({number(round(m['gb']))} GB)" for m in sent["most"][:3]))]
 
 

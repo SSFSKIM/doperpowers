@@ -1,6 +1,7 @@
 """Named outputs: kept apart from the workspace under the attempt that made them, read by whoever has a ticket, and
 fetched from another worker."""
 
+import collections
 import contextlib
 import http.client
 import http.server
@@ -158,6 +159,9 @@ class Chunked:
         self.sink.write(b"0\r\n\r\n")
 
 
+READERS, COUNTING = collections.Counter(), threading.Lock()       # attempt -> how many read its outputs now
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60
@@ -182,7 +186,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         at = held(self.server.attempts, attempt, inside)
         if not at:
             return self.refuse(404, "gone", "this output is not held here")
-        self.send(at)
+        with COUNTING:
+            READERS[attempt] += 1
+        try:
+            self.send(at)
+        finally:
+            with COUNTING:
+                READERS[attempt] -= 1
 
     def send(self, at):
         """Compressed where the other side can take it: half the bytes, each of which costs up to $0.12/GB between clouds."""
