@@ -59,6 +59,7 @@ LOOSE = ("job", "tmp", "folder")   # of the last, its tool results alone: see `s
 RESERVE = 4 << 20     # held while placing, so that a full disk leaves room to take it back
 OPEN = ("receiving", "sealed", "back")   # nothing of it is in place
 FREE_KEEP = 2 << 30   # what a disk keeps free whatever a move needs
+LOGS = 64             # folders' records held open at once: a move can hold thousands of folders, a Mac allows 256 files
 
 
 # -------------------------------------------------------------------- known
@@ -438,6 +439,8 @@ class Landing:
             remove(have[key]["stage"])
             remove(os.path.join(self.dir, "index", str(have[key]["n"])))
             self.idx.pop(key, None)
+            if key in self.logs:   # named again later, the folder gets a new record
+                self.logs.pop(key).close()
         self.meta["units"] = new
         self.here = {}
         self.save("receiving")
@@ -495,6 +498,8 @@ class Landing:
                 self.seen[key].add(rel)
         log = self.logs.get(key)
         if log is None:
+            while len(self.logs) >= LOGS:
+                self.logs.pop(next(iter(self.logs))).close()
             path = self.log_path(key)
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             whole = not os.path.exists(path) or not os.path.getsize(path) or tail_is_whole(path)

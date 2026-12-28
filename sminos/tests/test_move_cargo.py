@@ -10,6 +10,7 @@ import errno
 import json
 import os
 import random
+import resource
 import shutil
 import socket
 import subprocess
@@ -1878,6 +1879,26 @@ class Shared(Case):
             there.put(dict(row("way/x"), key="t"), b"x")
             there.end()
         self.assertEqual([], os.listdir(outside))
+
+    def test_more_folders_than_files_may_be_open(self):
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (128, hard))
+        units = [{"key": "t%d" % n, "kind": "outside", "shape": "tree", "path": self.B.at("t%d" % n), "rule": "own"} for n in range(200)]
+        with self.B.here():
+            there = landing.Landing(OP, SESSION, create=True)
+            there.units(units)
+            for rel in ("a", "b"):
+                for u in units:
+                    there.put({"key": u["key"], "files": [[rel, 0o600, 1, 1, wire.blob_id(b"x")]]}, b"x")
+            there.units(units[:-1])
+            there.units(units)   # the last one left the copy and came back: what it held is to be sent again
+            there.put({"key": "t199", "files": [["c", 0o600, 1, 1, wire.blob_id(b"x")]]}, b"x")
+            there.end()
+            again = landing.Landing(OP)
+            held = {u["key"]: sorted(again.load(u["key"])) for u in units}
+        self.assertEqual(["c"], held.pop("t199"))
+        self.assertEqual([["a", "b"]], list(map(list, {tuple(v) for v in held.values()})))
 
     def test_a_folders_permissions_come_back_and_go_again(self):
         deep = os.path.join(self.job, "tmp/deep")
