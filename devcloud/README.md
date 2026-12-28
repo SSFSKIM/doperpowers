@@ -401,6 +401,7 @@ the driver also passes `--dns 100.100.100.100`. Its entrypoint runs
     DEVCLOUD_MAWS_SECRET=<Secret Manager id>   # optional, persistent: MAWS's provisioning code (step 13)
     DEVCLOUD_MAWS_DELEGATION_ID=<32 hex>       # with it: the delegation the machine's ref is minted under
     DEVCLOUD_TIMEZONE=<zone name>              # optional: the zone of the Mac that made it; before profile.env's TZ
+    DEVCLOUD_MOVES=<32 hex>                    # optional, persistent: sessions move to it and back (macs.toml); drawn for it alone
 
 The seed is a Google Cloud service-account key file the driver mounts (or,
 on GCE, the VM's attached account through the metadata server). The boot
@@ -421,7 +422,7 @@ boot with the step named, and the next run starts again from the top:
 | 5 | `configuration` | as the user, clones or fetches and resets `~/.claude`; the token reaches git through a credential helper reading a root-owned file the user's group can read, deleted after the fetch — never a URL or `.git/config`; then reads the profile |
 | 6 | `tailnet-check` | the gateway named in the profile's managed settings answers |
 | 7 | `secrets` | materializes `secrets.toml` |
-| 8 | `home` | as the user: copies the profile's `home/`; the seed as gcloud's account and ADC, the Secret Manager project as gcloud's default; `gh auth setup-git` when gh has a `hosts.yml` |
+| 8 | `home` | as the user: copies the profile's `home/`; the seed as gcloud's account and ADC, the Secret Manager project as gcloud's default; `gh auth setup-git` when gh has a `hosts.yml`; on a host that sessions move to, the person's Macs for ssh (below) |
 | 9 | `apply` | runs the configuration's `sync/apply.py` as the user |
 | 10 | `settings-and-env` | writes `/etc/claude-code/managed-settings.json` and `/etc/devcloud/env`; the time zone is `DEVCLOUD_TIMEZONE`, else the profile's `TZ`; seats the plugins from the marketplace copy (`/var/lib/devcloud/marketplaces/doperpowers`, at its declared source's head) and marks the directory marketplace `autoUpdate`; the reload mod updates its enabled user and managed installs in interactive sessions |
 | 11 | `services` | installs or starts the services; restarts one whose unit or environment changed; on a persistent host that is a sminos machine, the sminos daemon (below); refuses a sandbox that carries a sminos machine identity |
@@ -513,6 +514,23 @@ Only `managed-settings.json` is required.
   Never a secret: those arrive only through `secrets.toml`.
 - `build.env` — `DEVCLOUD_USER`, `DEVCLOUD_UID`, `DEVCLOUD_HOME`, read where
   the image is built.
+- `macs.toml` — the person's Macs, for a host that sessions move to (below);
+  the driver reads it too. A `[[mac]]` for each: `names`, what `ssh <name>` is
+  said with (the Macs reach each other by the first), `address`, its own on
+  the tailnet, and `host_key`, the line of its
+  `/etc/ssh/ssh_host_ed25519_key.pub`.
+
+**A host that sessions move to** (`DEVCLOUD_MOVES`, which `vm up --enroll`
+writes where the profile has a `macs.toml`) reaches the person's Macs, since a
+moved session goes on using them and its way home starts on the host
+(`devcloudlib/macs.py`). Step 8 makes it a key of its own,
+`~/.ssh/devcloud_macs`, which never leaves it, writes every Mac's names, address
+and host key for ssh (`/etc/ssh/ssh_config.d/10-devcloud-macs.conf`,
+`/etc/devcloud/known_macs`), and makes `/private/tmp`, macOS's name for `/tmp`, a
+link to it. Step 10 gives `CLAUDE_CODE_SHELL` this host's path where the
+settings name a path only the Macs have. A changed `macs.toml` reaches a host
+as any other profile change does. The Macs admit the key by the driver's hand
+("The hosts' key on the Macs", below).
 
 **The environment** reaches every process by who reads it: Claude Code
 settings through managed settings; credentials as files; everything else in
@@ -876,7 +894,9 @@ creating session `up` reads is that one. With `--enroll`, a boot that
 skipped the provisioning that enrolls (the `maws` step neither ok nor
 deferred) is a failure of `up` (exit 1) naming the VM it keeps, never
 `ready`. A failure after the create says a lease bounds the VM only where
-it has one; a kept VM is named with the `down` that removes it. sminos
+it has one; a kept VM is named with the `down` that removes it. With
+`--enroll` and a `macs.toml`, `up` ends by putting the host's key on the Macs.
+sminos
 reads some of the driver's lines: `<name>  ready in <m>m<ss>s`, the one
 line of that form in a whole `up`'s output, for the host's name; where
 `up` fails, its `caps` line, its `created   <name> (id …) from …` and its
@@ -958,6 +978,24 @@ machine's verified release, the driver removes what the API still lists
 of that host. A node counts as the host's only when it is tagged
 `tag:devcloud` and reports exactly the host's name as its hostname. Each
 node is removed by its id, and the deletion's line names that id.
+
+**The hosts' key on the Macs** (`driver/macs.py`). A host made with `vm up
+--enroll` opens a shell on every Mac of `macs.toml` until it is deleted. `up`
+reads the public half from the host once it has booted, and puts one line into
+each Mac's `~/.ssh/authorized_keys`: valid from Tailscale's address ranges
+alone, and marked `devcloud-host:<name>@<account>.<server id>`. The program that does it
+(`driver/authorized.py`) runs on the Mac whose file it is, over the person's own
+ssh for the other one, touches no line but devcloud's, and replaces the file
+whole or not at all. Only a host this Mac made gets a line, once its key came
+back with the word that `up` drew for that server and put into its descriptor;
+nothing a cloud account says of a server ever earns one, since whoever holds the
+account's credential could say it. Before the first line is written `up` labels
+the server `devcloud-macs`, and `down` and the reaper take the line off with a
+server so labelled. A Mac that did not answer then loses it at a later run of the
+scheduled reaper, which also drops the line of any host that its account no
+longer lists; one that did not answer at the creation is given it the same way. The
+Macs therefore need to reach each other by ssh, and one of them the scheduled
+reaper. Hosts made otherwise, adopted machines and the pool's have no such key.
 
 **The reaper**, `devcloud vm reap`, deletes what outlived its lease (a
 reachable host departs first; a label older than the host's lease is
@@ -1050,7 +1088,8 @@ configuration sync pushes and every host authorizes), a `known_hosts` keyed
 by the server rather than its address (an adopted machine by its name), the
 reap log, when the reaper last tried each account's image build
 (`image-builds.json`), the adoption records (`adopted/`), the locks that keep
-one host's label merges and record writes apart (`locks/`) and the gce
+one host's label merges and record writes apart (`locks/`), the lines another
+Mac has yet to be given and when it was last looked at (`macs/`), and the gce
 provider's private gcloud configuration and price cache (`gce/`).
 
 ## Developing

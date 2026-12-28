@@ -6,11 +6,13 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
 import _path  # noqa: F401
-from driver import context, hostctl
+from driver import context, hostctl, macs
 from driver.ssh import Result
 
 FIXTURES = _path.DEVCLOUD / "tests" / "fixtures"
@@ -153,6 +155,33 @@ class FakeRemote:
         return [c["command"] for c in self.calls if needle is None or needle in c["command"]]
 
 
+class FakeMacs:
+    """The person's Macs as homes in a temporary folder, authorized.py really run in each: `at` is Context.at_mac. A
+    name in `asleep` answers nothing. "here" is the Mac the test drives from."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.asleep = set()
+        self.calls = []             # (Mac's name, the arguments)
+        self.on_call = lambda name, args: None
+
+    def file(self, name):
+        return self.folder / name / ".ssh" / "authorized_keys"
+
+    def at(self, mac, args):
+        name = mac.name if mac else "here"
+        self.calls.append((name, list(args)))
+        self.on_call(name, args)
+        if name in self.asleep:
+            raise macs.NotDone("no answer in time")
+        home = self.folder / name
+        home.mkdir(parents=True, exist_ok=True)
+
+        def run(argv, **kw):
+            return subprocess.run([sys.executable, "-I", "-", *args], env={"HOME": str(home)}, **kw)
+        return macs.ask(mac, args, run=run)
+
+
 class Clock:
     def __init__(self, now=NOW):
         self.now = now
@@ -190,6 +219,7 @@ class DriverBase(unittest.TestCase):
         self.paths = context.Paths(profile=self.profile_dir, state=self.state_dir, seed=self.seed)
         self.secrets = FakeSecrets(dict(FakeSecrets().values, **{"ts-oauth": TS_CLIENT + "\n"}))
         self.tailnet_api = FakeTailnetApi()
+        self.macs = FakeMacs(self.tmp / "macs")
         self.remote = FakeRemote()
         self.clock = Clock()
         self.tailnet_nodes = []
@@ -233,7 +263,8 @@ class DriverBase(unittest.TestCase):
                         creator=lambda: ("@abcd1234", "abcd1234"), env={"PATH": os.environ["PATH"]},
                         key_pushed=lambda: True, host_file=lambda project: (None, "no devenv/host.toml here"),
                         tailnet_api=self.tailnet_api, thread=self.thread, timezone=lambda: "Asia/Seoul",
-                        setup_here=lambda: {"facts": {"model": "m"}, "problems": []})
+                        setup_here=lambda: {"facts": {"model": "m"}, "problems": []},
+                        is_here=lambda mac: mac.name == "desk", at_mac=self.macs.at)
         defaults.update(kw)
         return context.Context(**defaults)
 

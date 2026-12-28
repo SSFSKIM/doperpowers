@@ -46,10 +46,12 @@ def provisions(profile, projects):
 
 
 def descriptor(name, profile, projects, expires, creator, spot, seed, adopted=False, *,
-               created=None, hourly_price=None, currency=None, creator_project=None, timezone=None):
+               created=None, hourly_price=None, currency=None, creator_project=None, timezone=None, moves=None):
     """The descriptor's text. `seed` is `file` (the driver delivers the key
     file) or `gce-metadata`; `expires` None means keep (no lease); `adopted`
-    marks a machine the driver did not make (§6.5), released at its end."""
+    marks a machine the driver did not make (§6.5), released at its end;
+    `moves` a host that sessions move to and back, by a word drawn for it
+    (macs.py)."""
     host = profile.host
     pairs = [
         ("DEVCLOUD_NAME", name), ("DEVCLOUD_KIND", "vm"), ("DEVCLOUD_ROLE", "persistent"),
@@ -69,6 +71,8 @@ def descriptor(name, profile, projects, expires, creator, spot, seed, adopted=Fa
         pairs.append(("DEVCLOUD_SPOT", "1"))
     if adopted:
         pairs.append(("DEVCLOUD_ADOPTED", "1"))
+    if moves:
+        pairs.append(("DEVCLOUD_MOVES", moves))
     if provisions(profile, projects):
         pairs += [("DEVCLOUD_MAWS_SECRET", profile.maws_secret),
                   ("DEVCLOUD_MAWS_DELEGATION_ID", profile.delegation_id)]
