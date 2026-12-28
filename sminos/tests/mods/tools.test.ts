@@ -497,9 +497,17 @@ describe('MessageAgent', () => {
       // Typed into a running turn: the line has been read; whether the hold is lifted is not known.
       expect(await submit('composer', 't1')).toBeUndefined()
       expect(toasts.slice(1)).toEqual([undefined])
+      // A prompt another hook drops never reached the model: the next one tells it.
+      await hooks.get('prompt.submit')!($, { text: 'x', origin: { kind: 'composer' } }, async () => ({ drop: 'no' }))
       expect(await submit('composer')).toEqual([LIFTED])
       expect(await submit('composer')).toBeUndefined()
       expect(toasts).toHaveLength(2)
+      // A subagent's message to main alone sends nobody to SendMessage; one relayed to an ended subagent does.
+      const sub = mockEngine({ agents, agentCall: refusing, written: true, proc: () => ({ exitCode: 0 }) }).$
+      await runMessageAgent(sub, { to: 'main', message: 'x', agentId: 'a2' })
+      expect(await submit('composer')).toBeUndefined()
+      await runMessageAgent(sub, { to: 'a1', message: 'x', agentId: 'a2' })
+      expect(await submit('composer')).toEqual([LIFTED])
     })
 
     test('a Stop while the first inbox message is sent holds the second', async () => {

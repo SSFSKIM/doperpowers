@@ -33,6 +33,11 @@ let isToldOwnSend = false
 /** Whether showHeld's line may still stand. */
 let isHeldShown = false
 
+/** Notes that the main model was sent to its own SendMessage: by its call's answer, or by a relay its inbox took. */
+export function noteToldOwnSend() {
+  isToldOwnSend = true
+}
+
 /** Its words once the person's prompt starts a turn, which lifts the refusal: it kept to SendMessage long after. */
 export const LIFTED =
   '[sminos] This message of the user\'s lifted the hold their Stop had put on MessageAgent: use it again for subagents, ended ones too, instead of SendMessage.'
@@ -95,15 +100,16 @@ export function registerStopped(on: On) {
     void note($, false)
     return next(e)
   }).catch((_$, e, next) => next(e))
-  on('prompt.submit', { text: /^/ }, ($, e, next) => {
+  on('prompt.submit', { text: /^/ }, async ($, e, next) => {
     if (!PERSON.has(e.origin.kind)) return next(e)
     if (isHeldShown) $.ui.toast(undefined, HELD_LINE)
     isHeldShown = false
     void note($, true)
     // Into a running turn it may lift nothing (send now does, and a hook cannot tell the two apart).
     if (!isToldOwnSend || e.turnId !== undefined) return next(e)
-    isToldOwnSend = false
-    return next({ ...e, context: [...(e.context ?? []), LIFTED] })
+    const entered = await next({ ...e, context: [...(e.context ?? []), LIFTED] })
+    if (entered.drop === undefined) isToldOwnSend = false
+    return entered
   }).catch((_$, e, next) => next(e))
   // Another conversation in the same process (/clear, /resume, /branch) was not the one stopped.
   on('classic.SessionStart', { session_id: /^/ }, ($, e, next) => {
@@ -125,26 +131,22 @@ export const toMainText = (from: Sender, body: string) =>
   `[MessageAgent] From this session's own subagent ${senderOf(from)}:\n${body}\n[To reply, use MessageAgent with to: "${from.id}"]`
 
 /** A subagent's message to stopped subagents, handed to the main conversation to send on. */
-export function relayText(from: Sender, to: readonly string[], body: string): string {
-  isToldOwnSend = true
-  return [
+export const relayText = (from: Sender, to: readonly string[], body: string) =>
+  [
     `[MessageAgent] This session's own subagent ${senderOf(from)} is sending the message below to ${to.join(', ')}, which ended or was stopped.`,
     `Since the user's Stop only your own SendMessage can wake a subagent. ${OWN_SEND} Send it to ${to.length === 1 ? 'that id' : 'each of those ids'}, word for word, with its first line, unless the user has said that work should stay stopped.`,
     '',
     `From subagent ${senderOf(from)}:`,
     body,
   ].join('\n')
-}
 
 /** How a main model reaches the tool no list shows it (tools.tsx hides SendMessage from every loop's list). */
 const OWN_SEND =
   'Load it with ToolSearch ("select:SendMessage") if you do not have it; if that finds nothing, tell the user that a message they send with ctrl+x ctrl+s, or while this session is idle, lifts the refusal.'
 
 /** What the main model is told of the subagents its MessageAgent could not wake. */
-export function useOwnSend(to: readonly string[]): string {
-  isToldOwnSend = true
-  return `The user stopped this session and has written since, but Claude Code still refuses a plugin's message to a stopped subagent. Your own SendMessage is not refused: send the same message with it to ${to.join(', ')}. ${OWN_SEND}`
-}
+export const useOwnSend = (to: readonly string[]) =>
+  `The user stopped this session and has written since, but Claude Code still refuses a plugin's message to a stopped subagent. Your own SendMessage is not refused: send the same message with it to ${to.join(', ')}. ${OWN_SEND}`
 
 /** What any loop is told while the person has not written since their Stop. */
 export const STILL_STOPPED =
