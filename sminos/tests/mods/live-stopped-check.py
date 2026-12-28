@@ -11,6 +11,8 @@ stopped with Esc; one ends (the helper), the other runs on (the speaker). Then, 
   ToolSearch, and wakes the helper with it; the speaker's message to the main conversation arrives through the inbox;
   its message to the helper is handed to the main conversation, which wakes the helper with it;
 - a second Esc: refused again;
+- the person's words sent into a running turn with the send-now key: the engine takes MessageAgent again;
+- a third Esc, for the last case;
 - the person types at the idle prompt: the engine takes MessageAgent again.
 
 The model is scripted_model.py's, so nothing is spent and no key is needed. Isolation is live-bridge-check.py's, the
@@ -82,7 +84,9 @@ class Stopped(PC.Peer):
             "peer": [gate("m1"), tell("$helper", "word HAZEL")] + own + [send("word JUNIPER"), gate("m2"), tell("$helper", "word IRIS"),
                                                                          send("word IRIS")],
             "pass": own + [send("word DELTA")],
-            "again": [gate("never")]})
+            "again": [gate("never")],
+            "now": [gate("n1"), tell("$helper", "word LEMON")],
+            "third": [gate("never")]})
         self.model.ids = self.ids
         os.environ.update(self.model.env)
         for k in LB.GATEWAY_KEYS:
@@ -215,6 +219,27 @@ class Stopped(PC.Peer):
         said = self.answered("speaker", "MessageAgent", "ELDER")
         self.check("a second Esc: refused again", WAIT in said, said)
 
+        # The first message after an Esc is read beside the cut call's result, where the scripted model finds no script.
+        self.cli("say", "--to", "@" + LB.NAME, "a word first", peer=True)
+        wait_for("the first message's turn", 40, lambda: "done again" in json.dumps(self.rows()))
+        self.idle()
+        self.cli("say", "--to", "@" + LB.NAME, "go on\nRUN-now", peer=True)
+        wait_for("the peer's turn", 40, lambda: "gates/n1" in json.dumps(self.rows()))
+        self.keys("-l", "please go on")
+        time.sleep(0.4)
+        self.keys("C-x")
+        self.keys("C-s")
+        time.sleep(3)
+        self.open_gate("n1")
+        said = self.answered("main", "MessageAgent", "LEMON")
+        self.check("sent now into the running turn: the engine takes a message to the ended subagent again",
+                   "Resuming agent" in said and self.got("helper", "LEMON"), said)
+        self.idle()
+
+        self.type("RUN-third")
+        time.sleep(5)
+        self.keys("Escape")
+        time.sleep(3)
         self.type("hello")
         self.idle()
         self.open_gate("s5")

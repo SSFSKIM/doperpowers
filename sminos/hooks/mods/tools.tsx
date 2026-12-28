@@ -30,9 +30,11 @@ import {
   hasWrittenSinceStop,
   isHeldByStop,
   isStopRefusal,
+  noteToldOwnSend,
   registerStopped,
   relayText,
   sendToOwnInbox,
+  showHeld,
   toMainText,
   useOwnSend,
 } from './stopped'
@@ -685,9 +687,12 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     const toMain = stopped.filter((item) => item.agentId === null)
     const toAgents = stopped.filter((item) => item.agentId !== null)
     const ids = toAgents.map((item) => item.agentId ?? item.to)
-    if (!(await hasWrittenSinceStop($))) {
+    const isWritten = await hasWrittenSinceStop($)
+    if (isWritten && toAgents.length > 0) showHeld($)
+    if (!isWritten) {
       failed(stopped, STILL_STOPPED, 'not sent: the session was stopped')
     } else if (e.agentId === undefined) {
+      if (toAgents.length > 0) noteToldOwnSend()
       failed(toAgents, useOwnSend(ids), 'not sent: needs SendMessage after the stop')
     } else {
       const description = agents.find((a) => a.id === e.agentId)?.description
@@ -699,6 +704,7 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
         try {
           const why = await sendToOwnInbox($, cli($), session, text)
           if (why !== undefined) return failed(items, `not sent: ${why}`, cut(`not sent: ${why}`))
+          if (items === toAgents) noteToldOwnSend()
           okLines.push(`${items.map((item) => item.raw).join(', ')}: ${said}`)
           for (const item of items) localOutcomes.set(item.agentId, { status })
         } catch (err) {

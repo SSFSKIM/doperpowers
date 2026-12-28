@@ -8,7 +8,9 @@ import { runCli } from './run'
  * After a Stop the engine refuses every message a plugin sends inside the session, MessageAgent's among them, until the
  * person's input starts a turn. That keeps the Stop: nothing of a plugin's goes on by itself. But what they write while
  * a turn runs (a peer's message or a notification can start one after a Stop) enters that turn and lifts nothing, so
- * the refusal stood for hours after they had written (measured on 2.1.358; tests/mods/live-stopped-check.py).
+ * the refusal stood for hours after they had written (measured on 2.1.358; tests/mods/live-stopped-check.py). The same
+ * words sent with the send-now key (`chat:sendNow`) lift it, mid-turn too. No hook can send a prompt so, and the engine's
+ * own line says only "type a message to continue": so the person is shown the key when a message is held (showHeld).
  *
  * So this module notes whether the person has written since their last Stop, and only then takes the ways the engine
  * leaves open: a message to the main conversation goes through the session's inbox, and a stopped subagent is woken by
@@ -23,6 +25,35 @@ const WRITTEN = { plugin: 'sminos', key: 'writtenSinceStop' } as const
 /** The origins the engine stamps on the person's own words: typed, by Remote Control, or an SDK host's turn. */
 const PERSON: ReadonlySet<string> = new Set(['composer', 'bridge', 'sdk'])
 
+/** The send-now key that works in any terminal (ctrl+enter arrives as plain enter in some). */
+const SEND_NOW = 'ctrl+x ctrl+s'
+
+/** Whether the main model was told to use its own SendMessage since the refusal was last seen lifted. */
+let isToldOwnSend = false
+/** Whether showHeld's line may still stand. */
+let isHeldShown = false
+
+/** Notes that the main model was sent to its own SendMessage: by its call's answer, or by a relay its inbox took. */
+export function noteToldOwnSend() {
+  isToldOwnSend = true
+}
+
+/** Its words once the person's prompt starts a turn, which lifts the refusal: it kept to SendMessage long after. */
+export const LIFTED =
+  '[sminos] This message of the user\'s lifted the hold their Stop had put on MessageAgent: use it again for subagents, ended ones too, instead of SendMessage.'
+
+const HELD_LINE = { place: 'bar', key: 'afterStop' } as const
+const HELD_LINE_MS = 10 * 60_000
+
+/** The person shown, where a message was just held after they wrote, how to lift it; gone once they write again. */
+export function showHeld($: EngineInterface) {
+  isHeldShown = true
+  $.ui.toast(`Your Stop still holds messages to ended subagents: send your next one with ${SEND_NOW}, or while Claude is idle`, {
+    ...HELD_LINE,
+    timeoutMs: HELD_LINE_MS,
+  })
+}
+
 /** The engine's refusal, for a subagent it did not resume and for the main conversation. */
 const REFUSAL = /the session was stopped and nobody has sent input since/
 
@@ -33,6 +64,8 @@ let isWritten: boolean | null | undefined
 /** Forgets what this process knows (the tests' own start). */
 export function resetStopped() {
   isWritten = undefined
+  isToldOwnSend = false
+  isHeldShown = false
 }
 
 async function note($: EngineInterface, value: boolean | null): Promise<void> {
@@ -67,13 +100,23 @@ export function registerStopped(on: On) {
     void note($, false)
     return next(e)
   }).catch((_$, e, next) => next(e))
-  on('prompt.submit', { text: /^/ }, ($, e, next) => {
-    if (PERSON.has(e.origin.kind)) void note($, true)
-    return next(e)
+  on('prompt.submit', { text: /^/ }, async ($, e, next) => {
+    if (!PERSON.has(e.origin.kind)) return next(e)
+    if (isHeldShown) $.ui.toast(undefined, HELD_LINE)
+    isHeldShown = false
+    void note($, true)
+    // Into a running turn it may lift nothing (send now does, and a hook cannot tell the two apart).
+    if (!isToldOwnSend || e.turnId !== undefined) return next(e)
+    const entered = await next({ ...e, context: [...(e.context ?? []), LIFTED] })
+    if (entered.drop === undefined) isToldOwnSend = false
+    return entered
   }).catch((_$, e, next) => next(e))
   // Another conversation in the same process (/clear, /resume, /branch) was not the one stopped.
   on('classic.SessionStart', { session_id: /^/ }, ($, e, next) => {
-    if (isWritten !== undefined && e.source !== 'startup' && e.source !== 'compact') void note($, null)
+    if (isWritten !== undefined && e.source !== 'startup' && e.source !== 'compact') {
+      isToldOwnSend = false
+      void note($, null)
+    }
     return next(e)
   }).catch((_$, e, next) => next(e))
 }
@@ -99,7 +142,7 @@ export const relayText = (from: Sender, to: readonly string[], body: string) =>
 
 /** How a main model reaches the tool no list shows it (tools.tsx hides SendMessage from every loop's list). */
 const OWN_SEND =
-  'Load it with ToolSearch ("select:SendMessage") if you do not have it; if that finds nothing, tell the user that a message they send while this session is idle lifts the refusal.'
+  'Load it with ToolSearch ("select:SendMessage") if you do not have it; if that finds nothing, tell the user that a message they send with ctrl+x ctrl+s, or while this session is idle, lifts the refusal.'
 
 /** What the main model is told of the subagents its MessageAgent could not wake. */
 export const useOwnSend = (to: readonly string[]) =>
