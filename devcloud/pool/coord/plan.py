@@ -231,6 +231,7 @@ class _Place:
     block: tuple | None
     stretch: float
     demand: "_Demand"
+    most: float         # it is over by then, if it keeps to its limit or its estimate
 
     def reason(self, d, now):
         if not self.block:
@@ -290,7 +291,7 @@ def eligible(s, required, machines):
 class _Calendar:
     def __init__(self, m: Machine, now, active, reserved, forecast):
         self.name, self.machine, self.now = m.name, m, now
-        self.guard, self.strict = None, False
+        self.guards, self.strict = [], False
         self.empty = now    # when the last of what runs there ends: later than any one of them is expected to
         self.failure = None
         if m.away:
@@ -370,15 +371,18 @@ class _Calendar:
 
     def reserve(self, p, d, age, head, turn=None):
         self.book(p.start, p.finish, d, p.gpu)
+        for guard in self.guards:
+            if p.finish <= guard < p.start + p.most:        # it may be there still: another beside it then would be one too many
+                self.book(guard, guard + 1, d, p.gpu)
         if p.workspace:
             self.idle.pop(p.workspace, None)
             self.busy[p.workspace] = (d.job, p.finish)
-        if (age >= DRAIN_S or turn is not None) and self.guard is None and p.start > self.now:
+        if (turn is not None or age >= DRAIN_S and not self.guards) and p.start > self.now:
             # Repeatedly underestimated backfills could postpone this
             # reservation forever. Require new work to fit *beside* it, or
             # to be over in time whatever happens.
-            self.guard = p.start
-            self.strict = turn is not None or head is not None and self.now - head >= PATIENT_S
+            self.guards.append(p.start)
+            self.strict = self.strict or turn is not None or head is not None and self.now - head >= PATIENT_S
             return True
 
     def blocked(self, d):
@@ -449,8 +453,7 @@ class _Calendar:
             if self.outside and span.start == start:
                 capacity = self.machine.facts["cores"]
                 stretch = max(1, (capacity - span.room(d) + self.outside + d.cores) / capacity)
-            if span.start >= start + seconds * stretch and (
-                    self.guard is None or span.start > self.guard or start + most * stretch <= self.guard):
+            if span.start >= start + seconds * stretch and not any(span.start <= guard < start + most * stretch for guard in self.guards):
                 break
             if d.alone and span.start < self.empty:
                 block = ("alone", span if span.occupants or not block else block[1])
@@ -458,7 +461,7 @@ class _Calendar:
             elif kind := span.blocker(d, card):
                 block = (kind, span)
                 start = self.spans[i + 1].start  # final span known to fit
-        return _Place(self, start, start + seconds * stretch, card, ws, block, stretch, d)
+        return _Place(self, start, start + seconds * stretch, card, ws, block, stretch, d, most * stretch)
 
 
 def _candidates(q, d, calendars, by_name, now):

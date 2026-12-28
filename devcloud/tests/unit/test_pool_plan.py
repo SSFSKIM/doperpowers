@@ -329,6 +329,17 @@ class Placement(unittest.TestCase):
             m.facts["gpu_reserves"] = shares
             self.assertEqual([self.decide(jobs, [m])[i].machine for i in (1, 2, 3)], ["a", "a" if shares else None, "a" if shares else None])
 
+    def test_before_jobs_put_first_nothing_starts_that_together_could_outlast_their_turn(self):
+        history = [History("p", "short", 100, "a", 1, 1)]
+        short = dict(cores=2, name="short", seconds=300)
+        runs = [active(job(n, cores=2, seconds=180), elapsed=30, cores=2) for n in (1, 2)]
+        first, second = job(3, cores=6), job(4, alone=True)
+        first.turn, second.turn = 1, 2
+        d = self.decide([*runs, first, job(5, **short), job(6, **short)], [host()], history)
+        self.assertEqual([d[n].machine for n in (3, 5, 6)], [None, "a", None])         # one has room beside it, two have not
+        d = self.decide([*runs, first, second, job(5, **{**short, "seconds": 1200})], [host()], history)
+        self.assertEqual([d[n].machine for n in (3, 4, 5)], [None] * 3)                # it could keep the second from its turn
+
     def test_a_job_stays_with_the_machine_that_is_kept_free_for_it(self):
         runs = [active(job(1, cores=8, seconds=400), elapsed=60, cores=8), active(job(2, cores=8, seconds=300), elapsed=60, machine="b", cores=8)]
         for stay, b_ends, there in ((None, 300, "b"), ("a", 300, "a"), ("gone", 300, "b"), ("a", 30, "b")):

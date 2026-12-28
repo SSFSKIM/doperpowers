@@ -179,7 +179,7 @@ class TestRecord(Pool):
         held, late = self.submit(after=[{"job": build, "path": None}]), self.submit()
         body = {"why": "a landing", "by": "x#1"}
         self.assertEqual(self.store.first({"jobs": [held, late], **body})["jobs"], [build, held, late])
-        self.assertEqual(self.store.first({"jobs": [others[2], held], **body})["jobs"], [others[2], build, held])      # which keep their turn
+        self.assertEqual(self.store.first({"jobs": [others[2], held], **body})["jobs"], [build, held, others[2]])      # they keep their turn
         self.assertEqual([r["job"] for r in self.store.top()["first_jobs"]], [build, held, late, others[2]])
         self.store.machine({"state": "open"}, "one")
         for job in (build, held, late, others[2], others[0], others[1]):

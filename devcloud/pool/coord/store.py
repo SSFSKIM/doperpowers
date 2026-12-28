@@ -396,6 +396,7 @@ class Store(fleet.Fleet):
         for i, job in enumerate(order, 1):
             self._run("INSERT OR IGNORE INTO first_jobs VALUES(?,?,?,?,?)", job, turn + i, now, body["why"], body["by"])
         self._plan()
+        order = [r[0] for r in self._run("SELECT f.job FROM first_jobs f JOIN jobs j ON j.id=f.job WHERE j.ended IS NULL ORDER BY f.turn") if r[0] in order]
         return {"jobs": order, "why": body["why"], "by": body["by"]}
 
     def _windows(self, now):
@@ -713,6 +714,7 @@ class Store(fleet.Fleet):
                     fail(409, "collision", "Two granted jobs have the same key.")
                 self._run("INSERT INTO aliases VALUES(?,?)", other["id"], job)
                 self._run("UPDATE aliases SET job=? WHERE job=?", job, other["id"])
+                self._run("UPDATE OR REPLACE first_jobs SET job=? WHERE job=?", job, other["id"])
                 self._run("DELETE FROM jobs WHERE id=?", other["id"])
             missing = not s.get("in") and s["commit"] not in self.sources.have(s["project"])
             self._run("INSERT INTO jobs(id,key,submission,submitted,state,missing,cancelled) "

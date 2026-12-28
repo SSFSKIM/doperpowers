@@ -3,6 +3,7 @@ runner still knows. `--install` has launchd do it every minute; it is for a Mac 
 
 import contextlib
 import datetime
+import fcntl
 import hashlib
 import os
 import pathlib
@@ -30,9 +31,20 @@ def backup(link):
     """`record.sqlite`, the newest whole copy, and the last one of each of the days before."""
     at = place()
     at.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(at / "lock", "w") as lock:        # else an older copy could take a newer one's place, which the coordinator counts on already
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _backup(link, at)
+
+
+def _backup(link, at):
     new, kept = at / f".new.{os.getpid()}", at / "record.sqlite"
     try:
-        copy, came, whole = _fetch(link, kept, new)
+        copy, came = _fetch(link, kept, new)
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{new}?mode=ro&immutable=1", uri=True)) as record:
+                whole = record.execute("PRAGMA quick_check").fetchone()[0] == "ok" and record.execute("SELECT 1 FROM meta").fetchone()
+        except sqlite3.Error:
+            whole = False
         if not whole:
             raise ClientError(UNREACHABLE, f"what the coordinator sent is not a whole record; the copy from before stays in {kept}")
         if kept.exists():
@@ -50,22 +62,17 @@ def backup(link):
 
 
 def _fetch(link, kept, new):
-    """(this copy's name, the bytes that came, whether it is whole). Of a record of hundreds of megabytes a minute changes some hundred
+    """(this copy's name, the bytes that came). Of a record of hundreds of megabytes a minute changes some hundred
     kilobytes, so only the blocks come that the last copy lacks: all of it every minute filled the line of the house."""
     private = {"opener": lambda name, flags: os.open(name, flags, 0o600)}
     try:
         headers, data = link.fetch("/v1/backup/changes", "POST", wire.digests(kept) if kept.exists() else b"", timeout=180)
     except ClientError as error:
-        if "No such request" not in str(error):
+        if error.code != REFUSED:
             raise
         headers, data = link.fetch("/v1/backup", timeout=180)        # a coordinator from before there was the other
         with open(new, "wb", **private) as f:
             f.write(data)
-        try:
-            with contextlib.closing(sqlite3.connect(f"file:{new}?mode=ro&immutable=1", uri=True)) as record:
-                whole = record.execute("PRAGMA quick_check").fetchone()[0] == "ok" and record.execute("SELECT 1 FROM meta").fetchone()
-        except sqlite3.Error:
-            whole = False
     else:
         with open(new, "wb", **private):
             pass
@@ -74,7 +81,7 @@ def _fetch(link, kept, new):
         try:
             size, changes = int(headers["X-Size"]), memoryview(zlib.decompress(data))
         except zlib.error:
-            return headers["X-Copy"], len(data), False
+            size, changes = 0, b""
         with open(new, "r+b") as f:
             while changes:
                 at, n = int.from_bytes(changes[:4], "big"), int.from_bytes(changes[4:8], "big")
@@ -83,10 +90,11 @@ def _fetch(link, kept, new):
                 changes = changes[8 + n:]
             f.truncate(size)
         with open(new, "rb") as f:
-            whole = hashlib.file_digest(f, "blake2b").hexdigest() == headers["X-Whole"]
+            if hashlib.file_digest(f, "blake2b").hexdigest() != headers["X-Whole"]:
+                os.truncate(new, 0)     # no record at all, then
     with open(new, "rb") as f:
         os.fsync(f.fileno())
-    return headers["X-Copy"], len(data), whole
+    return headers["X-Copy"], len(data)
 
 
 def _program():

@@ -138,7 +138,7 @@ class CoordinatorTest(ClientBase):
                 (at / f"record-2020-01-0{day}.sqlite").write_text("")
             os.utime(at / "record.sqlite", (time.time() - 2 * 86400,) * 2)
             self.assertEqual(self.client("pool", "backup")[0], 0)
-            names = sorted(path.name for path in at.iterdir())
+            names = sorted(path.name for path in at.glob("*record*"))
             self.assertEqual((len(names), names[0]), (8, "record-2020-01-03.sqlite"))
             whole, fetch = (at / "record.sqlite").read_bytes(), Link.fetch
 
@@ -155,7 +155,7 @@ class CoordinatorTest(ClientBase):
                     code, _, err = self.client("pool", "backup")
                 self.assertEqual((code, (at / "record.sqlite").read_bytes()), (241, whole))
                 self.assertIn("not a whole record", err)
-                self.assertEqual(sorted(path.name for path in at.iterdir()), names)
+                self.assertEqual(sorted(path.name for path in at.glob("*record*")), names)
             cut = None
             with mock.patch.object(Link, "fetch", side_effect=older, autospec=True):
                 self.assertEqual(self.client("pool", "backup")[0], 0)
