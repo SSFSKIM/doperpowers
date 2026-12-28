@@ -22,7 +22,7 @@ import time
 import traceback
 
 from .. import wire
-from . import gpu, hold, launch, login, machine, outputs, procs, record, supervise
+from . import gpu, growth, hold, launch, login, machine, outputs, procs, record, supervise
 from .leave import Leaving
 from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_open, job_environment, login_environment,
                         pool_toml, preparation)
@@ -74,6 +74,7 @@ class Attempt:
         self.to_go = 0                               # bytes of that, still here for those who were sent here before
         self.version, self.told = 1, 0
         self.shipper = None
+        self.disk, self.grown = record.read(at / "disk.json"), 0.0      # {"start", "fresh", "want"}: GB of its workspace, and what it will probably take more
         self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
         self.gpu_short = card.get("short", False)       # whether the card ever had less left than it could still take of its claim
         self.card_settled = (record.read(at / "settled-card.json") or {}).get("kept_gb")
@@ -138,6 +139,11 @@ class Attempt:
                 self.card_settled = settled
 
     @property
+    def coming(self):
+        """GB of the disk that it will probably still take."""
+        return max(0.0, self.disk["want"] - self.grown) if self.active and self.disk else 0.0
+
+    @property
     def use(self):
         """As the supervisor last measured it."""
         return record.read(self.at / "use.json") or {"cores": 0.0, "gb": 0.0}
@@ -182,6 +188,7 @@ class Runner:
         self.seq = self.seq_end = int(self.once(self.store / "seq", lambda: "0"))
         self.seen, self.full = -1, True
         self.systemd = self.config.get("systemd") is not False and launch.has_systemd()
+        self.growth = growth.Growth(self.store / "growth.json")
         self.repos, self.spaces = Repos(self.base / "repos"), Workspaces(self.base / "ws")
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
@@ -543,8 +550,21 @@ class Runner:
                     w = self.spaces.make(a.grant, a.key, time.time())
                 a.workspace = w
             if w:
+                self.disk_for(a, w)
                 return w
             self.make_room()
+
+    def disk_for(self, a, w):
+        """Counts what the job will probably take of the disk, and refuses it where that isn't there: a disk that others fill up ends them all."""
+        if (w.state["job"], w.state["attempt"]) != (a.job, a.attempt) or not a.disk:
+            fresh = w.state["job"] is None
+            disk = {"start": 0.0 if fresh else round(growth.taken(w.at) or 0, 2), "fresh": fresh, "want": round(self.growth.expect(a.asked, fresh), 2)}
+            wire.write_durably(a.at / "disk.json", disk)
+            a.disk = disk
+        if self.tight():
+            self.make_room()
+        if self.tight() and any(x.active and x is not a and x.disk for x in list(self.attempts.values())):
+            raise Refused(f"the disk would run full: {machine.disk_free(self.base):.0f} GB are free, and the jobs here will probably take {self.coming():.0f} more")
 
     def input(self, a, given):
         path = below(given["path"])
@@ -735,6 +755,8 @@ class Runner:
         if a.workspace:
             self.keep(a, wanted, [p for p in plan["outputs"] if p not in wanted])
             a.workspace.save(used=time.time())
+            if a.disk and self.measure(a):
+                self.growth.learn(a.asked, a.disk["fresh"], max(0.0, a.grown))
         else:
             wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": dict.fromkeys(wanted, "its workspace is gone")})
         self.clear_runtime(a)           # after the outputs: one can be a link to there
@@ -901,7 +923,7 @@ class Runner:
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
                     "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(free_gb, 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
-                            "disk_wanted_gb": round(self.disk_wanted(), 1), "gpus": cards},
+                            "disk_wanted_gb": round(self.disk_wanted(), 1), "disk_coming_gb": round(self.coming(), 1), "gpus": cards},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
 
     def card_gb(self, c):
@@ -1324,13 +1346,37 @@ class Runner:
         """What is to stay free, in GB: `disk_wanted_gb` of its config where others need the room."""
         return float(self.config.get("disk_wanted_gb") or machine.disk_wanted(self.base))
 
+    def coming(self):
+        """GB that the jobs here will probably still take."""
+        return sum(a.coming for a in list(self.attempts.values()))
+
+    def measure(self, a):
+        """Looks how many GB more of the attempt there are than when it came, and answers whether that worked."""
+        there = growth.taken(a.workspace.at, a.at / "out") if a.workspace else None
+        if there is not None:
+            a.grown = there - a.disk["start"]
+        return there is not None
+
+    def watching_disk(self):
+        """What the jobs took so far, looked at where it can matter, and never beside a job that is timed."""
+        time.sleep(15)
+        running = [a for a in list(self.attempts.values()) if a.active and a.disk and a.workspace]
+        if machine.disk_free(self.base) < self.coming() + 2 * self.disk_wanted() and not any(a.asked["needs"].get("alone") for a in running):
+            for a in running:
+                self.measure(a)
+
     def roomy(self, times=1.0):
-        """Whether enough is free, with what goes in a few minutes (`clear_moved`)."""
-        return machine.disk_free(self.base) + sum(a.to_go for a in list(self.attempts.values())) / 1e9 >= times * self.disk_wanted()
+        """Whether enough is free, with what goes in a few minutes (`clear_moved`), and also for what the jobs here will still take."""
+        free = machine.disk_free(self.base) + sum(a.to_go for a in list(self.attempts.values())) / 1e9
+        return free >= max(times * self.disk_wanted(), self.coming() + self.disk_wanted() / 4)
+
+    def tight(self):
+        """Whether what the jobs here will still take leaves next to nothing (`plan.py` sends none then: a quarter of what is wanted)."""
+        return machine.disk_free(self.base) - self.coming() < self.disk_wanted() / 4
 
     def takes_jobs(self):
         """Whether so much is free by now that jobs are sent here (`plan.py`: half of what is wanted)."""
-        return machine.disk_free(self.base) >= self.disk_wanted() / 2
+        return machine.disk_free(self.base) >= self.disk_wanted() / 2 and not self.tight()
 
     def send_off(self):
         """Outputs that are seldom asked for any more go to the coordinator's disk, from where whoever wants one gets it: the old
@@ -1478,7 +1524,7 @@ class Runner:
             self.always(self.watching_cards)
             if not gpu.metal() and not gpu.follow_faults(self.fault):
                 say(gpu.BLIND)
-        for work in (self.measuring, self.reporting, self.housekeeping, self.clearing, *[self.replaying] * REPLAYS, self.leaving.attend):
+        for work in (self.measuring, self.watching_disk, self.reporting, self.housekeeping, self.clearing, *[self.replaying] * REPLAYS, self.leaving.attend):
             self.always(work)
         if self.config.get("self_stop"):
             self.always(self.leaving.alone)

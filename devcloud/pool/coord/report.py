@@ -377,7 +377,7 @@ class _Past(_Calendar):
                 counted[minute] += d.cores
                 asked[minute] += r.job.needs["cores"]
         taking = {minute for minute, s in m.samples.items() if s["open"] and s.get("state", "open") == "open" and
-                  s["disk_free_gb"] >= s.get("disk_wanted_gb", 20) / 2}
+                  s["disk_free_gb"] >= max(s.get("disk_wanted_gb", 20) / 2, s.get("disk_coming_gb", 0) + s.get("disk_wanted_gb", 20) / 4)}
         for minute in range(int(past.since // 60), int(past.until // 60) + 1):
             room = None
             if minute in taking and minute - 1 in taking:

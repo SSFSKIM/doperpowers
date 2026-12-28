@@ -311,6 +311,8 @@ class _Calendar:
             self.failure = ("local-rule", m.now.get("why") or f"machine is {m.state}")
         elif m.now["disk_free_gb"] < (threshold := m.now.get("disk_wanted_gb", 20) / 2):
             self.failure = ("disk", f"less than {threshold:g} GB free")
+        elif m.now["disk_free_gb"] - m.now.get("disk_coming_gb", 0) < threshold / 2:
+            self.failure = ("disk", f"{m.now['disk_free_gb']:g} GB free, of which its jobs will take about {m.now['disk_coming_gb']:g}")
         if self.failure:
             return
 

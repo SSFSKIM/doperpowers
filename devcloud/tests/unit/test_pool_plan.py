@@ -163,6 +163,9 @@ class Placement(unittest.TestCase):
         self.assertEqual(self.decide([job(1)], [m])[1].machine, "a")
         m.now.update(disk_free_gb=12, disk_wanted_gb=30)
         self.assertEqual(self.decide([job(1)], [m])[1].reason["kind"], "disk")
+        for coming, takes in ((10, "a"), (13, None)):        # a quarter of what is wanted stays free of what its jobs will still take
+            m.now.update(disk_free_gb=20, disk_coming_gb=coming)
+            self.assertEqual(self.decide([job(1)], [m])[1].machine, takes)
 
     def test_size_failure_not_masked_by_unrelated_machine(self):
         m = host("b")

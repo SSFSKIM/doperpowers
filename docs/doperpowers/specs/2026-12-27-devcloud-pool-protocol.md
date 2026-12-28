@@ -118,12 +118,14 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
      "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "gpu_room": 0.5, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
-             "disk_wanted_gb": 30, "people": 1, "ruled": false, "aside_cores": 3.5},
+             "disk_wanted_gb": 30, "disk_coming_gb": 12.5, "people": 1, "ruled": false, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
                    "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5, "kept_gpu_gb": 3.0}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398, "copied_gb": 1.2}, "grant": Grant (full reports only)}]}
 
+`disk_coming_gb`: what the jobs there will probably still take of the disk, by what the last of their names took there, else their project's
+(a new checkout apart from a used one). No job is sent where less than half of `disk_wanted_gb` is free, or less than a quarter beyond that.
 `ruled`: it is closed by its own `rule` or queue lock, and not for want of disk. `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
 a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less, settled once, for a job that had
 run for a while: a background one for three minutes, then half as much again as its peak until then; any other for eight, then twice
