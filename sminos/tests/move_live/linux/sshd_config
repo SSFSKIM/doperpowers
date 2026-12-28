@@ -1,0 +1,10 @@
+# The way into the rig's Linux machine. Its keys are in memory (/run/rig) and go with the container.
+Port 22
+HostKey /run/rig/host_key
+AuthorizedKeysFile /run/rig/authorized_keys
+AuthenticationMethods publickey
+PermitRootLogin no
+UsePAM no
+PidFile none
+MaxSessions 100
+MaxStartups 100

@@ -1,6 +1,6 @@
 """What the rig does on one machine, run there (common.Machine.local). Each verb prints one line of JSON last.
 
-    disk <GB> | disk-fill <MB left> | disk-free | undisk     the root as a small disk of its own
+    disk <GB> | disk-fill <MB left> | disk-free | undisk     the root as a small disk of its own (a container has made it)
     init                       the root's folders, settings, identity and programs, from me.json and seed.tar
     plugin                     the plugin tree under tree/ installed as the rig's sminos
     start | stop | status      endpoint stand-in and `sminos daemon run`; stop ends the rig's sessions too
@@ -74,12 +74,15 @@ def disk_fill(left):
         raise RuntimeError("the root is no disk of its own here")
     want = free()["free_mb"] - int(left)
     fd = os.open(os.path.join(ROOT, "ballast"), os.O_RDWR | os.O_CREAT, 0o600)
-    step = 64
+    step, had = 64, os.fstat(fd).st_size >> 20
     while want > 0 and step:
         step = min(step, want)
         try:
-            fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step << 20, 0))   # F_PREALLOCATE, all of it, past the end
-            want -= step
+            if C.LINUX:
+                os.posix_fallocate(fd, had << 20, step << 20)
+            else:
+                fcntl.fcntl(fd, 42, struct.pack("=Iiqqq", 4, 3, 0, step << 20, 0))   # F_PREALLOCATE, all of it, past the end
+            want, had = want - step, had + step
         except OSError:      # what the file system calls free is not all to be had
             step //= 2
     os.close(fd)
@@ -237,13 +240,12 @@ def kill_reviving(sid, when="", bound=1500):
             return (0, {})
         now = C.read(path) or {}
         rec = next((r for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid), None)
-        return (rec["pid"], now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") \
+        return (C.P.name(rec["pid"]), now) if rec and now.get("pid") == rec["pid"] and bool(now.get("done")) == (when == "reported") \
             and (when != "middle" or now.get("agents")) else None
     got = C.until(ask, float(bound), 0.05)
-    if not got or not got[0]:
+    if not got or not got[0] or not C.P.send(got[0], signal.SIGKILL):
         return {"killed": None}
-    os.kill(got[0], signal.SIGKILL)
-    return {"killed": got[0], "at": time.time(), "agents": {k: v.get("state") for k, v in (got[1].get("agents") or {}).items()},
+    return {"killed": got[0]["pid"], "at": time.time(), "agents": {k: v.get("state") for k, v in (got[1].get("agents") or {}).items()},
             "main": got[1].get("main")}
 
 
@@ -251,17 +253,16 @@ def kill_commands(sid, bound=400):
     """The session's commands here ended the moment its process is gone: an engine that ties them to itself by a pipe (its
     "lifeline", off on this one) leaves none behind. How many, and when."""
     pid = next(r["pid"] for r, alive in C.sessions(ROOT) if alive and r["sessionId"] == sid)
-    began, below, end = C.started(pid), {}, time.time() + float(bound)
-    while C.started(pid) == began:
+    engine, below, end = C.P.name(pid), {}, time.time() + float(bound)
+    while engine and C.P.runs(engine):
         if time.time() > end:
             return {"killed": None}
         below = descendants([pid]) or below     # an engine that is just gone has none
         time.sleep(0.1)
     hit = []
     for q, at in below:
-        if C.started(q) == at:
+        if C.P.send({"pid": q, "start": at}, signal.SIGKILL):
             hit.append(q)
-            os.kill(q, signal.SIGKILL)
     return {"killed": hit, "at": time.time()}
 
 
@@ -339,27 +340,29 @@ def stop():
             said["engine"] = (p.stdout or p.stderr).strip()[-200:]
         except subprocess.TimeoutExpired:
             said["engine"] = "no answer"
-    for pid, start_ in procs + below + left_over():
-        C.end(pid, start_, 5)
+    ends = {(pid, start_): C.end(pid, start_, 5) for pid, start_ in procs + below + left_over()}
     for name in ("sampler", "daemon", "endpoint"):
         said[name] = C.stop(ROOT, name)
     for f in os.listdir(os.path.join(ROOT, "run")) if os.path.isdir(os.path.join(ROOT, "run")) else []:
         if f.endswith(".pid"):
             said[f[:-4]] = C.stop(ROOT, f[:-4])
-    for pid, start_ in left_over():
-        C.end(pid, start_, 3)
+    ends.update({(pid, start_): C.end(pid, start_, 3) for pid, start_ in left_over()})
+    unsure = ["%s (%s)" % (n, x) for n, x in said.items() if n != "engine" and x not in C.ENDED] + \
+        ["process %d (%s)" % (pid, x) for (pid, _), x in ends.items() if x not in C.ENDED]
+    if unsure:
+        said["failed"] = unsure
     t = table()
     said["left"] = [t[p][2][:120] for p, _ in left_over() if p in t]
     return said
 
 
 def table():
-    """{pid: (ppid, start, command)}"""
+    """{pid: (ppid, start, command)} of every process that has a name."""
     out = {}
-    for ln in call(["/bin/ps", "-axo", "pid=,ppid=,lstart=,command="], env=C.PLAIN).splitlines():
-        w = ln.split(None, 7)
-        if len(w) == 8:
-            out[int(w[0])] = (int(w[1]), " ".join(w[2:7]), w[7])
+    for ln in call(["/bin/ps", "-axo", "pid=,ppid=,command="]).splitlines():
+        w = ln.split(None, 2)
+        if len(w) == 3 and (start := C.started(int(w[0]))):
+            out[int(w[0])] = (int(w[1]), start, w[2])
     return out
 
 
@@ -376,7 +379,7 @@ def descendants(pids):
 
 def left_over():
     """What the rig started here and nothing above it holds any more: processes that carry its environment (RIG_ROOT, as
-    ps reads it), the shells in which its engine runs a session's commands (a system binary shows no environment; the
+    ps or /proc has it), the shells in which its engine runs a session's commands (a system binary shows no environment; the
     engine's snapshot of this root's config is on its line), and everything below either. A process that only names
     the root, someone's look at a log of it, is not the rig's; nor is this command, nor the controlling machine's calls
     to the others, whose roots have the same name."""
@@ -384,15 +387,28 @@ def left_over():
     while p in t and p > 1:
         mine.add(p)
         p = t[p][0]
-    whole = {}
-    for ln in call(["/bin/ps", "-axEww", "-o", "pid=,command="], env=C.PLAIN).splitlines():
-        pid, _, cmd = ln.strip().partition(" ")
-        whole[int(pid)] = cmd.strip()
-    env, shells = " RIG_ROOT=%s " % ROOT, "source %s/h/.claude/shell-snapshots/" % ROOT
+    env, shells = carrying(t), "source %s/h/.claude/shell-snapshots/" % ROOT
     ours = {q for q, (_, _, cmd) in t.items() if q not in mine and "/rig/local.py" not in cmd
-            and (env in whole.get(q, "")[len(cmd):] + " " and whole[q].startswith(cmd) or shells in cmd.replace("'", ""))}
+            and (q in env or shells in cmd.replace("'", ""))}
     kids = {q for q, _ in descendants(list(ours))} - mine
     return [(q, t[q][1]) for q in sorted(ours | kids) if q in t]
+
+
+def carrying(t):
+    """The processes of `t` whose environment names this root."""
+    if C.LINUX:
+        out = set()
+        for q in t:
+            with contextlib.suppress(OSError):
+                with open("/proc/%d/environ" % q, "rb") as f:
+                    if os.fsencode("RIG_ROOT=" + ROOT) in f.read().split(b"\0"):
+                        out.add(q)
+        return out
+    whole, env = {}, " RIG_ROOT=%s " % ROOT
+    for ln in call(["/bin/ps", "-axEww", "-o", "pid=,command="], env={**os.environ, "LC_ALL": "C"}).splitlines():
+        pid, _, cmd = ln.strip().partition(" ")
+        whole[int(pid)] = cmd.strip()
+    return {q for q, (_, _, cmd) in t.items() if env in whole.get(q, "")[len(cmd):] + " " and whole[q].startswith(cmd)}
 
 
 # ------------------------------------------------------------ programs
@@ -410,7 +426,7 @@ def run(spec):
 
 def shell(cmd):
     env = C.environment(ROOT)
-    for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+    for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "TZ"):     # TZ: container.py's `back_timezone`
         if k in os.environ:
             env[k] = os.environ[k]
     os.chdir(env["HOME"])
@@ -429,16 +445,18 @@ def sampler():
 def sample():
     import http.client
     import socket
-    path = os.path.join(ROOT, "run", "samples.jsonl")
-    starts, last = {}, {}
+    path, last = os.path.join(ROOT, "run", "samples.jsonl"), {}
     while True:
         now, held = time.time(), {}
-        for rec, alive in C.sessions(ROOT):
-            sid, pid = rec.get("sessionId"), rec["pid"]
-            if not alive or not sid:
-                continue
-            starts.setdefault(pid, C.started(pid))
-            held.setdefault(sid, []).append({"pid": pid, "start": starts[pid], "status": rec.get("status")})
+        try:
+            for rec, alive in C.sessions(ROOT, 2):
+                sid, pid = rec.get("sessionId"), rec["pid"]
+                if alive and sid and (start := C.started(pid)):
+                    held.setdefault(sid, []).append({"pid": pid, "start": start, "status": rec.get("status")})
+            C.append(path, {"at": now, "session": None, "round": len(held)})     # what was seen in it is all there was
+        except (C.P.Refused, OSError):
+            time.sleep(0.2)
+            continue     # the judge misses the round (judge.GAP_S)
         for sid, procs in held.items():
             said = {}
             try:

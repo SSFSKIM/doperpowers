@@ -2122,6 +2122,148 @@ class CannotTell(Case):
             self.assertEqual(new, git(self.B.repo, "rev-parse", "taken"))
 
 
+class AnotherSystem(Case):
+    """A Mac at one end and Linux at the other: the temporary folder's two names, file names one of them cannot hold, and
+    what was compiled for the other."""
+
+    def setUp(self):
+        super().setUp()
+        self.rig.one_mac_one_linux()
+        self.rig.clones()
+        self.w = self.rig.worktree("one")
+        self.path = self.rig.session(self.w)
+
+    def why(self, **k):
+        return " ".join("%s %s" % (r["path"], r["why"]) for r in self.plan(**k)["refused"])
+
+    def told(self, there, **k):
+        """The plan as it would be with another machine there: `there` for each unit, `system` of it."""
+        look = cargo.ask_look
+
+        def ask(*a):
+            said = look(*a)
+            said["system"].update(k)
+            for u in said["units"].values():
+                u.update(there)
+            return said
+        with mock.patch.object(cargo, "ask_look", ask):
+            return self.plan()
+
+    def test_the_temporary_folder_there_and_back(self):
+        a, b = self.A.at("private/tmp"), self.B.at("tmp")
+        out = "claude-%d/%s/%s/tasks/b1.output" % (os.getuid(), self.rig.slug, SESSION)
+        write(os.path.join(a, out), "one\n")
+        write(os.path.join(a, "notes/n"), "one\n")
+        with self.A.here():
+            git(self.A.repo, "worktree", "add", "-q", "-b", "tmp-one", os.path.join(a, "wt"))
+        write(os.path.join(a, "wt", "new"), "one\n")
+        with_ = {"with": [self.A.at("tmp/notes"), self.A.at("tmp/wt")]}
+        self.assertEqual([], self.plan(options=with_)["refused"])
+        self.copy(options=with_)
+        self.depart()
+        self.arrive()
+        self.settle()
+        for rel in (out, "notes/n", "wt/new"):
+            self.assertEqual(b"one\n", read(os.path.join(b, rel)))
+            write(os.path.join(b, rel), "one\ntwo\n")
+        with self.B.here():
+            self.assertEqual("", git(os.path.join(b, "wt"), "status", "--porcelain", "-uno"))
+            git(self.B.repo, "worktree", "add", "-q", "-b", "tmp-two", os.path.join(b, "wt2"))   # git here says /tmp
+            with_ = {"with": [os.path.join(b, "wt2")]}
+        said = self.plan(back=True, options=with_)
+        self.assertEqual([], said["refused"])
+        self.assertEqual({self.B.at("private/tmp", n) for n in ("wt", "wt2")}, {w["path"] for w in said["worktrees"]} - {self.rig.there(self.w)})
+        self.copy(OP2, back=True, options=with_)
+        self.depart(OP2, back=True)
+        self.arrive(OP2, back=True)
+        self.settle(OP2, back=True)
+        for rel in (out, "notes/n", "wt/new"):
+            self.assertEqual(b"one\ntwo\n", read(os.path.join(a, rel)))
+        with self.A.here():
+            self.assertEqual("tmp-two", git(os.path.join(a, "wt2"), "branch", "--show-current"))
+        with self.B.here():
+            said = cargo.clean(OP2)
+        self.assertEqual([], said["stays"])
+        self.assertFalse(os.path.exists(os.path.join(b, out)))
+
+    def test_a_machine_without_the_folders_name_refuses(self):
+        os.unlink(self.B.at("private/tmp"))
+        self.assertIn(self.B.at("tmp") + " is the temporary folder there", self.why())
+        self.assertIn("ln -s /tmp /private/tmp", self.plan()["refused"][0]["fix"])
+
+    def test_an_older_sminos_there_refuses_in_words(self):
+        call = cargo.Far.call
+
+        def older(far, head, *a, **k):
+            said = call(far, head, *a, **k)
+            if head["do"] == "look":
+                del said["system"]
+            return said
+        with mock.patch.object(cargo.Far, "call", older), self.assertRaisesRegex(cargo.Refused, "older than this one"):
+            self.plan()
+
+    def test_a_session_started_in_the_temporary_folder_refuses(self):
+        os.makedirs(self.A.at("private/tmp/work"))
+        shutil.rmtree(self.rig.folder)
+        self.rig.session(self.A.at("private/tmp/work"))
+        self.assertIn("is where the session was started", self.why())
+
+    def test_whether_a_disk_folds_names(self):
+        path = write(self.A.at("Case/file"), "x")
+        self.assertEqual(os.path.exists(self.A.at("case/FILE")), wire.folds(path))
+        self.assertFalse(wire.folds("/"))
+
+    def test_names_the_other_disk_takes_for_one(self):
+        why = lambda names, *a: dict(cargo.unnameable({"kind": "job"}, names, *a))
+        two = ["a/README", "a/readme", "b", "caf\u00e9", "cafe\u0301", "\udcff"]
+        self.assertEqual({"a/readme", "caf\u00e9", "\udcff"}, set(why(two, False, True, "darwin")))
+        self.assertEqual({}, why(two, False, False, "linux"))
+        self.assertEqual({}, why(two[:3], True, True, "darwin"))
+        self.assertEqual({"d/" + "\uac00" * 86}, set(why(["d/" + "\uac00" * 86, "\uac00" * 85], True, False, "linux")))
+
+    def test_a_name_git_spells_otherwise_refuses(self):
+        with self.A.here():
+            for name in ("Upper", "caf\u00e9"):
+                write(os.path.join(self.w, name), "x")
+            git(self.w, "add", "-A")
+            git(self.w, "commit", "-qm", "names")
+            for name, now in (("Upper", "upper"), ("caf\u00e9", "cafe\u0301")):
+                os.rename(os.path.join(self.w, name), os.path.join(self.w, "x"))
+                os.rename(os.path.join(self.w, "x"), os.path.join(self.w, now))
+        with mock.patch.object(cargo, "folds", lambda _: True):
+            said = {os.path.basename(r["path"]): r["why"] for r in self.told({"folds": False})["refused"]}
+        self.assertEqual({"upper", "cafe\u0301"}, set(said))
+        self.assertIn("(Upper)", said["upper"])
+        self.assertIn("another Unicode form", said["cafe\u0301"])
+
+    def test_what_was_compiled_is_named_where_the_machines_differ(self):
+        at = lambda rel, n=10: write(os.path.join(self.w, "build", rel), "x" * n)
+        for rel in (".venv/pyvenv.cfg", ".venv/bin/python", "web/node_modules/a/build/Release/a.node", "web/node_modules/b/index.js",
+                    "pure/node_modules/c/index.js", "app/.build/workspace-state.json", "rust/target/.rustc_info.json",
+                    "Tool.app/Contents/MacOS/Tool", "web/node_modules/a/.venv/pyvenv.cfg", "esb/node_modules/@esbuild/darwin-arm64/bin/esbuild"):
+            at(rel)
+        at("rust/target/debug/big", 500)
+        self.assertEqual([], self.plan()["compiled"])
+        said = self.told({}, cpu="other")
+        self.assertEqual("other", said["systems"]["there"]["cpu"])
+        self.assertEqual((os.path.join(self.w, "build/rust/target"), "a Rust build", 510), tuple(said["compiled"][0].values()))
+        self.assertEqual({".venv", "web/node_modules", "app/.build", "rust/target", "Tool.app", "esb/node_modules"},
+                         {os.path.relpath(c["path"], os.path.join(self.w, "build")) for c in said["compiled"]})
+        self.assertEqual([{"path": "/v", "what": "a Python environment", "bytes": 0}], cargo.compiled("/v", {"pyvenv.cfg": ("l", "x")}))
+
+    def test_a_disk_that_cannot_hold_a_file_still_is_told(self):
+        write(os.path.join(self.w, "log"), "x")
+        with mock.patch.object(cargo, "whole_copies", lambda _: False):
+            self.assertIn("cannot hold a file still", " ".join(self.plan()["notes"]))
+        src, dst = write(self.A.at("c1"), "x" * 5000), self.A.at("c2")
+        try:
+            wire.clone(src, dst, whole=True)
+            could = True
+        except OSError:
+            could = False
+        self.assertEqual(could, wire.whole_copies(self.A.root))
+
+
 class Wire(unittest.TestCase):
     def test_whoever_waits_for_an_answer_waits_for_what_it_does(self):
         echo = "import sys; sys.path.insert(0, %r); import sminos_move_wire as w\nwhile True:\n" \
@@ -2183,6 +2325,27 @@ class Wire(unittest.TestCase):
         for op in ("", "../x", "a/b", ".."):
             with self.assertRaises(wire.Refused):
                 wire.cargo_dir(op)
+
+    def test_a_cut_connection_s_far_end_is_ended_only_where_it_is_surely_that(self):
+        """Its pid stands in the lock's file, and may be another process's by the time the next one comes."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "lock")
+            code = "import sys, time\nsys.path.insert(0, %r)\nimport sminos_move_wire as w\nk = w.Lock(%r, end_holder=True)\nprint(1, flush=True)\ntime.sleep(60)"
+            holder = subprocess.Popen([sys.executable, "-B", "-c", code % (os.path.dirname(wire.__file__), path)], stdout=subprocess.PIPE)
+            self.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
+            holder.stdout.readline()
+            with open(path) as f:
+                noted = f.read()
+            for other in (str(holder.pid), noted + "0", "%d " % holder.pid):   # a pid alone, and one that began at another time
+                with open(path, "w") as f:
+                    f.write(other)
+                with self.assertRaises(wire.Refused):
+                    wire.Lock(path, end_holder=True, wait=0.3)
+                self.assertIsNone(holder.poll())
+            with open(path, "w") as f:
+                f.write(noted)
+            wire.Lock(path, end_holder=True, wait=10).close()
+            self.assertEqual(holder.wait(10), -15)
 
 
 if __name__ == "__main__":

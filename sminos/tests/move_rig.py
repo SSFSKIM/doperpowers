@@ -106,6 +106,14 @@ class Rig:
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="smv", dir="/tmp"))
         self.A, self.B = Machine(self.root, "A", "B"), Machine(self.root, "B", "A")
 
+    def one_mac_one_linux(self):
+        """Each with the temporary folder its system has: A resolves /tmp to /private/tmp, B has that name as a link."""
+        for m, name, link, to in ((self.A, "private/tmp", "tmp", "private/tmp"), (self.B, "tmp", "private/tmp", "../tmp")):
+            os.makedirs(m.at(name))
+            os.makedirs(os.path.dirname(m.at(link)), exist_ok=True)
+            os.symlink(to, m.at(link))
+            m.env["SMINOS_MOVE_TMP"] = "%s=%s" % (m.at("private/tmp"), m.at("tmp"))
+
     def close(self):
         for base, dirs, _ in os.walk(self.root):
             for d in dirs:

@@ -8,7 +8,6 @@ Run: python3 -B sminos/tests/test_move_parts.py
 """
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
-import argparse
 import contextlib
 import io
 import json
@@ -27,12 +26,15 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from test_threads import Machine, sminos, threads  # noqa: E402
 from test_wake_seat import Wakers  # noqa: E402
+import wake_engine  # noqa: E402
 import sminos_agent_threads as agent_threads  # noqa: E402
 import sminos_daemon  # noqa: E402
 import sminos_move as verbs  # noqa: E402
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 import sminos_move_parts as parts  # noqa: E402
+import sminos_move_process as P  # noqa: E402
+import sminos_move_rest as R  # noqa: E402
 import sminos_move_worker as W  # noqa: E402
 import sminos_wake as wake  # noqa: E402
 
@@ -140,11 +142,54 @@ class Engine(Wakers):
         tid, sid = self.stopped()
         engine.start(sid, self.root, "")
         was = engine.running(sid)
-        with mock.patch.object(sminos, "claude_stop", lambda short: False), mock.patch.object(parts, "END_WAIT", 0.3):
+        with mock.patch.object(R, "tell_to_stop", lambda s, p, short: False), mock.patch.object(parts, "END_WAIT", 0.3):
             engine.end(sid, was)
         self.assertIsNone(engine.running(sid))
         engine.end(sid, was)   # and again, with none
 
+    def test_a_process_that_has_another_session_by_now_is_left_alone(self):
+        """In one process another conversation may follow: before the order, and while its end is waited for."""
+        for when in ("before", "meanwhile"):
+            with self.subTest(when):
+                tid, sid = self.stopped()
+                engine.start(sid, self.root, "")
+                was, told = engine.running(sid), []
+                path = os.path.join(sminos.session_config_dir(sid), "sessions", "%d.json" % was["pid"])
+
+                def other(*_, path=path):
+                    rec = sminos.json_at(path)
+                    with open(path, "w") as f:
+                        json.dump({**rec, "sessionId": str(uuidlib.uuid4())}, f)
+                    return True
+                if when == "before":
+                    other()
+                run = subprocess.run
+                with mock.patch.object(parts, "END_WAIT", 0.3), mock.patch.object(R.subprocess, "run", lambda argv, **kw: (
+                        told.append(argv), other(), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[2] if argv[:2] == ["claude", "stop"] else run(argv, **kw)):
+                    engine.end(sid, was)
+                self.assertEqual((len(told), P.runs(was)), (when == "meanwhile", True))
+                P.send(was, 9)
+
+    def test_a_process_that_cannot_be_looked_at_is_not_ended(self):
+        """Its pid may be another's by now, and its job: what is not surely the session's gets no signal, and the supervisor no order."""
+        tid, sid = self.stopped()
+        engine.start(sid, self.root, "")
+        was, real = engine.running(sid), P._seen
+
+        def seen(pid):
+            if pid == was["pid"]:
+                raise P.Unknown("process %d could not be looked at" % pid)
+            return real(pid)
+        kill, sent = os.kill, []
+        with mock.patch.object(P, "_seen", seen), mock.patch.object(P, "asked", lambda what, wait=0: what()), \
+                mock.patch.object(R, "tell_to_stop", side_effect=AssertionError("told")), \
+                mock.patch.object(os, "kill", lambda pid, sig: sent.append(sig) if sig else kill(pid, 0)):
+            for ask in (lambda: engine.running(sid), lambda: engine.end(sid, was)):
+                with self.assertRaisesRegex(parts.Refused, "could not be looked at"):
+                    ask()
+        self.assertEqual((sent, engine.running(sid)), ([], was))
+        with self.assertRaisesRegex(parts.Refused, "cannot be told"), mock.patch.object(P, "asked", lambda what, wait=0: what()):
+            engine.end(sid, {**was, "start": ""})   # as an earlier release may have noted it
 
     def test_another_process_of_the_session_is_left_alone(self):
         tid, sid = self.stopped()
@@ -154,6 +199,7 @@ class Engine(Wakers):
         self.assertLess(abs(mine["at"] - time.time()), 60)
         engine.end(sid, mine)
         _, theirs = self.session(sid=sid)   # somebody opens it in a terminal
+        self.peer_set(theirs, procStart=wake_engine.began(theirs.pid), startedAt=time.time() * 1000)
         self.assertEqual((engine.running(sid)["pid"], engine.running(sid)["short"]), (theirs.pid, ""))
         engine.end(sid, mine)
         self.assertIsNone(theirs.poll())
@@ -179,14 +225,15 @@ class Engine(Wakers):
         j = J.Journal.take(OP)
         self.addCleanup(j.close)
         w, looks = W.Source(j, parts), iter([False, False, True])
-        with mock.patch.dict(W.TIMES, {"torn_wait": 5, "poll": 0.01}), mock.patch.object(engine, "absent", lambda s: next(looks)):
+        torn = mock.patch.object(P, "asked", lambda what, wait=0: what())
+        with mock.patch.object(sminos, "absent_now", lambda s: next(looks)):
             w.nobody()   # a record that was being written reads at the next look
-        with mock.patch.dict(W.TIMES, {"torn_wait": 0.05, "poll": 0.01}), mock.patch.object(engine, "absent", lambda s: False), \
+        with torn, mock.patch.object(sminos, "absent_now", lambda s: False), \
                 mock.patch.object(engine, "start", side_effect=AssertionError("started beside what may be a process")), \
                 self.assertRaisesRegex(J.Refused, "cannot be told yet"):
             w.bring_up({}, {})
         j.save("launched", launched={"pid": 1, "start": "x", "short": sid[:8], "at": 0.0, "run": ""}, process={"pid": 1, "start": "x"})
-        with mock.patch.dict(W.TIMES, {"torn_wait": 0.05, "poll": 0.01, "settle": 0}), mock.patch.object(engine, "absent", lambda s: False):
+        with torn, mock.patch.dict(W.TIMES, {"poll": 0.01, "settle": 0}), mock.patch.object(sminos, "absent_now", lambda s: False):
             with mock.patch.object(w, "here", lambda: (j.rec["launched"], True)), mock.patch.object(engine, "end"):
                 with self.assertRaisesRegex(J.Refused, "cannot be told yet"):
                     w.end()
@@ -197,9 +244,27 @@ class Engine(Wakers):
                     self.assertRaisesRegex(J.Refused, "cannot be told yet"):
                 w.still_here()
 
+    def test_a_move_that_the_release_before_began_knows_its_processes(self):
+        """Its journal has the engine's own word for a start in place of the name."""
+        tid, sid = self.stopped()
+        engine.start(sid, self.root, "")
+        now = engine.running(sid)
+        self.assertNotEqual(now["start"], now["said"])
+        old = {k: v for k, v in {**now, "start": now["said"]}.items() if k != "said"}
+        J.create(OP, J.SOURCE, session=sid)
+        j = J.Journal.take(OP)
+        self.addCleanup(j.close)
+        j.save("launched", launched=old, process=old)
+        w = W.Source(j, parts)
+        self.assertEqual(w.here(), (now, True))
+        with mock.patch.dict(W.TIMES, {"settle": 0}), mock.patch.object(parts.rest, "thaw", lambda s, op: "running", create=True), mock.patch.object(w, "unhold"):
+            self.assertTrue(w.still_here())
+        w.end()
+        self.assertIsNone(engine.running(sid))
+
     def test_a_launcher_left_behind_is_waited_for(self):
         tid, sid = self.stopped()
-        self.assertTrue(engine.absent(sid))
+        self.assertIsNone(engine.running(sid))
         self.assertFalse(engine.starting(sid))
         J.create(OP, J.SOURCE, session=sid)
         j = J.Journal.take(OP)
@@ -220,7 +285,7 @@ class Engine(Wakers):
 
     def test_whose_the_process_is(self):
         tid, sid = self.stopped()
-        unlisted = mock.patch.object(parts._module("sminos_move_rest"), "_is_listed", lambda note: False)   # the roster is this test's
+        unlisted = mock.patch.object(R, "is_listed", lambda s, short: False)   # the roster is this test's
         unlisted.start()
         self.addCleanup(unlisted.stop)
         J.create(OP, J.SOURCE, session=sid)
@@ -255,6 +320,7 @@ class Engine(Wakers):
             self.assertEqual(engine.running(sid), theirs, "it is not this move's to end")
             engine.end(sid, theirs)
         _, theirs = self.session(sid=sid)
+        self.peer_set(theirs, procStart=wake_engine.began(theirs.pid), startedAt=time.time() * 1000)
         self.assertEqual(w.here(), (engine.running(sid), False))
         w.end()
         self.assertIsNone(theirs.poll())
@@ -328,6 +394,15 @@ class Flags(unittest.TestCase):
                     answer.update(view)
                     got = parts.gate.proof("s", OP)
                     self.assertEqual((bool(got.get("holds")), bool(got.get("open")), bool(got.get("silent"))), (holds, opened, silent), got)
+
+    def test_a_checkout_that_did_not_come_is_told_by_both_machines_names(self):
+        """Read at either end, by the session and by who asked: neither is `here` to both."""
+        got = {"refused": [], "left": [], "items": [], "checkouts": [
+            {"path": "/w/app", "here": {"commit": "a" * 40}, "there": {"commit": "b" * 40}}]}
+        with mock.patch.dict(sys.modules, {"sminos_move_cargo": types.SimpleNamespace(plan=lambda *a, **k: got)}), \
+                mock.patch.object(parts._S(), "host_name", lambda: "alpha"):
+            self.assertEqual(parts.cargo.plan("s", types.SimpleNamespace(machine="beta"))["differs"], [
+                "The checkout /w/app, which other sessions use too, did not come: on beta it is at bbbbbbbbb, on alpha it was at aaaaaaaaa."])
 
     def test_the_second_comparison_leaves_out_what_the_engine_writes(self):
         said = {"equal": False, "differences": [["/job/x", "is missing"], ["/w/a", "is missing"]], "outside": [["/w/a", "is missing"]]}

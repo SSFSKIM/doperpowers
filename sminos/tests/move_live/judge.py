@@ -13,6 +13,7 @@ rightly ended by the limit.
                 end; each report stands once in the conversation of the agent that launched it, and in no other
     messages    every message is in the conversation of the loop it was sent to, once, and each writer's in order
     copies      no two processes held the session at once, or only one of them did anything (commands, model steps)
+                and each machine was sampled all along (GAP_S)
     standstill  the longest time in which no loop did anything, and each loop's own
     steps       model steps a loop, calls answered as not run, compactions
     cache       whether each loop's first request on the new machine begins as its last on the old one, and what it read
@@ -42,6 +43,7 @@ import subject
 import trees
 
 NOTE = re.compile(r"\[note ([a-z]+-[0-9a-f]+:[a-z-]+:[A-Za-z-]+:\d+)\]")
+GAP_S = 10     # the longest a machine's sampler may have seen nothing: a second process of the session for less than that would do little
 READ = ("queued_command", "plugin_note", "peer_message", "agent_message")   # attachments the model is given as words
 
 
@@ -65,6 +67,7 @@ def collect(d, dest=None):
         got[m.name] = {"dir": here, "transcript": max(ts, key=os.path.getsize) if ts else None,
                        "acts": os.path.join(here, "acts", sid + ".jsonl"),
                        "samples": [s for s in C.lines(os.path.join(here, "run", "samples.jsonl")) if s["session"] == sid],
+                       "rounds": [s["at"] for s in C.lines(os.path.join(here, "run", "samples.jsonl")) if "round" in s],
                        "writers": list(C.lines(os.path.join(here, "run", "writers", d["run"] + ".jsonl")))}
     return got
 
@@ -219,6 +222,7 @@ class Case:
 
     def copies(self):
         why, facts, spans = [], {}, []
+        last = max((t for t, _, _ in self.doings()), default=self.d["started"])
         for host, g in self.got.items():
             open_ = {}
             for s in g["samples"]:
@@ -228,6 +232,10 @@ class Case:
                 if len(here) > 1:
                     facts.setdefault("two on " + host, []).append(s["at"])
             spans += list(open_.values())
+            seen = [t for t in g["rounds"] if self.d["started"] <= t <= last]
+            for x, y in zip([self.d["started"], *seen], [*seen, last]):
+                if y - x > GAP_S:
+                    why.append("%s was not sampled from %s to %s" % (host, hm(x), hm(y)))
         spans.sort(key=lambda x: x[2])
         facts["processes"] = ["%s pid %d, %s to %s" % (h, p, hm(x), hm(y)) for h, p, x, y in spans]
         for i, x in enumerate(spans):

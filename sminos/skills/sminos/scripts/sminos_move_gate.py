@@ -34,6 +34,7 @@ import sminos as S
 import sminos_move_rest as R
 import sminos_plane
 import sminos_subagents as A
+import sminos_move_process as P
 from sminos_move_rest import MAIN, Refused
 
 OLD = 60 * 3600          # how old a transcript is made: the engine starts again no agent untouched for 48 hours (2.1.358)
@@ -303,8 +304,7 @@ def proof(session, op, who=None):
         path = transcript if loop == MAIN else agents.paths.get(loop)
         if row and (not path or _wrote(path, row)):
             raise Refused("the transcript of %s is not as it was at the stop" % loop)
-    rec = S.running_now(session)
-    return {"holds": True, "who": who, "process": {"pid": rec["pid"], "start": R.started(rec["pid"])} if rec else None}
+    return {"holds": True, "who": who}
 
 
 def open(session, op):   # noqa: A001 — the op's name in X3
@@ -385,13 +385,13 @@ def prove(cwd, flags=(), config=None):
     for note in glob.glob(os.path.join(S.root(), "gate", "*", "trial.json")):
         with contextlib.suppress(Refused):
             left = R._read(note)
-            if left and R._gone(left["by"]):
+            if left and not P.runs(left["by"], 0):
                 _end_trial(left, LATE_S + 10)
     session, op = str(uuid.uuid4()), uuid.uuid4().hex[:16]
     home = os.path.abspath(config) if config else S.config_dir()
     path = _path(session, cwd, home)
     loop = {"id": MAIN, "parent": None, "depth": 0, "state": "idle", "role": "idle", "unread": [], "transcript": None}
-    trial = {"session": session, "op": op, "cwd": cwd, "config": config, "home": home, "path": path, "by": {"pid": os.getpid(), "start": R.started(os.getpid())}}
+    trial = {"session": session, "op": op, "cwd": cwd, "config": config, "home": home, "path": path, "by": P.name(os.getpid())}
     write(session, op, {"rest": {"session": session, "loops": [loop]}, "from": "here", "to": "here"})
     S.write_json(os.path.join(folder(session), "trial.json"), trial, durable=True)
     said = _tried(trial, flags)

@@ -29,7 +29,7 @@ import unittest.mock
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
 TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
-         "offer_wait": 6, "link_wait": 1.5, "ahead_wait": 2.2, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "torn_wait": 0.3, "stall_left": 0.1, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
+         "offer_wait": 6, "link_wait": 1.5, "ahead_wait": 2.2, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "stall_left": 0.1, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2, "silence": 0.02,
          "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "far": 10}
 os.environ.update(SMINOS_MOVE_TIMES=json.dumps(TIMES), SMINOS_MOVE_NO_SYNC="1", PYTHONDONTWRITEBYTECODE="",
@@ -72,6 +72,8 @@ MORE = {
     "an agent of it stands still for long": ({"stalls": 2}, None, "done"),
     "its agents stand still for long each time": ({"stalls": 9}, None, "undone"),
     "its mode is switched as it stops": ({"switched": 1}, None, "done"),
+    "its model is not to be had at B once it is to stop": ({"model": True}, None, "undone"),
+    "its model is switched as it stops, to one that B does not have": ({"model_late": True}, None, "undone"),
     "its mode is switched as it stops, and B fails": ({"switched": 1, "start": True}, None, "undone"),
     "what the stop found does not read at first": ({"stop_unread": 2}, None, "undone"),
     "the word that it is over does not hold at once": ({"settle_refuses": 2}, None, "done"),

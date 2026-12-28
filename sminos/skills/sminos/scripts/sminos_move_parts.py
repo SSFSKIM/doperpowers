@@ -31,7 +31,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos_move_journal as J  # noqa: E402
-from sminos_move_journal import Refused  # noqa: E402
+import sminos_move_process as P  # noqa: E402
+from sminos_move_process import Refused  # noqa: E402
 
 END_WAIT = 30.0          # an engine told to stop, before its process is ended
 FLAGS = (("--model", "model"), ("--effort", "effort"), ("--permission-mode", "permission_mode"))
@@ -219,7 +220,7 @@ class gate(metaclass=_Part):
         row = _S().sibling_module("sminos_wake").row_of(session) or {}
         last = J.get(os.path.join(g.folder(session), "last.json")) or {}
         return {"holds": True, "session": got["who"].get("session"), "last": last.get("main"),
-                "options": options_of(got["who"], row.get("respawnFlags")), "process": got.get("process")}
+                "options": options_of(got["who"], row.get("respawnFlags"))}
 
 
 # ------------------------------------------------------------ files
@@ -242,8 +243,9 @@ class cargo(metaclass=_Part):
         for c in got.get("checkouts") or ():
             here, there = c.get("here") or {}, c.get("there") or {}
             if here.get("commit") and here.get("commit") != there.get("commit"):
-                differs.append("The checkout %s, which other sessions use too, did not come: it is at %s here and was at %s "
-                               "there." % (c["path"], str(there.get("commit") or "no commit")[:9], here["commit"][:9]))
+                differs.append("The checkout %s, which other sessions use too, did not come: on %s it is at %s, on %s it was at %s."
+                               % (c["path"], getattr(link, "machine", "") or "the new machine", str(there.get("commit") or "no commit")[:9],
+                                  _S().host_name(), here["commit"][:9]))
             if here.get("changed") or here.get("untracked"):
                 differs.append("%d changed and %d untracked files of the checkout %s stayed on the old machine."
                                % (here.get("changed") or 0, here.get("untracked") or 0, c["path"]))
@@ -300,6 +302,7 @@ class cargo(metaclass=_Part):
         out = [x["path"] for x in c.changed_since(op)]
         source, last = c.departed(op)
         top = _git((J.read(op).get("launch") or {}).get("cwd") or "/", "rev-parse", "--show-toplevel").strip()
+        top = top and _module("sminos_move_wire").real(top)
         if top and not any(top == u["path"] or top.startswith(u["path"] + "/") for u in source.kept["units"].values()):
             changed = _git(top, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", unknown=None)
             if changed is None:
@@ -409,21 +412,21 @@ class engine:
 
     @staticmethod
     def running(session):
-        """The process that has the session, or None: {pid, start: what names it beside its pid, at: when it began, short: its
+        """The process that has the session, by its name (sminos_move_process), None where it is established that none has it: {pid, start,
+        said: the engine's own word for its start, at: when it began, short: its
         job's id where it is a background job, run: the supervisor's mark of the launch it came from, "" where that is
         not known}. The supervisor's own second start of a job that died keeps the mark, and any other start has a new one
-        (measured on 2.1.358: roster.json's `dispatch.nonce`)."""
-        s = _S()
-        rec = s.running_now(session)
-        if not rec:
+        (measured on 2.1.358: roster.json's `dispatch.nonce`). Refused where it cannot be told in time."""
+        s, got = _S(), _module("sminos_move_rest").who(session)
+        if not got:
             return None
+        rec, named = got
         short, run = str(rec.get("jobId") or session[:8]) if rec.get("kind") == "bg" else "", ""
         if short:
             with contextlib.suppress(OSError, ValueError, AttributeError):
                 worker = (s.json_at(os.path.join(s.session_config_dir(session), "daemon", "roster.json")).get("workers") or {}).get(short) or {}
                 run = str((worker.get("dispatch") or {}).get("nonce") or "") if worker.get("sessionId") == session else ""
-        return {"pid": rec.get("pid"), "start": rec.get("procStart") or rec.get("startedAt"), "at": (rec.get("startedAt") or 0) / 1000.0,
-                "short": short, "run": run}
+        return {**named, "said": rec.get("procStart") or rec.get("startedAt"), "at": (rec.get("startedAt") or 0) / 1000.0, "short": short, "run": run}
 
     @staticmethod
     def starting(session):
@@ -433,11 +436,6 @@ class engine:
         if p.returncode or not p.stdout.strip():
             raise Refused("the processes of this machine could not be listed")
         return any("--bg --resume " + session in line for line in p.stdout.splitlines())
-
-    @staticmethod
-    def absent(session):
-        """Whether it is established now that no process has the session (sminos.absent_now, E2)."""
-        return _S().absent_now(session)
 
     @staticmethod
     def _row(session):
@@ -510,7 +508,8 @@ class engine:
             if not short and engine.running(session) is None:
                 raise Refused("the engine did not start it: %s" % (s.engine_said(banner) or "no reason given"))
             if short and (s.copy_note(banner, session, short) is not None or s._wake_wait(session, short) == "copy"):
-                s.claude_stop(short)   # stopped, never removed: `claude rm` removes a worktree with its job
+                # The copy's id is of this start's making, and nobody else's. Stopped, never removed: `claude rm` removes a worktree with its job.
+                s.claude_stop(short)
                 return {"session": "", "short": short}
             if engine.running(session) is None:
                 g = _module("sminos_move_gate")
@@ -523,37 +522,17 @@ class engine:
         """`process` (running's word of one this move started, which holds no work) ended, and let go of by the engine's
         supervisor, which starts a copy under another id while it still counts it. Any other that has the session by now
         is left alone."""
-        s = _S()
-        rec = engine._still(s, session, process)
-        if rec is None:
+        r, short = _module("sminos_move_rest"), process["short"] or session[:8]
+        if not r.has(session, process):
             return
-        engine._end(s, session, rec, process)
-        rest_, note = _module("sminos_move_rest"), {"short": str(rec.get("jobId") or session[:8]), "config": s.session_config_dir(session)}
-        until = time.monotonic() + 10
-        while rest_._is_listed(note) and time.monotonic() < until:
-            time.sleep(0.1)
-
-    @staticmethod
-    def _still(s, session, process):
-        rec = s.running_now(session)
-        return rec if rec and (rec.get("pid"), rec.get("procStart") or rec.get("startedAt")) == (process["pid"], process["start"]) else None
-
-    @staticmethod
-    def _end(s, session, rec, process):
         with engine.at_work(session):
-            s.claude_stop(process["short"] or session[:8])
-        until = time.monotonic() + END_WAIT
-        while engine._still(s, session, process) is not None:
-            if time.monotonic() > until:
-                if not s.same_process(rec, fresh=True):
-                    return
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(int(rec["pid"]), signal.SIGKILL)
-                time.sleep(1)
-                if engine._still(s, session, process) is not None:
-                    raise Refused("the session's process here does not end")
-                return
-            time.sleep(0.2)
+            r.tell_to_stop(session, process, short)
+        if not r._until(lambda: not r.has(session, process), END_WAIT, 0.2):
+            P.send(process, signal.SIGKILL)   # seen just now to have the session
+            if not r._until(lambda: not r.has(session, process), 5, 0.2):
+                raise Refused("the session's process here does not end")
+        if r.who(session) is None:   # else another has it, and its job
+            r._until(lambda: not P.runs(process) and not r.is_listed(session, short), 10, 0.1)
 
 
 if __name__ == "__main__":

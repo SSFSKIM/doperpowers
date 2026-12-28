@@ -614,6 +614,8 @@ run_suites_c() {
     fail "subagents a background move left behind: the notice, the link (test_left_behind.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_move_check.py"; then pass "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; else
     fail "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_machine.py"; then pass "what a machine gives a session: settings, a model that answers, its shell, linger (test_move_machine.py)"; else
+    fail "what a machine gives a session: settings, a model that answers, its shell, linger (test_move_machine.py)"; fi
   if python3 "$SCRIPT_DIR/test_subagents.py"; then
     pass "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"
   else fail "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"; fi
@@ -818,6 +820,9 @@ run_suites_move() {
     pass "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"
   else fail "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"; fi
   # M4: rest and stop, the gate and the stand-ins, the shell hooks behind a gate (the module: tests/mods/move.test.ts).
+  if python3 -B "$SCRIPT_DIR/test_move_process.py"; then
+    pass "which process one is: its name, frozen, gone, not to be told, what the engine's record means (test_move_process.py)"
+  else fail "which process one is: its name, frozen, gone, not to be told, what the engine's record means (test_move_process.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_move_rest.py"; then
     pass "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"
   else fail "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"; fi
@@ -836,6 +841,9 @@ run_suites_move() {
   if python3 -B "$SCRIPT_DIR/test_move_parts.py"; then
     pass "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"
   else fail "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_live.py"; then
+    pass "the live rig's parts that need no machine: its processes, its disk, what a Linux container is given (test_move_live.py)"
+  else fail "the live rig's parts that need no machine: its processes, its disk, what a Linux container is given (test_move_live.py)"; fi
   # M2: where the session lives, and what sminos keeps of it and owes it.
   if python3 -B "$SCRIPT_DIR/test_home.py"; then
     pass "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"

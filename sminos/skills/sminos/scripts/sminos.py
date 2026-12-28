@@ -18073,9 +18073,20 @@ def same_process(rec, fresh=False):
     the recorded string under either reading — a recycled pid would have to
     have started at the very same wall-clock second (or exactly a whole zone
     offset away) to slip through, and a wrong guess only costs a failed socket
-    connect. When either side cannot be parsed the check is skipped and the
+    connect (what a move does to a process asks sminos_move_process, which
+    does not guess). When either side cannot be parsed the check is skipped and the
     pid + socket rule decides.
+
+    On Linux the harness writes the start's clock ticks since the boot instead
+    (seen on 2.1.358, as /proc/<pid>/stat has them), which no setting of the
+    clock changes: held against the same number.
     """
+    said = rec.get("procStart")
+    if isinstance(said, str) and said.isdigit():
+        try:
+            return _start_ticks(rec.get("pid")) == int(said)
+        except (OSError, ValueError, IndexError, TypeError):
+            return True
     live = _parse_lstart(read_proc_start(rec.get("pid")) if fresh else proc_start(rec.get("pid")))
     recorded = _parse_lstart(rec.get("procStart"))
     if not live or not recorded:

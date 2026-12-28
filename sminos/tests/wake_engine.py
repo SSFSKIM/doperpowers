@@ -358,6 +358,19 @@ def held_by(sid):
     return ""
 
 
+def began(pid):
+    """A process's start as the engine writes it (2.1.358): ps's text in UTC; on Linux the ticks since the boot."""
+    if sys.platform.startswith("linux"):
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rpartition(")")[2].split()[19]
+    return ps_start(pid, TZ="UTC")
+
+
+def ps_start(pid, **env):
+    return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=10,
+                                   env=dict(os.environ, LC_ALL="C", LANG="C", **env)).stdout.split())
+
+
 def recycled(rec):
     """A record whose `procStart` is not its live pid's start (a suite's
     recycled pid): the process it names is another, which holds nothing."""
@@ -365,11 +378,9 @@ def recycled(rec):
     if not start:
         return False
     try:
-        now = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(rec["pid"]))], capture_output=True, text=True,
-                             timeout=10, env=dict(os.environ, LC_ALL="C", LANG="C")).stdout
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return start not in (began(rec["pid"]), ps_start(rec["pid"]))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return False
-    return " ".join(now.split()) != start
 
 
 def title_of(path):
@@ -652,7 +663,7 @@ class Helper:
         write_json(self.record, {"pid": self.pid, "sessionId": self.sid, "cwd": self.spec["cwd"], "kind": "bg",
                                  "name": self.spec["name"], "nameSource": self.spec["nameSource"],
                                  "messagingSocketPath": self.sock, "status": "idle", "jobId": self.spec["short"],
-                                 "startedAt": int(time.time() * 1000), "version": "wake-engine",
+                                 "startedAt": int(time.time() * 1000), "procStart": began(self.pid), "version": "wake-engine",
                                  **({"spare": True} if self.spec.get("spare") else {})})
         self.entry(pid=self.pid, state="blocked", status="idle")
         self.ready("record")
