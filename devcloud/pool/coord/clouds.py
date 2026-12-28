@@ -37,6 +37,7 @@ class Clouds:
                               for a in self.profile.get("accounts", [])}
         self.store.accounts = frozenset(self.open_accounts)
         self.store.providers = {a["name"]: a["provider"] for a in self.profile.get("accounts", [])}
+        hosts.unseen(self.store)
 
     def set(self, body):
         names = [a["name"] for a in body["accounts"]]

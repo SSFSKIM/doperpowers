@@ -140,6 +140,23 @@ class Hosts(Fleet):
         self.assertEqual(([h["name"] for h in hosts.listed(self.store)], self.cloud.asked, [m["name"] for m in self.store.machines() if m["state"] != "gone"]),
                          (["dc-off"], [], []))
 
+    def test_a_new_price_is_none_of_the_past_and_an_account_that_goes_is_no_longer_looked_at(self):
+        self.now = 1_800_003_600.0
+        self.host("dc-one", int(self.now))
+        self.cloud.price = lambda *a: None
+        self.look()
+        for price in (1.0, 2.0):
+            self.cloud.price = lambda *a: dict(on=price, off=0, currency="EUR")
+            self.look()
+            self.now += 3480
+            self.look()
+        found = report(self.store, self.now - 7200, self.now)["hosts"][0]
+        self.assertEqual((found["on_h"], found["cost"]), (2, {"EUR": 2.9833}))        # the new one from the look that found it
+        self.clouds.set(dict(ssh_keys=[], tailnet="s", accounts=[], kinds=[]))
+        self.assertEqual(hosts.listed(self.store), [])
+        hosts.seen(self.store, "a", self.cloud.list("devcloud", "vm"), {})      # asked before that
+        self.assertEqual(hosts.listed(self.store), [])
+
     def test_what_they_cost_is_told_beside_the_pool(self):
         self.now = 1_800_003_600.0
         self.host("dc-one", int(self.now) - 7200)

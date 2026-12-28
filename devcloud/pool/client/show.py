@@ -193,20 +193,20 @@ def machines(link, args):
         found = [one(found, args.name)]
     if args.json:
         return dump(found)
-    if not found:
-        say("no machines; add one: devcloud add <ssh target> --name <name> --projects <owner/repo|all>")
-        return None
     now, agents = time.time(), []
     if not args.name:
         found = [machine for machine in found if machine.get("state") != "gone"]
         agents = hosts(link)
+    if not found:
+        say("no machines; add one: devcloud add <ssh target> --name <name> --projects <owner/repo|all>")
     rows = [("machine", "is", "load", "memory", "gpu", "disk", "jobs", "projects")]
     for machine in found:
         running, may = len(machine.get("running") or []) + len(machine.get("granted") or []), machine.get("projects")
         rows.append((*_machine(machine, now), str(running), "all" if may in ("all", ["*"]) else " ".join(may or ["none"])))
-    print(table(rows), end="")
+    if found:
+        print(table(rows) + "\n" * bool(agents), end="")
     if agents:
-        print("\n" + table([("agents' host", "is", "type", "an hour", "made", "ends", "by"), *(_host(host, now) for host in agents)]), end="")
+        print(table([("agents' host", "is", "type", "an hour", "made", "ends", "by"), *(_host(host, now) for host in agents)]), end="")
     return None
 
 

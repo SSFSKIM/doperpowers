@@ -15,8 +15,10 @@ LABEL = "devcloud", "vm"
 
 
 def seen(store, account, there, prices):
-    """All of an account's hosts, as `Seen`, and by name what an hour of each costs. A line in the record lasts while it is on, or off, without a break."""
+    """All of an account's hosts, as `Seen`, and by name what an hour of each costs. A line in the record lasts while it is on, or off, at one price."""
     with store._tx():
+        if account not in store.accounts:       # it left the profile while it was asked
+            return
         now, open_ = store.clock(), {}
         for r in store._run("SELECT rowid,* FROM host_spans WHERE account=? AND until IS NULL", account):
             open_[r["name"], r["made"]] = r
@@ -26,7 +28,7 @@ def seen(store, account, there, prices):
             if line and price.get("on") is None:
                 price = line["price"]
             about = dict(type=s.type, place=s.place, spot=s.spot, owner=s.labels.get("devcloud-creator"), expires=int(s.labels.get("devcloud-expires") or 0) or None)
-            if line and line["is"] == is_:
+            if line and line["is"] == is_ and (line["price"].get("on") is None or line["price"] == price):
                 store._run("UPDATE host_spans SET about=?,price=? WHERE rowid=?", encode(about), encode(price), line["rowid"])
                 continue
             since = now
@@ -37,6 +39,13 @@ def seen(store, account, there, prices):
             store._run("INSERT INTO host_spans VALUES(?,?,?,?,NULL,?,?,?)", account, s.name, s.made, since, is_, encode(about), encode(price))
         for line in open_.values():
             store._run("UPDATE host_spans SET until=? WHERE rowid=?", now, line["rowid"])
+
+
+def unseen(store):
+    """Nobody looks at the hosts of an account that has left the profile: what they cost from now on isn't known here."""
+    with store._tx():
+        for account in {r["account"] for r in store._run("SELECT DISTINCT account FROM host_spans WHERE until IS NULL")} - store.accounts:
+            store._run("UPDATE host_spans SET until=? WHERE account=? AND until IS NULL", store.clock(), account)
 
 
 def listed(store):
@@ -58,9 +67,11 @@ def costs(rows, since, until):
         if price.get("on") is None:
             host["unpriced_h"] += h
             continue
-        cost = h * price["on" if on else "off"]
+        host["cost"][price["currency"]] = host["cost"].get(price["currency"], 0) + h * price["on" if on else "off"]
+        host["last"] = r["until"], price
+    for host in found.values():
+        ended, price = host.pop("last", (None, {}))
         if price.get("hourly") and host["gone"]:        # a started hour is billed whole
-            lived = (r["until"] - r["made"]) / 3600
-            cost += (math.ceil(lived - 1e-6) - lived) * price["on"]
-        host["cost"][price["currency"]] = host["cost"].get(price["currency"], 0) + cost
+            lived = (ended - host["made"]) / 3600
+            host["cost"][price["currency"]] += (math.ceil(lived - 1e-6) - lived) * price["on"]
     return sorted(found.values(), key=lambda host: (-sum(host["cost"].values()), -host["on_h"], host["name"]))

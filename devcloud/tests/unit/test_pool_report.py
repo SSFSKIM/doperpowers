@@ -396,6 +396,10 @@ class Told(Record):
         for name, start, end, price in (("dc-a", 0, None, USD), ("dc-b", 2 * H, 3.5 * H, hetzner), ("dc-c", 0, None, {})):
             self.put("host_spans", account="a", name=name, made=T0 + int(start), since=T0 + start, until=None if end is None else T0 + end,
                      about=dict(type="t", owner="abc123" if name == "dc-a" else None), price=price, **{"is": "on"})
+        for start, end, on in ((2, 2.25, "on"), (2.25, 2.5, "off"), (2.5, None, "on")):      # switched, and still there: no hour of it is rounded up
+            self.put("host_spans", account="a", name="dc-d", made=T0 + 2 * H, since=T0 + start * H, until=end and T0 + end * H, about=dict(type="t", owner=None), price=hetzner, **{"is": on})
+        self.assertEqual(next(h["cost"] for h in self.report(end=3 * H)["hosts"] if h["name"] == "dc-d"), {"EUR": .3})
+        self.store.db.execute("DELETE FROM host_spans WHERE name='dc-d'")
         for args in ((), ("--brief",)):
             text = self.text("--since", "1d", *args)
             self.assertIn("agents' hosts, beside that: $48.00 and €0.60 for 3 machines:\n    dc-a (by abc123): $48.00, 1d on\n"
