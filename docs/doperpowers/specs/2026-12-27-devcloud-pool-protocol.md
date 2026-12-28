@@ -278,6 +278,9 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room. `now.load_cores` (optional) is what work outside the
   pool would use if it could, in processors, and may exceed the machine's.
 
+On macOS a LaunchAgent (`com.doperpowers.devcloud-pool-runner`) keeps the runner, and a job is watched instead of held by a control group. Its graphics
+part is told as one card whose memory is the machine's, and a program on it takes there all the memory it has, since both are one.
+
 Each attempt has a directory of its own, short enough for a socket's path, in its environment as `DEVCLOUD_RUNTIME` and `TMPDIR`, removed at its end: a
 daemon that programs find again by a fixed path of the user would otherwise be shared between two jobs and end with the first. A repository points such a path there with
 `[env]` in `devenv/pool.toml`, whose values may use `$DEVCLOUD_RUNTIME`, `$DEVCLOUD_CORES`, `$DEVCLOUD_GB`, `$DEVCLOUD_GPU` and `$HOME`. A workspace holds the bytes of the Mac's

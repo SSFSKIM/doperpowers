@@ -17,7 +17,7 @@ from unittest import mock
 
 import pool_runner_standin as standin
 from pool import wire
-from pool.runner import gpu, launch, loop, machine, outputs, procs, record, workspace
+from pool.runner import gpu, install, launch, loop, machine, outputs, procs, record, workspace
 
 HOG = "python3 -c 'x = bytearray(%d * 2**20); x[::4096] = b\"1\" * len(x[::4096]); import time; time.sleep(%s)'"
 
@@ -1230,6 +1230,45 @@ class Cards(unittest.TestCase):
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:00:03): 109, pid=1819157, name=exe, channel 0x00000021, errorString CTX SWITCH TIMEOUT, "
                                    "Info 0x1bc01f")[:2], (109, 1819157))
         self.assertIsNone(gpu.fault("NVRM: loading"))
+
+
+class Mac(unittest.TestCase):
+    """A Mac's own graphics part, and launchd."""
+
+    def registry(self, *clients):
+        return [{"model": "Apple M9", "PerformanceStatistics": {"Device Utilization %": 40}, "IORegistryEntryChildren": [
+            {"IOUserClientCreator": f"pid {pid}, prog", "AppUsage": [] if ns is None else [{"API": "Metal", "accumulatedGPUTime": ns}]}
+            for pid, ns in clients] + [{"IOObjectClass": "of another sort"}]}]
+
+    def test_who_works_on_the_card(self):
+        found = gpu.parse_registry(self.registry((7, 5), (7, 6), (8, None), (9, 0)), {7: 2.0}, 64.0)
+        self.assertEqual(found, [{"index": 0, "name": "Apple M9", "gb": 64.0, "used_gb": 2.0, "use": 0.4, "programs": {7: 2.0, 9: 0.0}}])
+
+    def test_the_time_a_program_had(self):
+        with mock.patch.object(gpu, "_last", (0.0, {})), mock.patch.object(gpu, "_had", {}):
+            self.assertEqual(gpu._since(self.registry((7, 10 ** 9)), lambda: 10.0), {})
+            shares = gpu._since(self.registry((7, 10 ** 9), (7, 5 * 10 ** 8), (8, 9 ** 9)), lambda: 12.0)
+            self.assertEqual(shares, {7: 0.25})
+
+    @unittest.skipIf(procs.LINUX, "launchd is macOS's")
+    def test_the_service(self):
+        with tempfile.TemporaryDirectory() as at, mock.patch.object(install, "AGENT", f"com.doperpowers.test-{os.getpid()}"):
+            config = pathlib.Path(at).resolve() / "config.json"
+            config.write_text(json.dumps({"name": "mac", "coordinator": "http://127.0.0.1:9", "token": "t"}))
+            lock = config.parent / "store/lock"
+            try:
+                for _ in range(2):          # an update takes the place of the one that runs
+                    status, said = install.install(config)
+                    self.assertEqual((status, record.locked(lock)), (0, True), said)
+                first = int(lock.read_text())
+                os.kill(first, 9)
+                until = time.monotonic() + 20
+                while not (record.locked(lock) and int(lock.read_text() or 0) not in (0, first)):
+                    self.assertLess(time.monotonic(), until, "launchd did not start it again")
+                    time.sleep(.1)
+            finally:
+                status, said = install.uninstall(config)
+            self.assertEqual((status, record.locked(lock), (install.AGENTS / f"{install.AGENT}.plist").exists()), (0, False, False), said)
 
 
 class Processes(unittest.TestCase):

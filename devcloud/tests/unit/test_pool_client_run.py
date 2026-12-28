@@ -450,6 +450,7 @@ class HoldTest(ClientBase):
         self.assertIn("until nobody has used it for 15m or for 3h00m at most. On it: devcloud ssh blue", err)
         asked = self.job()["submission"]
         self.assertEqual((asked["needs"]["alone"], asked["once"], asked["on"], asked["limit_s"], asked["name"]), (True, True, "blue", 10800, "hold blue"))
+        self.assertIsNone(asked["needs"]["os"])
 
     def test_one_that_is_cancelled_while_it_waits(self):
         self.pool.play = lambda job: self.pool.change(412, state="cancelled", ended=time.time())
@@ -457,11 +458,10 @@ class HoldTest(ClientBase):
         self.assertEqual((code, out), (common.NO_STATUS, ""))
         self.assertIn("job 412: cancelled", err)
 
-    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
     def test_what_runs_there_ends_when_nobody_uses_it(self):
         from pool.client import hold
         began = time.monotonic()
-        done = subprocess.run([sys.executable, "-c", hold.SCRIPT.replace("> .5", "> 1e9").replace("sshd[", "no-such["), "2"], capture_output=True, text=True, timeout=30)
+        done = subprocess.run([sys.executable, "-c", hold.SCRIPT.replace("> .5", "> 1e9").replace("sshd[", "no-such[").replace("> 50", "> 100"), "2"], capture_output=True, text=True, timeout=30)
         self.assertEqual((done.stdout, done.stderr), ("held\nnobody used it any more\n", ""))
         self.assertGreater(time.monotonic() - began, 1.9)
 

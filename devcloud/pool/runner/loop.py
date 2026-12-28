@@ -1443,7 +1443,7 @@ class Runner:
             f"{'systemd' if self.systemd else 'plain'} supervisors, outputs at {self.facts.get('serve')}")
         if self.cards or self.cards_why:
             self.always(self.watching_cards)
-            if not gpu.follow_faults(self.fault):
+            if not gpu.metal() and not gpu.follow_faults(self.fault):
                 say(gpu.BLIND)
         for work in (self.measuring, self.reporting, self.housekeeping, *[self.replaying] * REPLAYS, self.leaving.attend):
             self.always(work)
