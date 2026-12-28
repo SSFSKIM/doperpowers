@@ -28,8 +28,9 @@ import stat
 import sys
 import tempfile
 
-# Tailscale's own two ranges: a tailnet machine's address is in one of them whatever the tailnet.
-FROM = "100.64.0.0/10,fd7a:115c:a1e0::/48"
+# Tailscale's own two ranges: a tailnet machine's address is in one of them whatever the tailnet. And the Mac itself, which
+# is where sshd sees a connection come from that `tailscale serve` hands on (macs.toml's `port`); only the tailnet reaches it.
+FROM = "100.64.0.0/10,fd7a:115c:a1e0::/48,127.0.0.1,::1"
 MARK = "devcloud-host:"
 HOST = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?@[a-z0-9][a-z0-9-]{0,39}\.[A-Za-z0-9_-]{1,64}"
 KEY = r"AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}"

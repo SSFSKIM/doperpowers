@@ -21,6 +21,7 @@ host_key = "ssh-ed25519 AAAAC3NzaDeskHostKey root@desk"
 names = ["book"]
 address = "book.example.ts.net"
 host_key = "ssh-ed25519 AAAAC3NzaBookHostKey"
+port = 2222
 """
 
 
@@ -39,7 +40,7 @@ class ReadTest(Folder):
         self.assertEqual(macs.read(self.dir), ())
         self.assertEqual(self.read(GOOD), (
             macs.Mac(("desk", "desk-1"), "100.64.0.7", "ssh-ed25519 AAAAC3NzaDeskHostKey"),
-            macs.Mac(("book",), "book.example.ts.net", "ssh-ed25519 AAAAC3NzaBookHostKey")))
+            macs.Mac(("book",), "book.example.ts.net", "ssh-ed25519 AAAAC3NzaBookHostKey", 2222)))
 
     def test_what_is_wrong_is_said_and_never_guessed(self):
         for wrong, said in ((GOOD.replace("host_key", "hostkey", 1), "names, address and host_key"),
@@ -50,6 +51,8 @@ class ReadTest(Folder):
                             (GOOD.replace("100.64.0.7", "100.64.0.7\\n  ProxyCommand x"), "address is not one"),
                             (GOOD.replace("ssh-ed25519 AAAAC3NzaBookHostKey", "SHA256:fingerprint"), "not a public key's line"),
                             (GOOD.replace("AAAAC3NzaDeskHostKey", "AAAA\\nevil"), "not a public key's line"),
+                            (GOOD.replace("2222", '"22 -o x"'), "port is not one"), (GOOD.replace("2222", "0"), "port is not one"),
+                            (GOOD.replace("2222", "true"), "port is not one"),
                             ("[mac]\nnames = []\n", "[[mac]] entries"), ("", "[[mac]] entries"), ("x", "does not parse")):
             with self.subTest(said=said), self.assertRaises(ValueError) as caught:
                 self.read(wrong)
@@ -80,7 +83,7 @@ class SeatTest(Folder):
                               ("book", "book.example.ts.net"), ("book.example.ts.net", "book.example.ts.net")):
             with self.subTest(name=name):
                 got = self.ssh(name)
-                self.assertEqual(got["hostname"], address)
+                self.assertEqual((got["hostname"], got["port"]), (address, "22" if address == "100.64.0.7" else "2222"))
                 self.assertEqual((got["identityfile"], got["identitiesonly"]), ("~/.ssh/devcloud_macs", "yes"))
                 found = subprocess.run(["ssh-keygen", "-F", got["hostkeyalias"], "-f", got["globalknownhostsfile"]],
                                        capture_output=True, text=True).stdout
