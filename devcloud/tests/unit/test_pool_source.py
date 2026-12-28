@@ -24,21 +24,23 @@ class SourceTest(unittest.TestCase):
         self.big = os.urandom(200_000)
         (self.clone / "big").write_bytes(self.big)
         self.sources = source.Sources(state)
-        for name, value in (("STATES", 3), ("PACKS", 4)):
+        for name, value in (("STATES", 3), ("PACKS", 4), ("SPARE", 0)):
             patch = mock.patch.object(source, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
     def git(self, *args, data=b""):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=self.clone, input=data, capture_output=True,
-                              check=True).stdout.strip()
+                              check=True).stdout
 
     def state(self, n):
         """A source state: one line after the big file, on top of the one commit there is, as the client makes it."""
         (self.clone / "big").write_bytes(self.big + b"%d" % n)
         self.git("add", "-A")
-        tree = self.git("write-tree").decode()
-        return self.git("commit-tree", tree, *(["-p", self.base] if hasattr(self, "base") else []), "-m", str(n)).decode()
+        return self.commit(self.git("write-tree").decode().strip(), str(n), *(["-p", self.base] if hasattr(self, "base") else []))
+
+    def commit(self, tree, says, *parent):
+        return self.git("commit-tree", tree, *parent, "-m", says).decode().strip()
 
     def send(self, commit, held=()):
         pack = self.git("pack-objects", "--revs", "--thin", "--stdout", "-q", data="".join(f"{x}\n" for x in [commit, *("^" + h for h in held)]).encode())
@@ -62,32 +64,46 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(len(self.sources.have("p")), 7)
         self.assertTrue(all(map(self.whole, made)))
 
-        # A week later only the newest ones are left, and those of jobs that wait.
-        with mock.patch.object(source, "KEPT_S", -60), mock.patch.object(source, "KEPT_SHORT_S", -60):
-            self.sources.tidy({made[0]})
-        self.assertEqual(self.sources.have("p"), [*made[:-4:-1], made[0]])
-        self.assertTrue(all(map(self.whole, self.sources.have("p"))))
+        # A week later only the newest ones are left, and those of jobs that wait or were submitted again meanwhile.
+        repo, week = self.sources.repo("p"), time.time() + 8 * 86400
+        self.sources.receive("p", made[1], b"")
+        self.assertEqual(self.sources.have("p")[0], made[1])
+        self.sources.tidy({made[0]}, now=week)
+        kept = self.sources.have("p")
+        self.assertEqual(kept, [made[1], made[5], made[4], made[0]])
+        self.assertTrue(all(map(self.whole, kept)))
         with self.assertRaises(wire.WireError) as gone:
-            self.sources.pack("p", made[1], [])
+            self.sources.pack("p", made[2], [])
         self.assertEqual(gone.exception.body["code"], "gone")
+        self.assertEqual(len(list((repo / "objects/pack").glob("*.pack"))), 1)
 
-        # What only the others had stays a day, then goes. Meanwhile nothing new may lean on it.
-        repo = self.sources.repo("p")
-        self.assertTrue((repo / "dropped").exists())
-        later = self.git("commit-tree", self.git("rev-parse", made[1] + "^{tree}").decode(), "-p", made[1], "-m", "later").decode()
+        # A Mac that remembers one that went is told what there is.
+        later = self.commit(made[2] + "^{tree}", "later", "-p", made[2])
         with self.assertRaises(wire.WireError) as need:
-            self.send(later, [made[1]])
+            self.send(later, [made[2]])
         self.assertEqual(need.exception.body["code"], "need-source")
-        self.assertNotIn(made[1], need.exception.body["have"])
+        self.assertNotIn(made[2], need.exception.body["have"])
         self.send(later, need.exception.body["have"][:3])
         self.assertTrue(self.whole(later))
-        old = time.time() - 3 * 86400
-        for path in (repo / "objects/pack").iterdir():
-            os.utime(path, (old, old))
-        os.utime(repo / "dropped", (0, 0))
-        kept = self.sources.have("p")
-        self.sources.tidy(set(kept))
-        self.assertTrue(all(map(self.whole, kept)))
+
+        # Not again before the week is over; the disk being short, after a day.
+        self.sources.tidy(set(), now=week + 2 * 86400)
+        self.assertIn(made[0], self.sources.have("p"))
+        with mock.patch.object(source, "SPARE", 1.0):
+            self.sources.tidy(set(), now=week + 2 * 86400)
+        self.assertNotIn(made[0], self.sources.have("p"))
+
+    def test_an_edit_left_as_it_was(self):
+        """The client names the trees of what is held too, so a file that two states share and no commit has does not come again."""
+        (self.clone / "small").write_bytes(b"0")
+        self.base = self.state(0)
+        self.send(self.base)
+        first = self.state(1)
+        self.send(first, [self.base])
+        (self.clone / "small").write_bytes(b"1")
+        second = self.state(1)
+        self.assertLess(self.send(second, [first, self.base, first + "^{tree}"]), 1000)
+        self.assertTrue(self.whole(second))
 
     def test_one_that_was_cut_off_comes_again(self):
         self.base = self.state(0)
