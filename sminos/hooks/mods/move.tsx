@@ -567,8 +567,15 @@ function taskStarted(agentId: string | undefined, result: { result?: unknown }) 
 const isText = (v: unknown): v is string => typeof v === 'string' && v !== ''
 const ms = (v: unknown, or: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : or)
 
+/** How often each move was told to let the session go. */
+const releases = new Map<unknown, number>()
+
 /** The bridge's `move-…` commands (X3). */
 export async function moveAnswer($: EngineInterface, command: Command): Promise<Answer> {
+  if (command.op === 'move-release') {
+    releases.set(command.move, (releases.get(command.move) ?? 0) + 1)
+  }
+  const released = releases.get(command.move)
   await known($)
   switch (command.op) {
     case 'move-rest': {
@@ -585,6 +592,10 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
       const isNew = moving.rest === undefined
       const stallMs = await stallOf($)
       const now = await $.clock.now()
+      if (releases.get(command.move) !== released) {
+        // A renewal its mover gave up waiting for, on a busy machine: nobody would let go what it held.
+        return { ok: false, code: 'not-held', error: 'the session was let go meanwhile' }
+      }
       const rest = hold($, now, {
         op: command.move,
         to: command.to,

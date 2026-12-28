@@ -75,6 +75,7 @@ flowchart LR
 - **Who's here, and what they work on.** `sminos list` shows every session in the project: its machine, branch, state and the line it works on. A project is every clone and worktree of one repository, on every enrolled machine.
 - **Messages instead of copy-paste.** `sminos say "@parser …"` reaches that session wherever it runs; `@all`, a machine, or the whole org work too.
 - **Spawn and drive.** `sminos spawn` starts a background session (a seat) on a task, on this machine or, with `--on`, on a devcloud VM; `watch`, `steer`, `interrupt`, `answer` and `decide` reach into one that is running on the same machine. Messages cross machines; these controls don't.
+- **Move a session while it works.** `sminos move <session> --to <machine>` sends one to another of your machines with its subagents at every depth, its files and worktrees and its waiting messages. It is copied while it works, stands still for the last part only, and goes on there; messages to it follow.
 - **Every commit names its author session.** Commits and PRs end with a `Sminos-Session:` line, and `sminos who <commit|PR>` finds that session and how to reach it.
 - **Questions that don't block.** A session asks you through an async question tool and keeps working until you answer.
 - **Catch up in one read.** The `manager` skill follows the sessions you name and tells you what they need from you and what you missed.

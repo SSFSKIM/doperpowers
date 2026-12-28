@@ -463,7 +463,7 @@ class Check(Stands):
 
         report = self.run_check()
         self.assertEqual(["project-log"], [r["code"] for r in report["refusals"]])
-        self.assertIn("2 of 3", check.words(report))
+        self.assertIn("1 of the 2", check.words(report))
         self.assertIn("minutes", check.words(report))
         heads[own] = joined
         heads[peer] = before
@@ -476,9 +476,10 @@ class Check(Stands):
         self.assertEqual(([], []), (report["refusals"], report["warnings"]), "only the last two minutes are missing")
         del heads["old/human"]
         report = self.run_check()
-        self.assertEqual([], report["refusals"])
-        self.assertEqual(["project-log"], [w["code"] for w in report["warnings"]])
-        self.assertIn("2 of 3", check.words(report))
+        self.assertEqual(([], []), (report["refusals"], report["warnings"]), "nobody waits for an old writer's log")
+        recorded(self.p, "quiet/human", 1, 3 * 86400, "say", to=[{"session": self.sid}])
+        recorded(self.p, "quiet/human", 2, 2 * 86400)
+        self.assertEqual(["project-log"], [w["code"] for w in self.run_check()["warnings"]], "but what it wrote to the session, under later words")
 
     def test_a_message_the_hub_withheld_never_counts_as_missing_mail(self):
         self.parts.home.check = lambda s, to, op=None: {"facts": {"session": s, "project": {"id": self.p.id}}}

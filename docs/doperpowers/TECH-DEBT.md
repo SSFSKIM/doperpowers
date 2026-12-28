@@ -729,6 +729,7 @@ Residue of bounding the start-up read (`started`, `begin` and `startUp` in to-hu
 This is what the devcloud VM driver left behind (`docs/doperpowers/specs/2026-10-21-devcloud-vm-driver-design.md`, branch `devcloud-vm`).
 
 - **A trickling HTTP response can outlast the reaper's 60 s bound.** urllib's timeout applies to each socket operation, not to the whole response. Accepted at M3 as best-effort. T3. Trigger: an `up` or `ls` seen waiting on the reaper for more than 60 s.
+- **A Hetzner price is always labelled EUR.** `driver/providers/hetzner` writes the currency down itself, and an account may be billed in another (this one is, in USD), so `up`'s figures are right and their unit is not. The API's `/pricing` names it. T3. Trigger: the next change to the prices.
 - **Nothing retires Hetzner `devcloud=sshkey` resources.** Each driver machine registers its key once (the MacBook's, then the always-on Mac's on 2026-10-21), and the key stays registered after that machine is gone. T3. Trigger: a driver machine retired, or its key rotated.
 - **Every Secret Manager read is a fresh call; there is no cache.** On a network that blackholes IPv6, each read waits out the IPv6 attempt, which made commands take minutes before the LAN was fixed. T3. Trigger: a slow `up` or `ls` traced to secret reads.
 - **Price lines are approximate.** GCE `--dry-run` prices only the machine type, not an added disk, and a spot request shows the on-demand rate. T3. Trigger: a price-based decision going wrong.

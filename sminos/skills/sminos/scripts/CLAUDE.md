@@ -34,7 +34,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_jobs.py` — subagents, background jobs and MCP status, from transcript rows and the bridge's and engine's facts.
 - `sminos_marks.py` — Python port of to-human's `<message>` parser (`tests/marks_parity.py`).
 - `sminos_media.py` — a desk upload's files, written link-safely under the session's directory.
-- `sminos_move.py` — `sminos move` and `moves`, verbs only where `SMINOS_MOVE_PREVIEW=1` is set, and the telling of whoever asked (`docs/doperpowers/specs/2026-12-26-session-move-design.md`).
+- `sminos_move.py` — `sminos move` and `moves`, and the telling of whoever asked (`docs/doperpowers/specs/2026-12-26-session-move-design.md`).
 - `sminos_move_journal.py` — a move's journal under `$SMINOS_HOME/moves/`, one an end: its states, the one lock of its worker, the words others leave it, and its fault points. Read its docstring before adding a state or a step.
 - `sminos_move_worker.py` — the process that carries a move at each end, started by `daemon run` (`sminos_daemon.move_starts`) and by nothing else; its docstring says what each end may rest on. `tests/test_move_worker.py` cuts it at every fault point.
 - `sminos_move_parts.py` — the parts as the worker calls them, each bound to its module; a test puts its own in its place (`SMINOS_MOVE_PARTS`).

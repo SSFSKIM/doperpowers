@@ -50,6 +50,19 @@ shared log, optional lead, and machine pool.
                    running process while keeping the thread `stopped` so its next message wakes
                    it; refuses non-wakeable threads unless --force is given, and refuses
                    human-opened threads
+    sminos move     <thread>|self --to <machine> [--check] [--limit 10m] [--with <folder>]...
+                   [--without <folder>]... [--wait] [--json] [--ssh <host>] [--ssh-back <host>]
+                   # send a session with its work under way to another enrolled machine: its
+                   conversation, its subagents at every depth, its files and worktrees, what waits
+                   for it. Run it on the machine the session is on. It is copied while it works and
+                   stands still only for its last part; what it runs in the background stays on this
+                   machine and is followed from there. --check only looks, and says what would not
+                   come along. --limit: how long a call under way may still take once the session
+                   comes to rest. --with and --without bring or leave a folder the check named. A
+                   move that cannot be finished is undone, and the session goes on here
+    sminos moves    [--json] | cancel <op> | clean <op>   # the moves of this machine; cancel undoes
+                   one that is not committed yet, clean removes the copy kept here once the session
+                   has lived elsewhere for a week, or the files a move put aside
     sminos say      --to <@targets>... <text|->           # send to one or more individual
                    sessions (@alias, @"a b", @short, @alias#short, @project/alias,
                    @channel/alias; repeatable or space-separated); the body is opaque and never
@@ -27339,8 +27352,7 @@ def main(argv=None):
         return
     parser = _PARSER[0] if _PARSER else build_parser()
     verbs = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction)).choices
-    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs) \
-            or argv[0] in ("move", "moves") and os.environ.get("SMINOS_MOVE_PREVIEW") != "1":
+    if not argv[0].startswith("-") and argv[0] not in dict.keys(verbs):
         # argparse would print every public verb; say what was meant instead (a private verb still runs).
         print(unknown_verb(argv[0], list(verbs)), file=sys.stderr)
         sys.exit(EXIT_USAGE)

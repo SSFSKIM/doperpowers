@@ -595,6 +595,24 @@ class DialogTest(Base):
             B.presence_status = real
         self.assertEqual(status, 200, "the read did not close a dialog drawn after it began")
 
+    def test_a_move_s_question_may_wait_longer_than_a_fetch(self):
+        asked = []
+
+        class Asked(B._Handler):
+            def __init__(self, op):
+                self.path, self.op = "/command?wait=90000", op
+                self.server = type("Server", (), {"bridge": type("Bridge", (), {"command": staticmethod(lambda body, ms: (asked.append(ms), (200, {}))[1])})})
+                self.do_POST()
+
+            def _body(self):
+                return {"op": self.op}
+
+            def _send(self, *a):
+                pass
+        for op in ("move-state", "ping"):
+            Asked(op)
+        self.assertEqual(asked, [B.MOVE_WAIT_MAX, B.COMMAND_WAIT_MAX])
+
     def test_a_background_window_is_read_when_it_starts(self):
         """A background subagent's dialog is drawn only at its window's deadline: a waiting-then-busy before
         it says nothing of it; at the deadline the record is read at once."""

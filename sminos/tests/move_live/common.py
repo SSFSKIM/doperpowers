@@ -180,7 +180,7 @@ def environment(root, **more):
                                     text=True).stdout.strip() or "/tmp",
            "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1", "DISABLE_AUTOUPDATER": "1", "ENABLE_TOOL_SEARCH": "true",
            "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "5", "CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS": "605100000",
-           "SMINOS_DERIVE_EVERY": "0", "SMINOS_MOVE_PREVIEW": "1"}
+           "SMINOS_DERIVE_EVERY": "0"}
     env.update({k: settings[k] for k in ROUTE if isinstance(settings.get(k), str)})
     env.update(m.get("env") or {})
     env.update(more)

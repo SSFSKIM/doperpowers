@@ -20,6 +20,11 @@ import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402
 
+
+class Late(Refused):
+    """The session's bridge was too busy to answer in time; what it was asked may be done all the same."""
+
+
 OPTIONS = {"model": "opus", "effort": "high", "permission_mode": "auto"}
 
 
@@ -320,12 +325,16 @@ class rest:
             if not w["a"]["proc"]:
                 raise Refused("no process to hold")
             w["a"]["hold"] = {"op": op, "until": time.time() + ttl_s}
+            if goes_wrong(w, "late_hold"):
+                raise Late("the session is too busy to answer")
 
     @staticmethod
     def state(session, op):
         with world() as w:
             w["looks"] += 1
             hold = w["a"]["hold"]
+            if goes_wrong(w, "late_state"):
+                raise Late("the session is too busy to answer")
             if goes_wrong(w, "unread"):
                 return {"cannot": "a message was not read"}
             if hold and w["scenario"].get("unwritten"):   # held, and its last row not on the disk until it goes on

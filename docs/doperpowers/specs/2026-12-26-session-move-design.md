@@ -315,7 +315,7 @@ A move that starts has passed the check. What the check could only warn of is in
 - **Included beyond the move:** after a plain restart, sminos's notice of subagents left behind also names main's own that the engine did not start. The engine
   looks for launches only in the conversation it loads, that is, since the last compaction (*read*, and it fits a real loss), so today older ones stay stopped and nothing says so.
 - Not part of it: moving sessions MAWS runs, load balancing, a move of a session whose machine is off, copying logins.
-- Unreachable for ordinary use until stage 1 is proven: the verb answers only where `SMINOS_MOVE_PREVIEW=1` is set.
+- Unreachable for ordinary use until stage 1 was proven: through 1.154.0 the verb answered only where `SMINOS_MOVE_PREVIEW=1` was set.
 
 ## Contracts between the parts
 

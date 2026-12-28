@@ -647,6 +647,7 @@ def stage_restart():
     MODS["S1"].settle("req-1")
     for name in ("S3", "S4"):
         end_session(B["session:" + name])
+    sminos.reconcile(P_)  # S3's `retired` stands before the uplink says its hello, whoever reconciles first
 
 
 def stage_ask(rid):

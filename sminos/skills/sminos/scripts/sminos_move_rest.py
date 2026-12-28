@@ -50,7 +50,7 @@ REPORT_WAIT = re.compile(r"sminos_move_follow\.py.{0,1000}?/commands/report-")
 NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the supervisor has not (2.1.358)
 OUTPUT = re.compile(r"/tasks/([A-Za-z0-9_-]+)\.output$")
 TAIL = 1 << 22
-LOOK_S = 60              # how long a session that has much to do is asked how it stands: at a load of 280 more than 20 s went by without its word
+LOOK_S = 60              # how long one that has much to do is asked how it stands, or to go on: at a load of 200 more than 20 s went by without its word
 TREE_S = 20              # how long a child that cannot be named is looked at again: one between two programs is another at the next look
 MODEL_ROWS = ("user", "assistant")
 SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a loop was given on the way to its next request
@@ -60,7 +60,7 @@ SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a 
 
 
 class Late(Refused):
-    """The session gave no answer in time. It may have too much to do just now."""
+    """The session gave no answer in time. It may have too much to do just now, and may yet do what it was asked."""
 
 
 def ask(session, op, body, wait_ms=20000):
@@ -365,13 +365,13 @@ def state(session, op, lease_s=None, seal_s=None):
         body["leaseMs"] = int(lease_s * 1000)
     if seal_s is not None:
         body["sealMs"] = int(seal_s * 1000)
-    out = _shown(session, op, ask(session, "move-state", body))
+    out = _shown(session, op, ask(session, "move-state", body, wait_ms=LOOK_S * 1000))
     main = next((x for x in out["loops"] if x["id"] == MAIN), None)
     if main is None or main["on_disk"] or main["state"] not in ("held", "idle"):
         return out
     # The engine keeps main's last rows to itself until it draws the conversation again (2.1.358), which one held in the
     # middle of a turn may not do for as long as it is held: the module makes it.
-    answer = ask(session, "move-state", {**body, "unwritten": True})
+    answer = ask(session, "move-state", {**body, "unwritten": True}, wait_ms=LOOK_S * 1000)
     _until(lambda: _holds(main["transcript"], main["last_row"]), DRAWN_S, 0.1)
     return _shown(session, op, answer)
 
@@ -379,7 +379,7 @@ def state(session, op, lease_s=None, seal_s=None):
 def release(session, op):
     """Every loop goes on, and what was caught is given: {released}; a session that is not held, or gone, says False."""
     try:
-        return {"released": bool(ask(session, "move-release", {"move": op}).get("released"))}
+        return {"released": bool(ask(session, "move-release", {"move": op}, wait_ms=LOOK_S * 1000).get("released"))}
     except Refused:
         if who(session) is None:
             return {"released": False}

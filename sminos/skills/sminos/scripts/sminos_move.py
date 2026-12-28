@@ -16,9 +16,7 @@ or with `--wait` stays until the move does; ending it changes nothing. `--limit`
 is what a call under way may still take once the session comes to rest;
 `--with` and `--without` bring or leave a folder the check named.
 
-The verbs answer only where `SMINOS_MOVE_PREVIEW=1` is set, until moving
-sessions is ready for everybody; elsewhere they are verbs sminos does not
-have. `move-far` is the other machine's.
+`move-far` is the other machine's.
 
 **Telling** (`tell`, for the worker). Whoever asked for the move hears its
 end: a session by a message in its project's log, once whatever crashed in
@@ -52,10 +50,6 @@ SAID = {"checking": "about to start", "copying": "copied while it works", "resti
         "offered": "being started there", "committed": "there, going on", "done": "moved", "undone": "not moved",
         "receiving": "arriving", "ready": "here, held until the other machine lets go", "live": "here",
         "dropped": "came to nothing"}
-
-
-def enabled():
-    return os.environ.get("SMINOS_MOVE_PREVIEW") == "1"
 
 
 def S():
