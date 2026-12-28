@@ -91,7 +91,8 @@ from sminos_move_process import Refused, same  # noqa: E402
 TIMES = {
     "poll": 1.0,             # between looks at a session coming to rest, at B's answer, at B for a word
     "renew": 5.0,            # the lease renewed
-    "ttl": 30.0,             # and what it is good for
+    "ttl": 120.0,            # counted from the start of a successful renewal: on a loaded machine successive
+                             # bridge answers took 6–16 s apiece. Leave room for a missed answer between two slow ones.
     "pass_s": 20.0,          # a copy pass shorter than this was the last one ahead
     "quiet_s": 60.0,         # a call older than this is a long one
     "patience": 300.0,       # how long a moment without one is waited for
@@ -118,6 +119,7 @@ TIMES = {
     "later": 300.0,          # when that one comes
     "slow": 86400.0,         # the slowest pace at which a machine that is away is told that a move is off
     "hub_wait": 3600.0,      # the hub's silence worth a word
+    "carry": 60.0,           # what the carriers (sminos_move_carriers) take at both ends together, the way between not counted
     "far": 200.0,            # one far verb, a new connection to a slow machine (sminos_move_link.CONNECT) included
     "silence": 5.0,          # B's, before it is said to who looks on
     "keep": 7 * 86400.0,     # an undone move's journal once B has heard; and a move at B never offered to be proven
@@ -134,7 +136,7 @@ LOCK_FD = 3                  # the journal's lock as `duty` hands it over
 
 SOURCE_CALLS = (
     "check.again", "check.model", "link.open", "cargo.copy", "home.hold", "rest.hold", "rest.state", "rest.options", "engine.launch",
-    "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send", "link.place",
+    "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "carriers.carry", "link.carry", "cargo.final", "link.send", "link.place",
     "link.committed", "home.transfer", "home.transferred", "cargo.settle", "rest.thaw", "rest.release", "home.release",
     "cargo.unfence", "home.retake", "tell", "link.undone")
 BRING_UP_CALLS = ("cargo.fresh", "engine.prepare", "gate.write", "gate.age", "engine.start", "gate.open", "gate.settle")
@@ -211,7 +213,9 @@ class Lease(threading.Thread):
         """No renewal after this: one in flight would hold again what is about to be let go."""
         self.over.set()
         if self.is_alive():
-            self.join(TIMES["ttl"])
+            # A renewal waits 20 s for the bridge (25 s socket timeout). Do not spend the
+            # whole lease joining it: a held agent may have only stall_left before it is ended.
+            self.join(min(30.0, TIMES["ttl"]))
 
     def check(self):
         if self._late():
@@ -561,10 +565,10 @@ class Source(Worker):
             with contextlib.suppress(OSError):
                 os.unlink(p)
 
-    def over(self, name, fn, *a, wait="link_wait", **k):
+    def over(self, name, fn, *a, wait="link_wait", grows=True, **k):
         """Something that goes over the link, made again while the link is lost, for `wait` at most: each such step
         can be, and the session may be standing still for it. moves/<op>/lost.json says since when it is lost, for who looks on. A copy that was at it for longer than that before the
-        link went, or sent much, got somewhere, and what it sent stands: the time begins anew. `name` is its fault point."""
+        link went, or sent much, got somewhere, and what it sent stands: the time begins anew, but not for what begins from nothing each time (`grows`). `name` is its fault point."""
         lost, p, pause = None, J.files(self.op, "lost.json"), TIMES["poll"]
         while True:
             began, self.gone = time.monotonic(), 0
@@ -579,7 +583,7 @@ class Source(Worker):
                 if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost":
                     raise
                 now = time.monotonic()
-                far = now - began > TIMES[wait] or self.gone > PASS_BYTES
+                far = grows and (now - began > TIMES[wait] or self.gone > PASS_BYTES)
                 lost = began if lost is None or far else lost
                 if now - lost > TIMES[wait] and not far:
                     raise
@@ -628,17 +632,31 @@ class Source(Worker):
         j.to("stopped", options=options)
         moved = self.call("cargo.fence", s, op)
         self.nobody()
+        kept = Aside(self.carry)
         tasks = (self.call("home.export", s, op, transcripts=moved) or {}).get("open_tasks") or []
-        sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
-        self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there(), self.carried)
+        # The home is one archive, begun afresh every try. Neither elapsed time nor the parallel
+        # cargo's progress says that anything of it would be there on the next try.
+        sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1, grows=False))
+        final = self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there(), self.carried) or {}
         sent.end()
-        j.to("offered")
+        kept.end()
+        for text in self.stayed:
+            j.problem(text)
+        selected = set(final.get("selected", ()))
+        j.to("offered", dropped=final.get("dropped") or [], brought=[p for p in j.rec.get("announced", ()) if p in selected])
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
                                                     "last": self.stopped().get("last"), "tasks": tasks,
                                                     "account": self.P.account(j.rec)})
         self.proof = self.await_proof()
         j.to("committed", check=self.fresh, proof=self.proof["proof"],
              owed={**j.rec["owed"], "peer": True, "asker": True, "hub": True})
+
+    def carry(self):
+        """What other programs here keep for the session, beside the cargo: there before `place`, which has it started."""
+        self.stayed = self.call("carriers.carry", self.s, self.op, self.give, TIMES["carry"], lambda: self.called_off() or bool(self.rec["undo"]))
+
+    def give(self, name, data, seconds):
+        return self.over("link.carry", self.link.carry, self.op, name, data, seconds, grows=False)
 
     def carried(self, got):
         """moves/<op>/carried.json: how far the pass that runs is, for who looks on (sminos_move.waits)."""
@@ -835,7 +853,7 @@ class Source(Worker):
         return {"rest": self.stopped()["rest"],
                 "from": rec["self"]["machine"], "to": rec["peer"]["machine"], "undone": undone,
                 "at": time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(rec["at"].get("stopping") or time.time())),
-                "differs": [] if undone else rec.get("differs") or [],
+                "differs": [] if undone else [*(rec.get("differs") or []), *stayed(rec)],
                 "main": ["Why it was given up: %s." % undone.rstrip(".")] if undone else []}
 
     def await_proof(self):
@@ -936,7 +954,10 @@ class Source(Worker):
                 " %d more: `sminos moves --json` there." % (len(rec["kept"]) - 5) if len(rec["kept"]) > 5 else "")
         if rec.get("changed"):
             text += " " + changed_text(rec["changed"])
-        return self.told("done" if not missing and not rec.get("changed") else "attention", text)
+        changes = stayed(rec)
+        if changes:
+            text += " " + " ".join(changes)
+        return self.told("attention" if missing or rec.get("changed") or changes else "done", text)
 
     def told(self, kind, text):
         """The asker told; a telling nobody can take is given up after a day, on the record."""
@@ -1071,6 +1092,14 @@ class Source(Worker):
             with contextlib.suppress(Exception):
                 self.wake.release()
             self.wake = None
+
+
+def stayed(rec, complete=False):
+    """What changed from the check to the sealed cargo. The full account names even the expected omissions."""
+    known = set() if complete else set(rec.get("announced", ()))
+    return ["Stayed on %s: %s (%s)." % (rec["self"]["machine"], path, why)
+            for path, why in rec.get("dropped", ()) if path not in known] + [
+        "Came after all: %s." % path for path in rec.get("brought", ())]
 
 
 def changed_text(changed):

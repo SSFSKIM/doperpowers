@@ -353,6 +353,133 @@ class Conversation(Case):
         self.move()
         self.assertEqual(b"other work here", read(theirs))
 
+    def test_a_file_is_no_folder_even_when_the_folder_is_empty(self):
+        self.rig.session(self.A.home)
+        path = write(self.A.at("scratch"), "mine")
+        os.mkdir(self.rig.there(path))
+        said = self.plan(options={"with": [path]})
+        self.assertEqual([], said["refused"])
+        self.assertEqual([path], [i["path"] for i in said["left"] if i["why"]])
+        self.assertNotIn(path, [i["path"] for i in said["items"]])
+
+    def test_the_look_sees_what_would_block_the_seal(self):
+        # All three shapes can name a directory, a link or a file. A socket or pipe never comes,
+        # but one at a name that would be put down is not an empty space.
+        def make(path, kind):
+            if kind == "file":
+                write(path, "mine")
+            elif kind == "link":
+                os.symlink("nowhere", path)
+            elif kind == "folder":
+                os.mkdir(path)
+            else:
+                os.mkfifo(path)
+
+        units = []
+        for shape in ("file", "files", "tree"):
+            for here in ("file", "folder", "link"):
+                for there in ("file", "folder", "link", "pipe"):
+                    if here == there:
+                        continue
+                    key = "-".join((shape, here, there))
+                    for m, kind in ((self.A, here), (self.B, there)):
+                        os.mkdir(m.at(key))
+                        make(m.at(key, "x"), kind)
+                    units.append(dict(key=key, path=self.A.at(key, "x") if shape == "file" else self.A.at(key),
+                                      shape=shape, kind="launch", rule="own", only=["x"]))
+        found = dict(units=units, worktrees=[], checkouts=[])
+        with self.A.here(), cargo.far_end(Link(self.B)) as far:
+            source = cargo.Source(SESSION)
+            refused, dropped = cargo.weigh(source, found, cargo.ask_look(source, far, found))
+        self.assertEqual([], dropped)
+        self.assertEqual({u["key"] for u in units}, {r["key"] for r in refused})
+
+    def test_the_folder_above_a_named_file_is_not_a_file_or_a_link(self):
+        self.rig.session(self.A.home)
+        folder = os.path.join(self.A.config, "projects", "older", OLDER)
+        name = write(os.path.join(folder, "subagents", "a.jsonl"), "old")
+        os.symlink(name, os.path.join(self.rig.folder, SESSION, "subagents", "agent-old.jsonl"))
+        path = write(self.rig.there(os.path.dirname(name)), "a file")
+        self.assertTrue(self.plan()["refused"])
+        os.unlink(path)
+        os.symlink(self.B.at("elsewhere"), path)
+        self.assertTrue(self.plan()["refused"])
+
+    def test_a_kind_change_where_the_other_end_also_changed(self):
+        self.rig.session(self.A.home)
+        folder = self.A.at("home/.local/share/mine")
+        note = write(os.path.join(folder, "note"), "mine")
+        os.chmod(note, 0o600)
+        self.copy(options={"with": [folder]})
+        self.depart()
+        self.arrive()
+        self.settle()
+        os.unlink(note)
+        os.mkdir(note)
+        other = self.rig.there(folder)
+        self.assertEqual([], self.plan(back=True)["left"], "the incoming file did not change: the new folder stays")
+        os.chmod(self.rig.there(note), 0o700)
+        self.assertEqual([other], [i["path"] for i in self.plan(back=True)["left"]], "same bytes, but changed at both ends")
+        os.chmod(self.rig.there(note), 0o600)
+        os.mkdir(os.path.join(folder, "new"))
+        write(os.path.join(other, "new"), "made meanwhile")
+        self.assertEqual([other], [i["path"] for i in self.plan(back=True)["left"]], "even an empty new folder is not ours")
+
+    def test_a_conflict_first_seen_at_the_seal_still_refuses(self):
+        self.rig.session(self.A.home)
+        scratch = self.A.at("scratch")
+        write(os.path.join(scratch, "early"), "already copied")
+        self.copy(options={"with": [scratch]})
+        write(os.path.join(scratch, "late"), "from here")
+        write(self.rig.there(os.path.join(scratch, "late", "work")), "theirs")
+        with self.assertRaisesRegex(cargo.Refused, "late"):
+            self.depart()
+        self.assertEqual({"late": None, "late/work": b"theirs"}, snapshot(self.rig.there(scratch)))
+
+    def test_a_unit_inside_one_dropped_stays_with_it(self):
+        self.rig.session(self.A.home)
+        root, part = self.A.at("scratch"), self.A.at("scratch/part")
+        write(os.path.join(part, "file"), "mine")
+        other = self.B.at("elsewhere")
+        os.mkdir(other)
+        os.symlink(other, self.rig.there(root))
+        options = {"with": [part, root]}
+        plan = self.plan(options=options)
+        self.assertEqual({root, part}, {i["path"] for i in plan["left"]})
+        self.copy(options=options)
+        final = self.depart()
+        self.arrive()
+        self.assertEqual({root, part}, {path for path, _ in final["dropped"]})
+        self.assertEqual({}, snapshot(other))
+
+    def test_a_path_blocked_earlier_but_brought_is_not_said_to_stay(self):
+        self.rig.session(self.A.home)
+        path = write(self.A.at("scratch"), "a file")
+        os.mkdir(self.rig.there(path))
+        options = {"with": [path]}
+        self.assertEqual([path], [x["path"] for x in self.plan(options=options)["left"]])
+        self.copy(options=options)
+        os.unlink(path)
+        write(os.path.join(path, "note"), "a folder now")
+        final = self.depart()
+        self.arrive()
+        self.assertEqual(b"a folder now", read(self.rig.there(os.path.join(path, "note"))))
+        self.assertFalse(final["dropped"])
+
+    def test_a_folder_that_grew_too_large_is_said_to_stay(self):
+        call = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ls ~/.local/share/mine"}}]}}, separators=(",", ":")) + "\n"
+        self.rig.session(self.A.home, extra=call * 4)
+        path = os.path.join(self.A.home, ".local/share/mine")
+        note = write(os.path.join(path, "file"), "fits")
+        options = {"folder_limit": 100}
+        self.assertIn(path, [x["path"] for x in self.plan(options=options)["items"]])
+        self.copy(options=options)
+        write(note, "x" * 200)
+        final = self.depart()
+        self.arrive()
+        self.assertFalse(os.path.lexists(self.rig.there(path)))
+        self.assertEqual([path], [p for p, why in final["dropped"] if "larger" in why])
+
     def test_a_file_in_the_way_refuses(self):
         path = self.rig.session(self.A.home)
         write(self.rig.there(path), read(path)[::-1])   # of the same size
@@ -2080,6 +2207,14 @@ class CannotTell(Case):
         self.flags("--settings", write(os.path.join(share, "s.json"), "{}"))
         write(self.rig.there(os.path.join(share, "s.json")), "another\n")
         self.assertEqual([os.path.join(share, "s.json")], [r["path"] for r in self.plan(options={"with": [share]})["refused"]])
+
+    def test_a_late_conflict_in_a_folder_a_start_needs_still_refuses(self):
+        share = self.A.at("shared")
+        self.flags("--settings", write(os.path.join(share, "s.json"), "{}"))
+        self.copy(options={"with": [share]})
+        write(self.rig.there(os.path.join(share, "s.json")), "another")
+        with self.assertRaisesRegex(cargo.Refused, "s.json"):
+            self.depart()
 
     def test_results_of_older_sessions_that_no_link_leads_to(self):
         named = [os.path.join(self.A.config, "projects", slug, OLDER, "tool-results", "t9.txt") for slug in ("one-slug", "two-slug")]

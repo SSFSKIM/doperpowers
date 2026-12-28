@@ -21,7 +21,8 @@ and home, since a shell opened by ssh finds neither a new enough Python nor
 
 `send(op, name, folder)` puts a folder at the other end's move folder, whole
 or not at all: a tar with its length and digest ahead of it, taken apart
-beside its place and renamed there.
+beside its place and renamed there. `carry` hands on what a program of this machine
+keeps for the session (sminos_move_carriers), which touches no disk on the way.
 
 One connection a host is kept for all of a move's calls (ControlMaster), its
 socket in `moves/`, or for a home too deep for a Unix socket's name in a folder
@@ -50,6 +51,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import sminos_move_carriers as K  # noqa: E402
 import sminos_move_journal as J  # noqa: E402
 from sminos_move_process import Refused  # noqa: E402,F401 — a caller's `link.Refused`
 
@@ -110,10 +112,12 @@ class Link:
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
     def _run(self, verb, args, stdin, timeout):
+        """`stdin`: a file, bytes, or None."""
         os.makedirs(J.folder(), mode=0o700, exist_ok=True)
         command = " ".join([FAR, shlex.quote(verb)] + [shlex.quote(a) for a in args])
         try:
-            p = subprocess.run(self.argv(command), stdin=stdin if stdin is not None else subprocess.DEVNULL,
+            given = {"input": stdin} if isinstance(stdin, bytes) else {"stdin": stdin if stdin is not None else subprocess.DEVNULL}
+            p = subprocess.run(self.argv(command), **given,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise NoRoute("%s did not answer within %d s" % (self.host, timeout))
@@ -168,6 +172,10 @@ class Link:
                 except NoRoute:
                     if not left:
                         raise
+
+    def carry(self, op, name, data, seconds):
+        """The bytes given to the carrier `name` over there, which has `seconds` to take them in."""
+        return self._run("carry", [op, name, "%.1f" % seconds], K.frame(data), self.connect + seconds)
 
 
 def answer(obj):

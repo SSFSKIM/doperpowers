@@ -15,6 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "skills", "sminos", "scripts"))
+import sminos_move_carriers as K  # noqa: E402
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 from sminos_move_journal import Refused  # noqa: E402
@@ -191,6 +192,7 @@ class cargo:
         progress({"sent": 1, "read": 1, "seconds": 0})
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["fence"]), "whole": True}
+            return {"dropped": w["scenario"].get("dropped", []), "selected": w["scenario"].get("brought", [])}
 
     @staticmethod
     def place(op):
@@ -221,6 +223,20 @@ class cargo:
                 w["b"]["proc"] = stranger()
             sin(w, w["b"]["guard"] or w["b"]["disk"] is None, "what it starts from is still there, and its guard is gone")
             w["b"]["disk"] = w["b"]["kept"] = None
+
+
+class carriers:
+    @staticmethod
+    def carry(session, op, send, seconds, cancelled):
+        with world() as w:
+            sin(w, not w["a"]["proc"], "what others keep of it was read while it ran")
+
+        def given(*a):
+            got = send(*a)
+            with world() as w:
+                sin(w, not w["b"]["proc"] or w["b"]["proc"].get("stranger"), "what others keep of it was put in place under its process")
+            return got
+        return K.carry(session, op, given, seconds, cancelled)
 
 
 class home:
@@ -380,6 +396,11 @@ class gate:
             not plan["reach"] and "cannot be read from here" in plan["files"] if no_way else
             plan["reach"] and plan["changed"]["one"] and "is read with" in plan["files"]), plan
         with world() as w:
+            if me() == "b":
+                for path, _ in w["scenario"].get("dropped", []):
+                    sin(w, path in " ".join(plan["differs"]), "the session was not told what stayed")
+                for path in w["scenario"].get("brought", []):
+                    sin(w, path in " ".join(plan["differs"]), "the session was not told what came after all")
             if w[me()]["plan"] != "opened " + op:
                 w[me()]["plan"] = op
 
@@ -564,11 +585,14 @@ def _run(link, verb, args, stdin, timeout, real=L.Link._run):
                 open(os.path.join(root(), "cut"), "w").close()
     link_up()
     r, w = os.pipe()
+    given = os.pipe() if isinstance(stdin, bytes) else None
     pid = os.fork()
     if not pid:
         try:
             os.environ["SMINOS_HOME"] = os.path.join(root(), link.host)
-            os.dup2(stdin.fileno() if stdin is not None else os.open(os.devnull, os.O_RDONLY), 0)
+            if given:
+                os.close(given[1])
+            os.dup2(given[0] if given else stdin.fileno() if stdin is not None else os.open(os.devnull, os.O_RDONLY), 0)
             os.dup2(w, 1)
             sys.stdout = open(1, "w", closefd=False)
             sys.stdin = open(0, closefd=False)
@@ -577,6 +601,10 @@ def _run(link, verb, args, stdin, timeout, real=L.Link._run):
         finally:
             os._exit(1)
     os.close(w)
+    if given:
+        os.close(given[0])
+        with contextlib.suppress(BrokenPipeError), open(given[1], "wb") as f:
+            f.write(stdin)
     with open(r, "rb") as f:
         said = f.read().decode()
     os.waitpid(pid, 0)

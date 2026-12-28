@@ -880,17 +880,21 @@ def ask_look(source, far, found, only=None):
         reserved, own, _ = branches_of(w)
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
                        "reserved": reserved, "tips": sorted(gitside.named(w["repo"]))})
-    said, unsure = far.call({"do": "look", "session": source.session, "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
+    said, unsure = far.call({"do": "look", "typed": True, "session": source.session, "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
     if "system" not in said:
         raise Refused("the other machine's sminos is older than this one: update it there first")
     for u in units:
         if u["rule"] == "own":   # the same size at both ends: whether it is the same file only its content says
             for rel, (_, _, now) in (said["units"][u["key"]].get("drift") or {}).items():
-                with contextlib.suppress(OSError):
-                    if now and now[0] == "f" and os.lstat(at(src_of(u), rel)).st_size == now[1]:
-                        unsure.setdefault(u["key"], (u["path"], []))[1].append(rel)
+                local = listed(found, u)[0].get(rel)
+                if now and now[0] == "f" and local and local[0] == "f" and local[1].st_size == now[1]:
+                    unsure.setdefault(u["key"], (u["path"], []))[1].append(rel)
     said["ids"] = far.call({"do": "ids", "files": unsure})["ids"] if unsure else {}
     return said
+
+
+def optional(unit):
+    return unit["kind"] in ("outside", "tmp") and not unit.get("starts")
 
 
 def weigh(source, found, said, only=None):
@@ -919,16 +923,23 @@ def weigh(source, found, said, only=None):
             if u["rule"] == "strict" and not there["known"]:
                 bad.append((u["path"], "is there already, put there by another session's move: `--without` leaves it to that one"
                             if there["others"] else "is there already, and no move put or left it there"))
+            listing = listed(found, u)[0]
+            blocked = set()
+            for rel, barrier in (there.get("barriers") or {}).items():
+                if rel in listing and (why := landing.blocked_by(barrier, listing[rel][0])):
+                    blocked.add(rel)
+                    bad.append((at(u["path"], rel), why))
             for rel, (what, base, now) in (there.get("drift") or {}).items():
                 path = at(u["path"], rel)
-                if path in shut:
+                if path in shut or rel in blocked:
                     continue
                 if u["rule"] == "strict":
                     bad.append((path, {"new": "was made there since the last move", "gone": "was deleted there since the last move"}
                                 .get(what, "changed there since the last move")))
-                elif u["rule"] == "own" and now and not ours_yields(source, u, rel, base, now, said["ids"].get(u["key"], {}).get(rel)):
+                elif u["rule"] == "own" and now and rel in listing and not ours_yields(
+                        source, u, rel, listing[rel], base, now, said["ids"].get(u["key"], {}).get(rel)):
                     bad.append((path, "is there with other content" if base is None else "changed at both ends since the last move"))
-        if bad and u["kind"] in ("outside", "tmp") and not u.get("starts"):
+        if bad and optional(u):
             dropped.append((u, "%s %s" % bad[0]))
         else:
             for path, why in bad[:20]:
@@ -950,6 +961,16 @@ def weigh(source, found, said, only=None):
             refuse(key, w["path"], "is registered in the clone there and its folder is gone", "git -C %s worktree prune" % top)
         if there["tips"] and not gitside.related(w["repo"], there["tips"]):
             refuse(key, top, "is another repository there: the two have no commit in common")
+    # Two --with paths can name a folder and something inside it. A dropped folder may
+    # actually be a link there. No other unit, even one checked on a prior pass, goes through it.
+    roots = {u["path"] for u, _ in dropped}
+    for u in found["units"]:
+        if u["path"] not in roots and any(finding.inside(u["path"], p) for p in roots):
+            why = "lies inside a folder that stays behind"
+            if optional(u):
+                dropped.append((u, why))
+            else:
+                refuse(u["key"], u["path"], why)
     return refused, dropped
 
 
@@ -1038,22 +1059,23 @@ def unreadable(u, listing):
         and not os.access(at(src_of(u), rel), os.R_OK)]]
 
 
-def ours_yields(source, unit, rel, base, now, there):
-    """Whether what this machine has at `rel` leaves the other end's own change alone: it is what the last move left
-    there, or the same as what is there (`there`, its id), or nothing."""
-    path = at(src_of(unit), rel)
-    try:
-        st = os.lstat(path)
-    except ABSENT:
-        return True
-    if stat.S_ISLNK(st.st_mode):
-        return os.readlink(path) in (base, now[1])
-    if not stat.S_ISREG(st.st_mode):
+def ours_yields(source, unit, rel, local, base, now, there):
+    """What comes is what the last move left or what stands there now. Compare only names the walk
+    found: a link here where a folder stands there is not a way to look up that folder's children."""
+    if local[0] == "d":
         return now[0] == "d"
-    if there is None and (base is None or landing.spoken(unit, rel)):
+    if landing.spoken(unit, rel):
+        base = None
+    if isinstance(base, list):   # kind and mode, where the other end knows to give them
+        base = landing.id_of(base) if local[0] == base[0] and (local[0] != "f" or stat.S_IMODE(local[1].st_mode) == base[1]) else None
+    if local[0] == "l":
+        return local[1] == base or now[0] == "l" and local[1] == now[1]
+    if now[0] == "f" and len(now) > 2 and stat.S_IMODE(local[1].st_mode) != now[2]:
+        there = None
+    if there is None and base is None:
         return False
-    e = source.cached(unit, rel, ("f", st))
-    return (e[4] if e else file_id(path)[0]) in ((there,) if landing.spoken(unit, rel) else (there, base))
+    e = source.cached(unit, rel, local)
+    return (e[4] if e else file_id(at(src_of(unit), rel))[0]) in (there, base)
 
 
 def plan(session, link, config=None, options=None):
@@ -1190,7 +1212,9 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
                 out = {"sent": far.sent, "read": p.read, "files": p.files}
                 if last:
                     sealed = seal(source, far, found, states)
-                    out.update(entries=sealed["entries"], digest=sealed["digest"])
+                    selected = {u["path"] for u in source.kept["units"].values()}
+                    out.update(sealed, selected=sorted(selected),
+                               dropped=[(x["path"], x["why"]) for x in found["left"] if x["path"] not in selected])
                 else:
                     out["meanwhile"] = p.meanwhile()
                     out["moved"] = [u for u, _ in source.finder().transcripts()[:1]] != [u["path"] for u in found["units"] if u["key"] == "transcript"]
@@ -1215,20 +1239,19 @@ def let_be(found, paths):
 
 
 def look_again(source, far, found):
-    """What is new since the check, or was never checked, is checked now; what was in the way of a folder outside stays."""
-    looked, dropped = set(source.kept["looked"]), {k: tuple(v) for k, v in source.kept.get("dropped", {}).items()}
-    found["units"] = [u for u in found["units"] if u["key"] not in dropped]
-    new = {u["key"] for u in found["units"]} - looked
+    """Only a unit selected on the preceding pass can skip its look. In particular, a folder
+    left behind then may be clear now, or a launch option may have begun to name it."""
+    new = {u["key"] for u in found["units"]} - set(source.kept["looked"])
     if new:
         said = ask_look(source, far, found, new)
-        refused, more = weigh(source, found, said, new)
+        refused, dropped = weigh(source, found, said, new)
         if refused:
             raise Refused("%s %s%s" % (refused[0]["path"], refused[0]["why"],
                                        " (and %d more like it)" % (len(refused) - 1) if len(refused) > 1 else ""))
-        dropped.update({u["key"]: (u["path"], why) for u, why in more})
-        found["units"] = [u for u in found["units"] if u["key"] not in dropped]
-    source.kept["looked"] = sorted(looked | new)
-    source.kept["dropped"] = dropped
+        out = {u["key"] for u, _ in dropped}
+        found["left"].extend({"path": u["path"], "why": why} for u, why in dropped)
+        found["units"] = [u for u in found["units"] if u["key"] not in out]
+    source.kept["looked"] = sorted(u["key"] for u in found["units"])
 
 
 def seal(source, far, found, states):
@@ -1253,7 +1276,7 @@ def final(session, op, link, progress=None, cancelled=None, leave=()):
     """The last pass, after `fence`. What it returns is proved: the far end's copy equals what was read here. `leave`:
     absolute paths of files that stay at the other end as they are, whatever is here of them and whatever an earlier
     pass sent: a command that machine still runs writes its output there, and a file put in its place would cut it off.
-    The last call's list holds."""
+    The last call's list holds. `selected` and `dropped` (path, why) name what came and stayed on this pass."""
     return go(session, op, link, True, None, None, progress, cancelled, leave=leave)
 
 

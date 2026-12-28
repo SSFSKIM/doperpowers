@@ -831,6 +831,9 @@ run_suites_move() {
   else fail "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)"; fi
   if "$SCRIPT_DIR/test-move-hooks.sh"; then pass "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; else
     fail "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; fi
+  if python3 -B "$SCRIPT_DIR/test_move_carriers.py"; then
+    pass "what other programs keep for a session that moves: carried, busy, failed, staying, never on a disk (test_move_carriers.py)"
+  else fail "what other programs keep for a session that moves: carried, busy, failed, staying, never on a disk (test_move_carriers.py)"; fi
   # M5: the mover.
   if python3 -B "$SCRIPT_DIR/test_move_journal.py"; then
     pass "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"

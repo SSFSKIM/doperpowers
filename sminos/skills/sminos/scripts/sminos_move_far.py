@@ -10,7 +10,7 @@ whether it ran. sminos.py is imported only where an answer needs it.
 
 At B: `hello` (who this is), `facts` (the check's), `back` (which name
 reaches the other end from here), `open` (the journal of a move that begins),
-`put` (a folder of the move: sminos_move_link.send), `place`, `status`,
+`put` (a folder of the move: sminos_move_link.send), `carry` (what a program keeps for the session: sminos_move_carriers), `place`, `status`,
 `committed`, `undone`, `let-up` (the hub refused the change of home). At A:
 `ask` (what was decided), `changed <op>` (the files that changed here since the
 last pass read them, one a line, for a stand-in's last words). `cargo` hands
@@ -23,6 +23,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import sminos_move_carriers as K  # noqa: E402
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 import sminos_move_worker as W  # noqa: E402
@@ -57,7 +58,8 @@ def open_(req):
 
 
 def place(req):
-    J.say_word(req["op"], "place", {k: req.get(k) for k in ("plan", "launch", "options", "last", "tasks", "account")})
+    with K.at_it(req["op"], W.TIMES["carry"]):
+        J.say_word(req["op"], "place", {k: req.get(k) for k in ("plan", "launch", "options", "last", "tasks", "account")})
     J.nudge()
     return status(req)
 
@@ -125,6 +127,8 @@ def main(argv):
         if verb == "put" and len(argv) == 5:
             L.take_in(argv[1], argv[2], int(argv[3]), argv[4], sys.stdin.buffer)
             return L.answer({})
+        if verb == "carry" and len(argv) == 4:
+            return L.answer(K.take(argv[1], argv[2], float(argv[3]), sys.stdin.buffer))
         if verb not in VERBS:
             raise Refused("this sminos knows no move verb %r" % verb)
         req = json.loads(sys.stdin.buffer.read() or b"{}")

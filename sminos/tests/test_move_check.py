@@ -236,7 +236,39 @@ Host plain
         self.assertTrue(any("HostName=good.good" in line for line in self.calls()))
 
 
+def recorded(project, writer, seq, age, kind="state", **fields):
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - age))
+    path = sminos.writer_path(project, writer)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps(dict(writer=writer, seq=seq, ts=ts, kind=kind, **fields)) + "\n")
+    return [seq, ts]
+
+
 class There(Stands):
+    def test_its_own_copy_of_the_project_log_not_the_hubs(self):
+        writer = sminos.stream_writer("other/human", ["one"])
+        tip = recorded(self.p, writer, 5, 300, text="not in the answer")
+        with open(sminos.writer_path(self.p, writer), "a") as f:
+            f.write('{"writer":')
+        other = self.project_of(self.repo("elsewhere"))
+        recorded(other, writer, 8, 0)
+        parts = types.SimpleNamespace(home=types.SimpleNamespace(check_there=lambda facts: {}))
+        with mock.patch.object(check, "parts_here", lambda: parts):
+            got = check.there({"only": [], "takes": {"project": {"id": self.p.id}}})
+        self.assertEqual(got["takes"].get("heads"), {writer: tip})
+        self.assertNotIn("not in the answer", json.dumps(got))
+
+    def test_spent_positions_advance_only_an_unbroken_prefix(self):
+        w, empty = "other/human", "another/human"
+        recorded(self.p, w, 1, 900)
+        with open(os.path.join(self.p.home, sminos.UPLINK_STATE), "w") as f:
+            json.dump({"spent": {w: [2, 3, 5], empty: [1]}}, f)
+        parts = types.SimpleNamespace(home=types.SimpleNamespace(check_there=lambda facts: {}))
+        with mock.patch.object(check, "parts_here", lambda: parts):
+            got = check.there({"only": [], "takes": {"project": {"id": self.p.id}}})
+        self.assertEqual({w: 3, empty: 1}, {k: v[0] for k, v in got["takes"]["heads"].items()})
+
     def test_answer(self):
         with open(os.path.join(os.environ["HOME"], ".claude.json"), "w") as f:
             json.dump({"projects": {self.root: {"hasTrustDialogAccepted": True}}, "mcpServers": {"plan": {}},
@@ -400,6 +432,79 @@ class Check(Stands):
         self.assertIn("~/big, 40 GB", text)
         self.assertIn("2.0 GB comes along (50.0 GB is free there):", text)
         json.dumps(report)
+
+    def test_the_account_says_what_came_in_the_end(self):
+        move = sminos.sibling_module("sminos_move")
+        self.plan = {"items": [{"what": "folder /grew", "path": "/grew", "bytes": 10}],
+                     "left": [{"path": "/made", "text": "/made is in the way"}]}
+        rec = {"alias": "one", "op": "0" * 16, "self": {"machine": "first"}, "peer": {"machine": "second"},
+               "dropped": [["/grew", "larger than the limit"]], "brought": ["/made"]}
+        move.J.put(move.J.files(rec["op"], "check.json"), self.run_check())
+        account = move.account(rec)
+        self.assertNotIn("/made is in the way", account)
+        self.assertNotIn("folder /grew", account)
+        self.assertIn("/made", account)
+        self.assertIn("/grew", account)
+        self.assertIn("larger", account)
+
+    def test_how_far_the_project_log_has_come(self):
+        self.parts.home.check = lambda s, to, op=None: {"facts": {"session": s, "project": {"id": self.p.id}}}
+        own = sminos.stream_writer(sminos.writer_id(self.sid), ["one"])
+        peer = "sender/human"
+        joined = recorded(self.p, own, 1, 3600, "joined", session=self.sid)
+        before = recorded(self.p, peer, 1, 1800)
+        sent = recorded(self.p, peer, 2, 600, "say", to=[{"session": self.sid}])
+        recorded(self.p, peer, 3, 60)
+        recorded(self.p, own, 2, 100, session=self.sid)
+        old = recorded(self.p, "old/human", 1, 2 * 86400)
+        self.assertEqual([], self.refused(), "an older sminos gave no heads")
+        heads = {peer: sent, "old/human": old}
+        self.takes = lambda facts: {"heads": dict(heads)}
+
+        report = self.run_check()
+        self.assertEqual(["project-log"], [r["code"] for r in report["refusals"]])
+        self.assertIn("2 of 3", check.words(report))
+        self.assertIn("minutes", check.words(report))
+        heads[own] = joined
+        heads[peer] = before
+        self.assertEqual(["project-log"], self.refused(), "a new tip must not hide missing older mail")
+        again = check.again(self.sid, "0" * 16, Link(self.answers), self.parts)
+        self.assertEqual(["project-log"], [r["code"] for r in again])
+
+        heads[peer] = sent
+        report = self.run_check()
+        self.assertEqual(([], []), (report["refusals"], report["warnings"]), "only the last two minutes are missing")
+        del heads["old/human"]
+        report = self.run_check()
+        self.assertEqual([], report["refusals"])
+        self.assertEqual(["project-log"], [w["code"] for w in report["warnings"]])
+        self.assertIn("2 of 3", check.words(report))
+
+    def test_a_message_the_hub_withheld_never_counts_as_missing_mail(self):
+        self.parts.home.check = lambda s, to, op=None: {"facts": {"session": s, "project": {"id": self.p.id}}}
+        w = "sender/human"
+        tip = recorded(self.p, w, 1, 2 * 86400, "say", to=[{"session": self.sid}])
+        recorded(self.p, w, 2, 900, "say", to=[{"session": self.sid}])
+        with open(os.path.join(self.p.home, sminos.UPLINK_STATE), "w") as f:
+            json.dump({"withheld": {w: [2]}}, f)
+        self.takes = lambda facts: {"heads": {w: tip}}
+        report = self.run_check()
+        self.assertEqual(([], []), (report["refusals"], report["warnings"]))
+        self.takes = lambda facts: {"heads": {}}
+        report = self.run_check()
+        self.assertEqual([], report["refusals"])
+        self.assertEqual(["project-log"], [w["code"] for w in report["warnings"]])
+
+    def test_a_minority_of_missing_active_writers_is_only_a_warning(self):
+        self.parts.home.check = lambda s, to, op=None: {"facts": {"session": s, "project": {"id": self.p.id}}}
+        heads = {w: recorded(self.p, w, 1, 900) for w in ("one/human", "two/human", "three/human")}
+        self.takes = lambda facts: {"heads": dict(heads)}
+        del heads["one/human"]
+        report = self.run_check()
+        self.assertFalse(report["refusals"])
+        self.assertEqual(["project-log"], [w["code"] for w in report["warnings"]])
+        del heads["two/human"]
+        self.assertEqual(["project-log"], self.refused())
 
     def test_a_part_missing_failed_or_late(self):
         for part, verb in (("home", "check"), ("rest", "facts"), ("cargo", "plan")):
@@ -663,6 +768,17 @@ class Check(Stands):
         self.of(system)
         with mock.patch.object(check, "memory", lambda: {}), mock.patch.object(check, "keychain_shut", lambda: False):
             return self.run_check()
+
+    def test_what_other_programs_keep_for_it(self):
+        self.assertEqual((self.run_check()["warnings"], self.asked[0]["carriers"]), ([], self.sid))
+        with mock.patch.object(check, "kept", lambda session: {"keeper": {"state": "kept", "why": ""}}):
+            self.assertEqual([r["code"] for r in self.run_check()["refusals"]], ["carriers"], "an older sminos there says nothing of them")
+            self.far = {"carriers": {"keeper": {"state": "nothing", "why": ""}}}
+            self.assertEqual((self.run_check()["refusals"], self.run_check()["warnings"]), ([], []))
+            self.far = {"carriers": {}}
+            report = self.run_check()
+        self.assertEqual((report["refusals"], [w["text"] for w in report["warnings"]]), ([], [
+            "What keeper keeps for the session stays on %s: it is not set up as a carrier on beta." % report["facts"]["from"]]))
 
     def test_the_way_to_a_model(self):
         for models, route, code, words in (

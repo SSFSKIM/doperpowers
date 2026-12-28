@@ -101,6 +101,7 @@ ONLY_SAID = {
 OPTIONAL = {
     "running": "which background commands of the session run",
     "used": "the machines and tools it uses",
+    "kept": "what other programs here keep for it",
     "own_models": "which models this machine offers",
     "leaned": "which of the machines and tools it uses are there",
     "held": "which of its folders with something compiled in them are there already",
@@ -924,12 +925,68 @@ def parts_here():
     return sminos.sibling_module("sminos_move_worker").load_parts()
 
 
-def takes(facts):
-    """Whether this machine can be the session's home, from what `home.check` found at its present one."""
+def log_state(project):
+    """The same settled positions as the uplink. A refusal leaves a tombstone (spent) on
+    receiving machines and can leave the original event (withheld) on the writing one."""
+    p = sminos.known_project_strictly(project)
+    if p is None:
+        raise ValueError("the project is not registered")
+    log = sminos.sibling_module("sminos_hublog").HubLog(p, {"machine": sminos.host_name()})
+    settled = log.spent()
+    for writer, seqs in log.withheld().items():
+        settled.setdefault(writer, set()).update(seqs)
+    return p, settled
+
+
+def log_tails(p, since=None, skip=None):
+    """The last event of each writer, or with `since` back through the first older one. Use the
+    project log itself, not the hub's acknowledgements or the files' local arrival times. A writer
+    has one file per audience; neither the audience nor the writer is inferred from the file name."""
+    folder = os.path.join(p.home, "log")
     try:
-        return part_of(parts_here(), "home", "check_there")(facts)
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return
+    for name in names:
+        if not name.endswith(".jsonl"):
+            continue
+        with open(os.path.join(folder, name), "rb") as f:
+            for _, line in sminos._lines_backward(f, f.seek(0, os.SEEK_END)):
+                e = sminos.parse_event(line.decode("utf-8", "replace"))
+                if e is not None and not (skip and e["seq"] in skip.get(e["writer"], ())):
+                    yield e
+                    if since is None or e["ts"] < since:
+                        break
+
+
+def takes(facts):
+    """Whether this machine can be the session's home, from what `home.check` found at its present one.
+    The project writer heads travel with that answer: the same question is asked again at the cut."""
+    try:
+        answer = part_of(parts_here(), "home", "check_there")(facts)
     except (Missing, NotImplementedError) as e:
         return {"missing": str(e)}
+    pid = (facts.get("project") or {}).get("id")
+    if pid:
+        try:
+            p, settled = log_state(pid)
+            heads = {e["writer"]: [e["seq"], e["ts"]] for e in log_tails(p)}
+            frontier = sminos.sibling_module("sminos_hublog").frontier
+            for writer, seqs in settled.items():
+                # As in the uplink's hello vector, even a writer with no file may be caught up.
+                # A tombstone has no event time, and never closes an earlier hole.
+                seq = heads.get(writer, [0])[0]
+                last = frontier(seq, seqs)
+                if last > seq:
+                    heads[writer] = [last, None]
+            answer["heads"] = heads
+        except (OSError, ValueError, sminos.PositionsUnread) as e:
+            answer["heads_error"] = sentence(e)
+    return answer
+
+
+def kept(session):
+    return sminos.sibling_module("sminos_move_carriers").kept(session)
 
 
 def trial(req):
@@ -1067,7 +1124,7 @@ def there(req):
     `req["only"]` names parts, and what it was asked for: `paths` (free disk),
     `trust` ([{path, top, main}]), `hosts`, `tools`, `secrets`, `mounts`, `dirs` (their
     MCP servers), `set_up` (repositories whose own environment is asked after), `exist` (paths), `prove` (trial),
-    `takes` (home.check's facts). A part that could not be read is named in `unread`."""
+    `takes` (home.check's facts), `carriers` (the session: what programs there keep for it). A part that could not be read is named in `unread`."""
     began = time.time()
     req = req if isinstance(req, dict) else {}
     settings, broken = machine.settings(sminos.config_dir({}))
@@ -1139,6 +1196,7 @@ def there(req):
         "exist": lambda: {p: os.path.lexists(p) for p in req["exist"] if isinstance(p, str)},
         "prove": lambda: trial(req["prove"]),
         "takes": lambda: takes(req["takes"]),
+        "carriers": lambda: kept(str(req["carriers"])),
     }
     only = req.get("only")
     wanted = {k: fn for k, fn in looks.items() if only is None or k in only}
@@ -1201,6 +1259,61 @@ def skew_of(began, ended, clock):
     allows: its two readings were taken between this one's two."""
     low, high = clock[1] - ended, clock[0] - began
     return low if low > 0 else high if high < 0 else 0.0
+
+
+def with_log(to, facts, got):
+    f = Findings()
+    f.fold("home_there", got)
+    judge_log(f, to, facts, got)
+    return {**got, "refusals": f.refusals, "warnings": f.warnings}
+
+
+def judge_log(f, to, facts, got):
+    """D6: even a later message waits for mail its writer sent before the cut. Ignore the last
+    five minutes (ordinary load can cost two and the clocks can differ by one). The preceding
+    day includes peers a working session left overnight, without counting old, quiet writers
+    against today's. A majority of recent correspondents without their mail, or of active writers
+    absent altogether, means a session effectively out of touch; a smaller gap is worth a warning."""
+    if got.get("heads_error"):
+        return f.warn("project-log", "%s could not read the project's log: %s" % (to, got["heads_error"]))
+    if "heads" not in got:   # an older sminos
+        return
+    now = time.time()
+
+    def ago(seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - seconds))
+    grace, day = ago(5 * 60), ago(24 * 3600)
+    writers, behind, own = set(), set(), set()
+    recent, senders, missing = set(), set(), set()
+    try:
+        p, settled = log_state(facts["project"]["id"])
+        for e in log_tails(p, day, skip=settled):
+            if e["ts"] >= grace:
+                continue
+            w = e["writer"]
+            seq = got["heads"].get(w, [0])[0]
+            writers.add(w)
+            if seq < e["seq"]:
+                behind.add(w)
+            if sminos.writer_session(w) == facts["session"]:
+                own.add(w)
+            elif e["ts"] >= day:
+                recent.add(w)
+                if sminos.addressed_to(e, facts["session"], carried=True):
+                    senders.add(w)
+                    if seq < e["seq"]:
+                        missing.add(w)
+    except (OSError, ValueError, sminos.PositionsUnread) as e:
+        return f.warn("project-log", "This machine could not read the project's log: %s" % sentence(e))
+    if not behind:
+        return
+    known = set(got["heads"])
+    why = ("it does not know this session" if own and own.isdisjoint(known) else
+           "it lacks messages from most of this session's recent senders" if 2 * len(missing) > len(senders) else
+           "it does not know most of the project's recent writers" if 2 * len(recent - known) > len(recent) else "")
+    (f.refuse if why else f.warn)("project-log", "%s is still taking in the project's messages: %d of %d writer logs caught up "
+                                 "through five minutes ago%s. %s" % (to, len(writers - behind), len(writers), "; " + why if why else "",
+                                 "Ask again in a few minutes." if why else "Messages may wait until it catches up."))
 
 
 def judge_clock(f, to, there_, began, ended):
@@ -1456,6 +1569,32 @@ def judge_plugins(f, to, mine, there_, use):
         f.differ("MCP servers the session used that are not set up here: %s." % some(lost))
 
 
+def judge_carriers(f, to, home, here_, far):
+    """What the programs of this machine keep for the session (sminos_move_carriers.kept, at each end), and would not come. One
+    that keeps nothing for it has nothing to lose."""
+    there_, why = far.get("carriers"), (far.get("unread") or {}).get("carriers")
+    if there_ is None:
+        for name in [n for n, x in here_.items() if x["state"] != "nothing"]:
+            f.refuse("carriers", "Whether %s takes what %s keeps for the session could not be told: %s" % (to, name, why) + end_of(why) if why else
+                     "The sminos on %s is older than this one and does not take what %s keeps for the session: update it." % (to, name))
+        return
+    for name in sorted({*here_, *there_}):
+        mine, theirs = here_.get(name), there_.get(name)
+        if mine is None:
+            f.warn("carriers", "What %s keeps for the session on %s, if anything, stays there: it is not set up as a carrier on %s." % (name, home, home))
+        elif mine["state"] == "absent":
+            f.warn("carriers", "What %s keeps for the session on %s, if anything, stays there: its program is not there to ask." % (name, home))
+        elif mine["state"] != "nothing":
+            if theirs is None or theirs["state"] == "absent":
+                f.warn("carriers", "What %s keeps for the session stays on %s: %s on %s." % (
+                    name, home, "it is not set up as a carrier" if theirs is None else "its program is not there", to))
+                continue
+            for x, where in ((mine, home), (theirs, to)):
+                if x["state"] == "failed":
+                    f.warn("carriers", "What %s keeps for the session is to come along, and it failed on %s just now: %s. A move is undone where it still does." % (
+                        name, where, x["why"].rstrip(".")))
+
+
 def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host="", other=False):
     """What the session used and would miss there. `local`: this machine's
     own tries of the hosts that did not do there: what is no better here is
@@ -1571,7 +1710,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
 
     def ask():
         began = time.time()
-        got = link.call("facts", {**question, "dirs": mine["dirs"]}, looks.left())
+        got = link.call("facts", {**question, "dirs": mine["dirs"], "carriers": session}, looks.left())
         ended, way = time.time(), got.get("route") or {}
         way["is_here"] = bool(way.get("gateway")) and way["via"] != "this machine" and is_here(way["via"])
         return began, ended, got
@@ -1610,7 +1749,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
 
     def home_there():
         facts = looks.value("home").get("facts")
-        return there_says("takes", facts) if facts else {}
+        return with_log(to, facts, there_says("takes", facts)) if facts else {}
 
     looks.start("there", ask)
     looks.start("home", lambda: part_of(parts, "home", "check")(session, to))
@@ -1624,6 +1763,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
     looks.start("running", lambda: part_of(parts, "rest", "running")(session))
     looks.start("used", lambda: used(session, min(SCAN_S, limit / 3), mine["transcript"]))
     looks.start("leaned", leaned)
+    looks.start("kept", lambda: kept(session))
     got = looks.settle()
     value = {n: g[1] for n, g in got.items() if g[0] == "ok"}
 
@@ -1666,6 +1806,8 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
     if "there" in value:
         began, ended, far = value["there"]
         facts["there"] = far_machine = far
+        if "heads" in (value.get("home_there") or {}):
+            far["heads"] = value["home_there"]["heads"]
         judge_kind(f, to, mine, far, value.get("cargo") or {}, (value["held"][1].get("exist") if "held" in value else None) or {})
         judge_there(f, to, mine, far, options, getattr(link, "host", ""))
         judge_models(f, to, far, mine, options.get("model"), (value.get("used") or {}).get("models") or ())
@@ -1677,6 +1819,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
             f.warn("set-up", "`devenv up` has not run on %s for %s: what building and running it takes may be missing there." % (to, some(bare_)))
             f.differ("`devenv up` has not run here for: %s." % some(bare_))
         judge_answers(f, to, question, far)
+        judge_carriers(f, to, mine["machine"], value.get("kept") or {}, far)
     if value.get("git_there"):
         judge_git(f, to, value["git_there"][1])
         judge_answers(f, to, *value["git_there"])
@@ -1715,6 +1858,7 @@ def cargo_of(plan):
     left = [str(x.get("text") or x.get("path") or x) if isinstance(x, dict) else str(x) for x in plan.get("left") or ()]
     return {"bytes": total, "files": sum(i["files"] for i in items),
             "items": sorted(items, key=lambda i: -i["bytes"]), "left": left, "large": plan.get("large") or [],
+            "left_paths": [x["path"] for x in plan.get("left") or () if isinstance(x, dict) and x.get("path")],
             "need": plan.get("need") if isinstance(plan.get("need"), dict) else {},
             "seconds": plan.get("seconds") if isinstance(plan.get("seconds"), (int, float)) else None}
 
@@ -1755,7 +1899,7 @@ def again(session, op, link, parts):
         ref = (rec.get("peer") or {}).get("ref")
         if facts and ref and (facts.get("to") or {}).get("ref") != ref:
             raise RuntimeError("it is not the machine this move began with: its enrollment changed")
-        return got["takes"]
+        return with_log(to, facts, got["takes"])
     looks.start("home_there", home_there)
     looks.start("there", lambda: insisted(link, {"only": ASKED_AT_THE_CUT}, looks))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))
