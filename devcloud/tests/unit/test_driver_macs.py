@@ -109,7 +109,7 @@ class LetInTest(MacsBase):
     def test_an_enrolled_host_gets_a_line_on_both_macs_and_tries_them(self):
         self.assertEqual(self.up(enroll=True), 0)
         self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
-        self.assertIn(f'from="100.64.0.0/10,fd7a:115c:a1e0::/48" ssh-ed25519 {KEY} devcloud-host:dc-vm-7f3a@main.'
+        self.assertIn(f'from="100.64.0.0/10,fd7a:115c:a1e0::/48,127.0.0.1,::1" ssh-ed25519 {KEY} devcloud-host:dc-vm-7f3a@main.'
                       f'{self.servers()["dc-vm-7f3a"]["id"]}\n', self.macs.file("book").read_text())
         tried = [c for c in self.remote.calls if c["command"].startswith("ssh -o BatchMode=yes")]
         self.assertEqual([(c["command"].split()[-2], c["user"], c["target"]) for c in tried],

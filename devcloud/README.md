@@ -517,8 +517,11 @@ Only `managed-settings.json` is required.
 - `macs.toml` — the person's Macs, for a host that sessions move to (below);
   the driver reads it too. A `[[mac]]` for each: `names`, what `ssh <name>` is
   said with (the Macs reach each other by the first), `address`, its own on
-  the tailnet, and `host_key`, the line of its
-  `/etc/ssh/ssh_host_ed25519_key.pub`.
+  the tailnet, `host_key`, the line of its
+  `/etc/ssh/ssh_host_ed25519_key.pub`, and `port` where its sshd answers on
+  another than 22: `tailscale serve --bg --tcp 2222 tcp://localhost:22` on a Mac
+  lets ssh past its application firewall, which can hold a new connection up for
+  minutes on an overloaded one.
 
 **A host that sessions move to** (`DEVCLOUD_MOVES`, which `vm up --enroll`
 writes where the profile has a `macs.toml`) reaches the person's Macs, since a
@@ -983,6 +986,7 @@ node is removed by its id, and the deletion's line names that id.
 --enroll` opens a shell on every Mac of `macs.toml` until it is deleted. `up`
 reads the public half from the host once it has booted, and puts one line into
 each Mac's `~/.ssh/authorized_keys`: valid from Tailscale's address ranges
+and from the Mac itself (which `tailscale serve` hands connections on from)
 alone, and marked `devcloud-host:<name>@<account>.<server id>`. The program that does it
 (`driver/authorized.py`) runs on the Mac whose file it is, over the person's own
 ssh for the other one, touches no line but devcloud's, and replaces the file
