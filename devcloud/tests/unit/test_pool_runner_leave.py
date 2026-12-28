@@ -301,6 +301,7 @@ class Store(unittest.TestCase):
         self.addCleanup(standin.shutil.rmtree, self.base, ignore_errors=True)
         (self.base / "config.json").write_text(json.dumps({"coordinator": "http://127.0.0.1:9", "name": "m", "token": "t", "systemd": False}))
         self.people = self.patched(machine, "people", return_value=0)
+        self.patched(machine, "cloud", return_value=None)       # wherever the tests run
         self.sent = self.patched(wire, "request")
         self.last = None
 
