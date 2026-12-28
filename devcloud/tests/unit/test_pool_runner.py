@@ -146,7 +146,7 @@ class Jobs(standin.Case):
         self.assertIn("pool.toml", self.run_job(8, "true", bad)["why"])
         (self.base / "closed").touch()
         self.assertEqual(self.run_job(9, "true", commit)["why"], "a timed run is on")
-        c.until(lambda: not c.now["open"] and c.now["why"] == "a timed run is on", "the rule in a report")
+        c.until(lambda: not c.now["open"] and c.now["why"] == "a timed run is on" and c.now["ruled"], "the rule in a report")
         c.stop(10)
         self.assertEqual(c.over(10)["state"], "refused")
         c.grant(10, f"touch {self.base}/ran", commit)       # the grant arrives after its stop

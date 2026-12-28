@@ -605,6 +605,8 @@ class Fleet:
                 return "an output that a job is fetching"
         if load.get("people"):
             return "somebody is connected"
+        if load.get("ruled"):       # a landing's gate, say, between two of its steps
+            return "its own rule keeps it for somebody"
         if any(g["use"] > .1 or g["used_gb"] - g["pool_gb"] > 1 for g in load.get("gpus") or []):
             return "work from outside the pool on its GPU"
         if load.get("load_cores", load.get("busy_cores", 0) - load.get("pool_cores", 0)) > .5:
