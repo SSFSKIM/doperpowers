@@ -75,7 +75,7 @@ class MacsBase(UpBase):
 
     def enrolled(self, name="dc-vm-7f3a", **kw):
         """A server that `up --enroll` made earlier, its lines on both Macs."""
-        sid = self.add_server(name, vm_labels(**{"lifetime": "keep", "devcloud-enroll": "key", **kw}))
+        sid = self.add_server(name, vm_labels(**{"lifetime": "keep", "devcloud-enroll": "key", "devcloud-macs": "1", **kw}))
         for mac in (None, self.ctx.macs[1]):
             self.macs.at(mac, ["add", f"{name}@main.{sid}", KEY])
         self.macs.calls.clear()
@@ -85,8 +85,24 @@ class MacsBase(UpBase):
         state["servers"] = [s for s in state["servers"] if s["name"] != name]
         self.state_file.write_text(json.dumps(state))
 
+    def server_stopped(self, name="dc-vm-7f3a"):
+        state = self.state()
+        next(s for s in state["servers"] if s["name"] == name)["state"] = "terminated"
+        self.state_file.write_text(json.dumps(state))
+
+    def killed_at(self, *where):
+        """The driver killed as it goes to that Mac with that verb."""
+        def kill(name, args):
+            if (name, args[0]) == where:
+                raise KeyboardInterrupt
+        self.macs.on_call = kill
+
     def reap(self, bounded=False):
         return reaper.run(self.ctx, bounded=bounded)
+
+    def reap_log(self):
+        path = self.state_dir / "reap.log"
+        return path.read_text() if path.exists() else ""
 
 
 class LetInTest(MacsBase):
@@ -107,13 +123,29 @@ class LetInTest(MacsBase):
 
     def test_a_host_nobody_asked_it_for_is_as_before(self):
         # The MAWS project alone enrolls a host too; only --enroll asks for one that sessions move to.
-        for kw in ({}, {"project": ["maws"]}):
+        self.macs.asleep = {"book"}
+        for name, kw in (("dc-vm-7f3a", {}), ("dc-vm-7f3b", {"project": ["maws"]})):
             with self.subTest(kw=kw):
                 self.up(**kw)
                 self.assertIsNone(self.staged().moves)
+                self.assertNotIn("devcloud-macs", self.servers()[name]["labels"])
+                self.macs.calls.clear()
+                self.assertEqual(ops.down(self.ctx, name, force=True), 0)
+                self.assertEqual(self.macs.calls, [])       # nothing of it is on a Mac, so none is waited for
         self.assertEqual(self.both(), ([], []))
         self.assertEqual(self.remote.commands("devcloud_macs"), [])
         self.assertNotIn("macs  ", self.out.getvalue())
+        self.assertNotIn("its key", self.out.getvalue())
+
+    def test_the_lease_end_of_a_host_nobody_asked_it_for_is_as_before(self):
+        self.up(project=["maws"], ttl="1h")
+        self.server_stopped()
+        self.macs.asleep = {"book"}
+        self.clock.now += 2 * HOUR
+        self.reap()
+        self.assertEqual(self.servers(), {})
+        self.assertNotIn("drop", [args[0] for _, args in self.macs.calls])
+        self.assertNotIn("its key", self.reap_log())
 
     def test_a_profile_without_macs_makes_the_host_as_before_and_says_what_it_lacks(self):
         (self.profile_dir / "macs.toml").unlink()
@@ -125,6 +157,15 @@ class LetInTest(MacsBase):
         self.booted(failed="apply")
         self.assertEqual(self.refused(enroll=True)[0], 1)
         self.assertEqual(self.both(), ([], []))
+        self.assertNotIn("devcloud-macs", self.servers()["dc-vm-7f3a"]["labels"])
+
+    def test_a_host_that_cannot_be_marked_gets_no_line(self):
+        self.behave(fail={"set-labels": 1})
+        code, message = self.refused(enroll=True)
+        self.assertEqual(code, 1)
+        self.assertIn("could not be marked", message)
+        self.assertIn("kept for inspection", message)
+        self.assertEqual((self.both(), macs.owed(self.ctx, "desk"), macs.owed(self.ctx, "book")), (([], []), {}, {}))
 
     def test_only_the_host_itself_is_let_in(self):
         # Another machine of the tailnet that answers to the name does not have the word of the new server's descriptor.
@@ -139,13 +180,11 @@ class LetInTest(MacsBase):
                 self.assertEqual(self.both(), ([], []))
 
     def test_an_up_killed_between_the_macs_is_finished_by_the_reaper(self):
-        def killed(name, args):
-            if name == "book":
-                raise KeyboardInterrupt
-        self.macs.on_call = killed
+        self.killed_at("book", "add")
         with self.assertRaises(KeyboardInterrupt):
             self.up(enroll=True)
         self.assertEqual(self.both(), (["dc-vm-7f3a"], []))
+        self.assertEqual(self.servers()["dc-vm-7f3a"]["labels"]["devcloud-macs"], "1")
         self.macs.on_call = lambda name, args: None
         self.reap()
         self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
@@ -160,6 +199,17 @@ class LetInTest(MacsBase):
         (self.profile_dir / "macs.toml").write_text(MACS.replace("host_key", "hostkey", 1))
         self.assertEqual(self.refused(enroll=True)[0], 2)
         self.assertNotIn("create", self.ops())
+
+    def test_a_build_env_that_names_no_user_makes_nothing(self):
+        # The host is asked for the key in `~<user>` by a line that root's shell reads.
+        for user, code in (("DEVCLOUD_USER='dev; id'\n", 2), ("", 1)):
+            with self.subTest(user=user):
+                (self.profile_dir / "build.env").write_text(user + "DEVCLOUD_UID=1001\nDEVCLOUD_HOME=/Users/dev\n")
+                self.ctx = self.make_ctx(token_hex=lambda: next(self.hexes))
+                got, message = self.refused(enroll=True)
+                self.assertEqual(got, code)
+                self.assertIn("DEVCLOUD_USER", message)
+                self.assertEqual((self.ops(), self.remote.calls), ([], []))
 
     def test_a_dry_run_says_which_macs_and_writes_nowhere(self):
         self.up(enroll=True, dry_run=True)
@@ -245,9 +295,7 @@ class GoneTest(MacsBase):
 
     def test_the_reaper_takes_it_off_with_the_server_whose_lease_ended(self):
         self.enrolled(lifetime="ttl", expires=NOW - HOUR)
-        servers = self.state()
-        servers["servers"][0]["state"] = "terminated"
-        self.state_file.write_text(json.dumps(servers))
+        self.server_stopped()
         self.reap()
         self.assertEqual(self.both(), ([], []))
         self.assertIn("its key is off desk, book", (self.state_dir / "reap.log").read_text())
@@ -260,7 +308,60 @@ class GoneTest(MacsBase):
         self.assertEqual(self.both(), ([], []))
         self.assertIn("took the key of dc-vm-7f3a@main.", (self.state_dir / "reap.log").read_text())
 
+    def test_one_that_a_bounded_run_noticed_leaves_the_other_mac_at_the_next_scheduled_one(self):
+        self.enrolled()
+        self.reap()
+        self.server_gone()
+        self.reap(bounded=True)
+        self.assertEqual(self.both(), ([], ["dc-vm-7f3a"]))
+        self.reap()
+        self.assertEqual(self.both(), ([], []))
+
+    def test_one_noticed_while_the_other_mac_slept_leaves_it_once_it_wakes(self):
+        self.enrolled()
+        self.reap()
+        self.server_gone()
+        self.macs.asleep = {"book"}
+        self.reap()
+        self.reap()
+        self.assertEqual(self.both(), ([], ["dc-vm-7f3a"]))
+        self.macs.asleep = set()
+        self.reap()
+        self.assertEqual(self.both(), ([], []))
+        self.macs.calls.clear()
+        self.reap()
+        self.assertEqual({name for name, _ in self.macs.calls}, {"here"})      # settled, so its look counts again
+
+    def test_a_run_or_a_down_killed_between_the_macs_is_finished_by_the_next_run(self):
+        for verb, cut_short in (("list", self.reap), ("drop", lambda: ops.down(self.ctx, "dc-vm-7f3a", force=True))):
+            with self.subTest(verb=verb):
+                self.enrolled()
+                self.reap()
+                if verb == "list":
+                    self.server_gone()
+                self.killed_at("book", verb)
+                with self.assertRaises(KeyboardInterrupt):
+                    cut_short()
+                self.assertEqual(self.both(), ([], ["dc-vm-7f3a"]))
+                self.macs.on_call = lambda name, args: None
+                self.reap()
+                self.assertEqual(self.both(), ([], []))
+
+    def test_one_gone_since_the_run_listed_it_does_not_pass_as_there_on_the_other_mac(self):
+        self.enrolled()
+        self.reap()
+
+        def noticed_by_an_ls_meanwhile(name, args):
+            self.macs.on_call = lambda name, args: None
+            self.server_gone()
+            self.reap(bounded=True)
+            self.assertEqual(self.both(), ([], ["dc-vm-7f3a"]))
+        self.macs.on_call = noticed_by_an_ls_meanwhile
+        self.reap()
+        self.assertEqual(self.both(), ([], []))
+
     def test_a_line_brought_while_its_host_is_deleted_goes_at_the_next_run(self):
+        self.reap()                     # the other Mac was looked at just before
         self.macs.asleep = {"book"}
         self.up(enroll=True)
         self.macs.asleep = set()
@@ -268,10 +369,10 @@ class GoneTest(MacsBase):
         def deleted_elsewhere(name, args):
             if name == "book" and args[0] == "add":
                 self.macs.on_call = lambda name, args: None
-                self.server_gone()
+                ops.down(self.ctx, "dc-vm-7f3a", force=True)
         self.macs.on_call = deleted_elsewhere
         self.reap()
-        self.assertEqual(self.lines("book"), ["dc-vm-7f3a"])
+        self.assertEqual(self.both(), ([], ["dc-vm-7f3a"]))
         self.reap()
         self.assertEqual(self.both(), ([], []))
 
@@ -336,7 +437,8 @@ class GoneTest(MacsBase):
 
     def test_no_server_opens_a_mac_by_what_its_cloud_says_of_it(self):
         # Who holds a cloud account's credential can make a server with any label; only `up` puts a key on a Mac.
-        self.add_server("dc-evil-0666", vm_labels(lifetime="keep", **{"devcloud-enroll": "key", "devcloud-key": KEY.lower()}))
+        self.add_server("dc-evil-0666", vm_labels(lifetime="keep", **{"devcloud-enroll": "key", "devcloud-macs": "1",
+                                                                      "devcloud-key": KEY.lower()}))
         self.clock.now += macs.LOOK_EVERY
         self.reap()
         self.assertEqual(self.both(), ([], []))
@@ -352,9 +454,7 @@ class GoneTest(MacsBase):
 
     def test_a_bounded_run_asks_no_other_mac(self):
         self.enrolled(lifetime="ttl", expires=NOW - HOUR)
-        servers = self.state()
-        servers["servers"][0]["state"] = "terminated"
-        self.state_file.write_text(json.dumps(servers))
+        self.server_stopped()
         self.reap(bounded=True)
         self.assertEqual({name for name, _ in self.macs.calls}, {"here"})
         self.assertEqual(self.both(), ([], ["dc-vm-7f3a"]))

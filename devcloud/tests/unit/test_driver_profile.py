@@ -132,6 +132,20 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(profile.load(d).build, {"DEVCLOUD_USER": "dev", "DEVCLOUD_UID": "1001",
                                                   "DEVCLOUD_HOME": "/Users/dev"})
 
+    def test_a_user_that_the_image_builder_refuses_is_refused(self):
+        # The rule is image/setup.sh's; the driver puts the name into commands that root's shell reads.
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "driver.toml").write_text(GOOD)
+        for user in ("'dev; id'", "'$(id)'", "'dev user'", "Dev", "1dev", "-dev", "../dev", '""'):
+            (d / "build.env").write_text(f"DEVCLOUD_USER={user}\nDEVCLOUD_UID=1001\nDEVCLOUD_HOME=/Users/dev\n")
+            with self.subTest(user=user), self.assertRaises(DriverError) as caught:
+                profile.load(d)
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("DEVCLOUD_USER is not a user name", str(caught.exception))
+        for user in ("dev", "_dev", "dev-1_x"):
+            (d / "build.env").write_text(f"DEVCLOUD_USER={user}\n")
+            self.assertEqual(profile.load(d).build, {"DEVCLOUD_USER": user})
+
 
 class DurationTest(unittest.TestCase):
     def test_parse_and_format(self):
@@ -149,7 +163,7 @@ class LabelsTest(unittest.TestCase):
         labels.check({"devcloud": "vm", "devcloud-lifetime": "ttl", "devcloud-expires": "1792000000",
                       "devcloud-by": "sk", "devcloud-creator": "abcd1234", "devcloud-recipe": "0123456789ab",
                       "devcloud-confirmed": "1", "devcloud-enroll": "code", "devcloud-held": "1",
-                      "devcloud-bake": "failed-setup", "devcloud-test": "m3-run-1"})
+                      "devcloud-macs": "1", "devcloud-bake": "failed-setup", "devcloud-test": "m3-run-1"})
 
     def test_anything_else_is_a_bug_refused_before_a_provider_runs(self):
         for bad in ({"devcloud": "server"}, {"devcloud": "vm", "owner": "me"}, {"devcloud": "vm", "devcloud-by": "SK"},

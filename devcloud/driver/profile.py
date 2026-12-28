@@ -20,6 +20,7 @@ _VAR = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _DELEGATION_ID = re.compile(r"[0-9a-f]{32}\Z")
 _SSH_TARGET = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*\Z")
+_USER = re.compile(r"[a-z_][a-z0-9_-]*\Z")      # image/setup.sh's rule for DEVCLOUD_USER
 # What a VM's name starts with (`<prefix><label>-<4 hex>`, a host name): the
 # devcloud delegation's prefix, which the org state reserves for good once used.
 _NAME_PREFIX = re.compile(r"[a-z][a-z0-9-]{0,19}\Z")
@@ -240,6 +241,10 @@ def _build(directory):
     except FileNotFoundError:
         return {}
     try:
-        return envfile.parse(text)
+        build = envfile.parse(text)
     except ValueError as error:
         raise DriverError(USAGE, f"build.env: {error}") from None
+    # Not only setup.sh reads it: the driver puts it into commands that root's shell reads on a host.
+    if "DEVCLOUD_USER" in build and not _USER.match(build["DEVCLOUD_USER"]):
+        raise DriverError(USAGE, "build.env: DEVCLOUD_USER is not a user name")
+    return build

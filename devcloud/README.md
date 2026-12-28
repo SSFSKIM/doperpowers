@@ -989,8 +989,9 @@ ssh for the other one, touches no line but devcloud's, and replaces the file
 whole or not at all. Only a host this Mac made gets a line, once its key came
 back with the word that `up` drew for that server and put into its descriptor;
 nothing a cloud account says of a server ever earns one, since whoever holds the
-account's credential could say it. `down` and the reaper take the line off
-with the server. A Mac that did not answer then loses it at a later run of the
+account's credential could say it. Before the first line is written `up` labels
+the server `devcloud-macs`, and `down` and the reaper take the line off with a
+server so labelled. A Mac that did not answer then loses it at a later run of the
 scheduled reaper, which also drops the line of any host that its account no
 longer lists; one that did not answer at the creation is given it the same way. The
 Macs therefore need to reach each other by ssh, and one of them the scheduled

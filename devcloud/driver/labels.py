@@ -18,6 +18,7 @@ ALLOWED = {
     "devcloud-confirmed": r"1",
     "devcloud-enroll": r"key|code",
     "devcloud-held": r"1",
+    "devcloud-macs": r"1",
     "devcloud-bake": r"failed-[a-z0-9-]{1,56}",
     "devcloud-test": _WORD,
     "devcloud-arch": _WORD,

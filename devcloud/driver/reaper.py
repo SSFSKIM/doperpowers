@@ -193,7 +193,7 @@ def _delete(ctx, entry, reason, left_desk, decided=True, bounded=False):
                       decided_state=vm["state"] if decided else None):
         return False
     nodes = tailnet.remove(ctx, vm["name"]) if vm["labels"].get("devcloud") == "vm" else ""
-    keys = macs.forget(ctx, entry, bounded) if vm["labels"].get("devcloud-enroll") else ""
+    keys = macs.forget(ctx, entry, bounded)
     log(ctx, f"deleted {vm['name']} ({entry.account.name}, id {vm['id']}): {reason}" + desk_note(ctx, vm, left_desk)
         + nodes + keys, bounded)
     return True

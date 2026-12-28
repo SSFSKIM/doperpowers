@@ -11,14 +11,22 @@ holds the account's credential, and would open the Macs to them. Every Mac is
 noted as owed the line before the first one gets it, so an `up` that is killed
 between two Macs is finished by the reaper, or by the server's deletion.
 
-When it goes: with the server. `forget` takes it off every Mac at the delete.
-What that misses (a Mac asleep, a server deleted in the cloud's console, a
-driver killed between the two), `tidy` finds: each run of the reaper looks at
-this Mac's own lines, and the scheduled one at the other Macs' too, and drops
-those whose server is gone. Only the account a line names can say that, and
-only by a list that answered: a profile that lacks the account (a temporary
-one, or one not synced yet) knows nothing of the host. A look that fails is
-made again at the next run, so nobody has to think of it."""
+When it goes: with the server. `forget` takes it off every Mac at the delete of
+a host that carries the label MARK, which `let_in` sets before the first line is
+written: a host that never got one costs no Mac a visit. What that misses (a Mac
+asleep, a server deleted in the cloud's console, a driver killed between the
+two, a label lost), `tidy` finds: each run of the reaper looks at this Mac's own
+lines, and the scheduled one at the other Macs' too, and drops those whose
+server is gone. Only the account a line names can say that, and only by a list
+that answered: a profile that lacks the account (a temporary one, or one not
+synced yet) knows nothing of the host.
+
+Another Mac is left alone for LOOK_EVERY after a look, which is a pass there
+that succeeded and left nothing to do. As soon as a line has to go anywhere, no
+Mac's earlier look counts any more, and that is noted before the line goes, since
+it may be the last sign of it here. So whatever cuts the cleaning short (a Mac
+asleep, a bounded run, a kill), the scheduled runs try until it is done, and
+nobody has to think of it."""
 
 import contextlib
 import json
@@ -35,6 +43,7 @@ from . import authorized, hostctl
 from .errors import FAILED, DriverError
 
 PROGRAM = pathlib.Path(authorized.__file__)
+MARK = "devcloud-macs"      # the label of a host whose lines are on the Macs, or about to be
 LOOK_EVERY = 6 * 3600       # another Mac is looked at this often, though nothing says that it holds a stale line
 TRY_EVERY = 600             # a bounded run brings another Mac what it is owed, but tries one that is asleep this often
 TIMEOUT = 30
@@ -128,17 +137,23 @@ def _since(ctx, place, what):
         return float("inf")
 
 
-def _look_soon(ctx, place):
-    _state(ctx, place, "looked").unlink(missing_ok=True)
+def _look_soon(ctx, *spots):
+    for place in spots:
+        _state(ctx, place, "looked").unlink(missing_ok=True)
 
 
 # --- a host's line --------------------------------------------------------------------------
 
 def let_in(ctx, entry, word):
-    """The new host's key put on every Mac, each then tried from the host. DriverError where the host gives no key, or this Mac
-    cannot note where it goes: no Mac has a line then."""
+    """The new host's key put on every Mac, each then tried from the host. DriverError where the host gives no key, or it
+    cannot be marked, or this Mac cannot note where the key goes: no Mac has a line then."""
     host, name = entry.host, line(entry)
     key = hostctl.macs_key(ctx, host, word)
+    try:
+        ctx.merge_labels(entry, {MARK: "1"})
+    except DriverError as error:
+        raise DriverError(error.code, f"{host.name} could not be marked as a host whose key is on the Macs ({error}), so none "
+                                      "was given it") from None
     try:
         for mac in ctx.macs:
             _owe(ctx, mac.name, name, key)
@@ -163,19 +178,23 @@ def let_in(ctx, entry, word):
 
 
 def forget(ctx, entry, bounded=False):
-    """Takes a deleted host's line off every Mac; in a bounded run off this one alone, there being no time for another.
-    Returns the note the deletion's line ends with. Never raises: the deletion has happened."""
+    """Takes a deleted host's line off every Mac, if it was given any (MARK); in a bounded run off this one alone, there being
+    no time for another. Returns the note the deletion's line ends with. Never raises: the deletion has happened."""
+    if MARK not in entry.vm["labels"]:
+        return ""
     named, left = [], []
     try:
-        for place, mac in places(ctx):
+        spots = places(ctx)
+        for place, _ in spots:
             _settle(ctx, place, line(entry))
+            _look_soon(ctx, place)
+        for place, mac in spots:
             named += [place] if place != UNNAMED else []
             try:
                 if mac is not None and bounded:
                     raise NotDone("not tried yet")
                 ctx.at_mac(mac, ["drop", line(entry)])
             except NotDone as error:
-                _look_soon(ctx, place)
                 left.append(f"{place} ({error})")
     except OSError as error:
         left.append(str(error))
@@ -187,17 +206,19 @@ def forget(ctx, entry, bounded=False):
 def tidy(ctx, seen, bounded, tell):
     """Every Mac's lines held against the servers there are, and every line owed brought. `seen`: the servers this run of the
     reaper has just listed and left, as `line` calls them. A bounded run goes to another Mac only with a line it is owed."""
-    dropped = False
-    for place, mac in places(ctx):
+    spots = places(ctx)
+    for place, mac in spots:
         due = owed(ctx, place)
         if mac is not None:
             if not (due and _since(ctx, place, "tried") >= TRY_EVERY if bounded else
-                    due or dropped or _since(ctx, place, "looked") >= LOOK_EVERY):
+                    due or _since(ctx, place, "looked") >= LOOK_EVERY):
                 continue
             _stamp(ctx, place, "tried")
+            _look_soon(ctx, place)      # until this pass is done
         try:
             lines, settled = ctx.at_mac(mac, ["list"]), not due
-            if due or not lines <= seen:
+            # `seen` may be minutes old. This Mac is looked at in every run; a look at another has to hold for hours.
+            if due or not lines <= (seen if mac is None else set()):
                 # Listed anew, after the look at the lines: a host has its server before its line, so one that is not
                 # listed now is gone, and not one that somebody has just made.
                 entries, listed, missing = ctx.census()
@@ -207,8 +228,8 @@ def tidy(ctx, seen, bounded, tell):
                     ctx.warn(f"devcloud vm reap: {place} has the key of {', '.join(strange)}, of an account this profile does "
                              "not have, so nothing here can tell whether the host still is")
                 if gone := sorted(host for host in lines - alive if _account(host) in listed):
+                    _look_soon(ctx, *(other for other, _ in spots))
                     ctx.at_mac(mac, ["drop", *gone])
-                    dropped = True
                     tell(f"took the key of {', '.join(gone)} off {place}: the account has no such server any more")
                 for host, key in due.items():
                     if host in alive:

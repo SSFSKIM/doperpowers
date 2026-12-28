@@ -150,6 +150,8 @@ def asked(ctx, opts):
             raise DriverError(FAILED, f"--expect-creator: the caller expects @{expected} as this host's creator, and "
                                       f"devcloud read @{short}: nothing was made")
     if opts.enroll:
+        if ctx.macs:
+            ctx.user()      # who holds the host's key on it: a build.env that lacks the user is refused here
         ctx.say("macs      " + (f"{', '.join(mac.name for mac in ctx.macs)}: the host gets a key that opens a shell there, "
                                 "until it is deleted" if ctx.macs else
                                 "none: the profile has no macs.toml, so a session could not move back from this host"))
