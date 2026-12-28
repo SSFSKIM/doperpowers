@@ -118,6 +118,7 @@ TIMES = {
     "later": 300.0,          # when that one comes
     "slow": 86400.0,         # the slowest pace at which a machine that is away is told that a move is off
     "hub_wait": 3600.0,      # the hub's silence worth a word
+    "carry": 60.0,           # what the carriers (sminos_move_carriers) take at both ends together, the way between not counted
     "far": 200.0,            # one far verb, a new connection to a slow machine (sminos_move_link.CONNECT) included
     "silence": 5.0,          # B's, before it is said to who looks on
     "keep": 7 * 86400.0,     # an undone move's journal once B has heard; and a move at B never offered to be proven
@@ -134,7 +135,7 @@ LOCK_FD = 3                  # the journal's lock as `duty` hands it over
 
 SOURCE_CALLS = (
     "check.again", "check.model", "link.open", "cargo.copy", "home.hold", "rest.hold", "rest.state", "rest.options", "engine.launch",
-    "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "cargo.final", "link.send", "link.place",
+    "engine.hold_wake", "rest.stop", "cargo.fence", "home.export", "carriers.carry", "link.carry", "cargo.final", "link.send", "link.place",
     "link.committed", "home.transfer", "home.transferred", "cargo.settle", "rest.thaw", "rest.release", "home.release",
     "cargo.unfence", "home.retake", "tell", "link.undone")
 BRING_UP_CALLS = ("cargo.fresh", "engine.prepare", "gate.write", "gate.age", "engine.start", "gate.open", "gate.settle")
@@ -628,10 +629,14 @@ class Source(Worker):
         j.to("stopped", options=options)
         moved = self.call("cargo.fence", s, op)
         self.nobody()
+        kept = Aside(self.carry)
         tasks = (self.call("home.export", s, op, transcripts=moved) or {}).get("open_tasks") or []
         sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
         self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there(), self.carried)
         sent.end()
+        kept.end()
+        for text in self.stayed:
+            j.problem(text)
         j.to("offered")
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
                                                     "last": self.stopped().get("last"), "tasks": tasks,
@@ -639,6 +644,13 @@ class Source(Worker):
         self.proof = self.await_proof()
         j.to("committed", check=self.fresh, proof=self.proof["proof"],
              owed={**j.rec["owed"], "peer": True, "asker": True, "hub": True})
+
+    def carry(self):
+        """What other programs here keep for the session, beside the cargo: there before `place`, which has it started."""
+        self.stayed = self.call("carriers.carry", self.s, self.op, self.give, TIMES["carry"], lambda: self.called_off() or bool(self.rec["undo"]))
+
+    def give(self, name, data, seconds):
+        return self.over("link.carry", self.link.carry, self.op, name, data, seconds)
 
     def carried(self, got):
         """moves/<op>/carried.json: how far the pass that runs is, for who looks on (sminos_move.waits)."""

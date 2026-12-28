@@ -177,6 +177,11 @@ Anything else is a refusal in the check. So the way back finds A's old worktrees
 [binding] Rows, their order and their bytes are kept as they are; modification times are kept, except that a file so
 old that a nightly job would compress it gets a time that is neither that old nor recent enough to look at work.
 
+[binding] What another program on the machine keeps for the session comes through a door that knows nothing of it: a carrier, an executable the machine's owner puts under the same name at both ends
+(`$SMINOS_HOME/moves/carriers/<name>`), is asked for it once the session's process is gone at A and gives it to its namesake before one is started at B. A carrier that fails, or stays busy past the minute they all have,
+undoes the move, since the owner wants nothing lost rather than a move at any price; one that is not there at one end is named by the check and stops nothing. What it gives is private: through memory and ssh, never to a
+disk, a log, the journal or an argument. The contract is `sminos_move_carriers.py`'s docstring.
+
 ### D5 · Worktrees
 
 [binding] A worktree arrives with its branch, commits that are on no remote, index, uncommitted, untracked and ignored

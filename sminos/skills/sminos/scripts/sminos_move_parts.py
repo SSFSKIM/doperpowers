@@ -8,6 +8,7 @@ bound to the module that does it:
     gate   sminos_move_gate    the session started again, held until the decision
     cargo  sminos_move_cargo   its files and worktrees
     home   sminos_home         what sminos keeps of it, and where it lives
+    carriers sminos_move_carriers  what other programs keep for it
     check  sminos_move_check   whether it can move
     engine (here)              its process: what runs, its start, its end
     tell, account  sminos_move  the asker told; what did not come, for the session to read
@@ -370,6 +371,10 @@ class home(metaclass=_Part):
                 for key, said in (("refusals", "refuse"), ("warnings", "warn"))}
 
 
+class carriers(metaclass=_Part):
+    module = "sminos_move_carriers"
+
+
 class check(metaclass=_Part):
     module = "sminos_move_check"
 
@@ -536,4 +541,4 @@ class engine:
 
 
 if __name__ == "__main__":
-    print(json.dumps({p.__name__: p.module for p in (rest, gate, cargo, home, check)}))
+    print(json.dumps({p.__name__: p.module for p in (rest, gate, cargo, home, carriers, check)}))

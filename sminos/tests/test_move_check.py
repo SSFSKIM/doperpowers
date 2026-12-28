@@ -664,6 +664,17 @@ class Check(Stands):
         with mock.patch.object(check, "memory", lambda: {}), mock.patch.object(check, "keychain_shut", lambda: False):
             return self.run_check()
 
+    def test_what_other_programs_keep_for_it(self):
+        self.assertEqual((self.run_check()["warnings"], self.asked[0]["carriers"]), ([], self.sid))
+        with mock.patch.object(check, "kept", lambda session: {"keeper": {"state": "kept", "why": ""}}):
+            self.assertEqual([r["code"] for r in self.run_check()["refusals"]], ["carriers"], "an older sminos there says nothing of them")
+            self.far = {"carriers": {"keeper": {"state": "nothing", "why": ""}}}
+            self.assertEqual((self.run_check()["refusals"], self.run_check()["warnings"]), ([], []))
+            self.far = {"carriers": {}}
+            report = self.run_check()
+        self.assertEqual((report["refusals"], [w["text"] for w in report["warnings"]]), ([], [
+            "What keeper keeps for the session stays on %s: it is not set up as a carrier on beta." % report["facts"]["from"]]))
+
     def test_the_way_to_a_model(self):
         for models, route, code, words in (
                 ({"state": "silent", "why": "no answer in time"}, {}, "refused", "the way to a model (gate.example) cannot be reached from there (no answer in time)"),

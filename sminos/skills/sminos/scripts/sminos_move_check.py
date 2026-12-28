@@ -101,6 +101,7 @@ ONLY_SAID = {
 OPTIONAL = {
     "running": "which background commands of the session run",
     "used": "the machines and tools it uses",
+    "kept": "what other programs here keep for it",
     "own_models": "which models this machine offers",
     "leaned": "which of the machines and tools it uses are there",
     "held": "which of its folders with something compiled in them are there already",
@@ -932,6 +933,10 @@ def takes(facts):
         return {"missing": str(e)}
 
 
+def kept(session):
+    return sminos.sibling_module("sminos_move_carriers").kept(session)
+
+
 def trial(req):
     """A throwaway session started and held here (`gate.prove`), for a caller at the other end of ssh: asked of this
     machine's `daemon run` and waited for, since a Claude daemon first started from ssh's shell would run without the
@@ -1067,7 +1072,7 @@ def there(req):
     `req["only"]` names parts, and what it was asked for: `paths` (free disk),
     `trust` ([{path, top, main}]), `hosts`, `tools`, `secrets`, `mounts`, `dirs` (their
     MCP servers), `set_up` (repositories whose own environment is asked after), `exist` (paths), `prove` (trial),
-    `takes` (home.check's facts). A part that could not be read is named in `unread`."""
+    `takes` (home.check's facts), `carriers` (the session: what programs there keep for it). A part that could not be read is named in `unread`."""
     began = time.time()
     req = req if isinstance(req, dict) else {}
     settings, broken = machine.settings(sminos.config_dir({}))
@@ -1139,6 +1144,7 @@ def there(req):
         "exist": lambda: {p: os.path.lexists(p) for p in req["exist"] if isinstance(p, str)},
         "prove": lambda: trial(req["prove"]),
         "takes": lambda: takes(req["takes"]),
+        "carriers": lambda: kept(str(req["carriers"])),
     }
     only = req.get("only")
     wanted = {k: fn for k, fn in looks.items() if only is None or k in only}
@@ -1456,6 +1462,32 @@ def judge_plugins(f, to, mine, there_, use):
         f.differ("MCP servers the session used that are not set up here: %s." % some(lost))
 
 
+def judge_carriers(f, to, home, here_, far):
+    """What the programs of this machine keep for the session (sminos_move_carriers.kept, at each end), and would not come. One
+    that keeps nothing for it has nothing to lose."""
+    there_, why = far.get("carriers"), (far.get("unread") or {}).get("carriers")
+    if there_ is None:
+        for name in [n for n, x in here_.items() if x["state"] != "nothing"]:
+            f.refuse("carriers", "Whether %s takes what %s keeps for the session could not be told: %s" % (to, name, why) + end_of(why) if why else
+                     "The sminos on %s is older than this one and does not take what %s keeps for the session: update it." % (to, name))
+        return
+    for name in sorted({*here_, *there_}):
+        mine, theirs = here_.get(name), there_.get(name)
+        if mine is None:
+            f.warn("carriers", "What %s keeps for the session on %s, if anything, stays there: it is not set up as a carrier on %s." % (name, home, home))
+        elif mine["state"] == "absent":
+            f.warn("carriers", "What %s keeps for the session on %s, if anything, stays there: its program is not there to ask." % (name, home))
+        elif mine["state"] != "nothing":
+            if theirs is None or theirs["state"] == "absent":
+                f.warn("carriers", "What %s keeps for the session stays on %s: %s on %s." % (
+                    name, home, "it is not set up as a carrier" if theirs is None else "its program is not there", to))
+                continue
+            for x, where in ((mine, home), (theirs, to)):
+                if x["state"] == "failed":
+                    f.warn("carriers", "What %s keeps for the session is to come along, and it failed on %s just now: %s. A move is undone where it still does." % (
+                        name, where, x["why"].rstrip(".")))
+
+
 def judge_leaned(f, to, asked, got, use, local, gh_lost=False, link_host="", other=False):
     """What the session used and would miss there. `local`: this machine's
     own tries of the hosts that did not do there: what is no better here is
@@ -1571,7 +1603,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
 
     def ask():
         began = time.time()
-        got = link.call("facts", {**question, "dirs": mine["dirs"]}, looks.left())
+        got = link.call("facts", {**question, "dirs": mine["dirs"], "carriers": session}, looks.left())
         ended, way = time.time(), got.get("route") or {}
         way["is_here"] = bool(way.get("gateway")) and way["via"] != "this machine" and is_here(way["via"])
         return began, ended, got
@@ -1624,6 +1656,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
     looks.start("running", lambda: part_of(parts, "rest", "running")(session))
     looks.start("used", lambda: used(session, min(SCAN_S, limit / 3), mine["transcript"]))
     looks.start("leaned", leaned)
+    looks.start("kept", lambda: kept(session))
     got = looks.settle()
     value = {n: g[1] for n, g in got.items() if g[0] == "ok"}
 
@@ -1677,6 +1710,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
             f.warn("set-up", "`devenv up` has not run on %s for %s: what building and running it takes may be missing there." % (to, some(bare_)))
             f.differ("`devenv up` has not run here for: %s." % some(bare_))
         judge_answers(f, to, question, far)
+        judge_carriers(f, to, mine["machine"], value.get("kept") or {}, far)
     if value.get("git_there"):
         judge_git(f, to, value["git_there"][1])
         judge_answers(f, to, *value["git_there"])

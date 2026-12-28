@@ -14,6 +14,7 @@ order, nothing is owed or held, the asker was told once, and no part was asked w
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import concurrent.futures
+import contextlib
 import json
 import multiprocessing
 import os
@@ -31,11 +32,12 @@ SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
 TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
          "offer_wait": 6, "link_wait": 1.5, "ahead_wait": 2.2, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "stall_left": 0.1, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2, "silence": 0.02,
-         "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "far": 10}
+         "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "carry": 2, "far": 10}
 os.environ.update(SMINOS_MOVE_TIMES=json.dumps(TIMES), SMINOS_MOVE_NO_SYNC="1", PYTHONDONTWRITEBYTECODE="",
                   SMINOS_MOVE_PARTS=os.path.join(HERE, "move_parts_standin.py"), MODEL_FORKS="")
 sys.path[:0] = [SCRIPTS, HERE]
 import move_parts_standin as world  # noqa: E402
+import sminos_move_carriers as K  # noqa: E402
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_worker as W  # noqa: E402
 
@@ -44,6 +46,12 @@ LIMIT = 8          # a case that has not come to an end by then is one that neve
 S = "11111111-2222-4333-8444-555555555555"
 PAUSE = TIMES["ttl"] * 1.3
 TWO = "open at both ends"
+# What another program keeps for the session, on each machine: the carrier that gives it away and takes it in.
+CARRIER = """#!/bin/sh
+grep -q "$1" "$MODEL_WORLD/carrier-fails" 2>/dev/null && { echo "$1 failed" >&2; exit 1; }
+kept="$MODEL_WORLD/${SMINOS_HOME##*/}.kept"
+case $1 in export) [ ! -e "$kept" ] || cat "$kept" ;; import) cat > "$kept" ;; esac
+"""
 SSH = """#!/bin/sh
 at=$(cat "$MODEL_WORLD/cut-at" 2>/dev/null) && grep -q "$at" "$MODEL_WORLD"/a/moves/*.json && : > "$MODEL_WORLD/cut"
 [ -e "$MODEL_WORLD/cut" ] && exit 255
@@ -61,6 +69,8 @@ SCENARIOS = {
 }
 MORE = {
     "the check says no at once": ({"check": 1}, None, "undone"),
+    "what another program keeps for it cannot be read": ({"carrier": "export"}, None, "undone"),
+    "what another program keeps for it cannot be put in place": ({"carrier": "import"}, None, "undone"),
     "B's disk is full": ({"disk_full": True}, None, "undone"),
     "B's files differ": ({"differs": True}, None, "undone"),
     "B's proof is another conversation": ({"bad_proof": True}, None, "undone"),
@@ -158,12 +168,21 @@ class Case:
                 f.write('"state": "%s"' % self.link[0])
         later = self.scenario.pop("later", None)
         cancel = self.scenario.pop("cancel", None)
+        with open(os.path.join(self.root, "a.kept"), "w") as f:
+            f.write("what a keeps")
+        if "carrier" in self.scenario:
+            with open(os.path.join(self.root, "carrier-fails"), "w") as f:
+                f.write(self.scenario.pop("carrier"))
         self.scenario["until_cancelled"] = cancel == "resting"
         world.new(self.scenario)
         for m in "ab":
             self.at(m)
             os.makedirs(os.environ["SMINOS_HOME"])
             J.write_far()
+            os.makedirs(K.folder())
+            with open(os.path.join(K.folder(), "keeper"), "w") as f:
+                f.write(CARRIER)
+            os.chmod(f.name, 0o700)
         self.at("a")
         self.op = os.urandom(8).hex()
         J.create(self.op, J.SOURCE, session=S, thread="t", alias="worker", project="p", limit=0.5, asker=None,
@@ -279,6 +298,9 @@ class Case:
             self.late.append("it ended %s" % a["state"])
         must((a["undo"] is None) == done and ("committed" in a["at"]) == done, "two decisions, or none")
         if done:
+            with contextlib.suppress(FileNotFoundError), open(os.path.join(self.root, "b.kept")) as f:
+                must(f.read() == "what a keeps", "what another program keeps for it is cut")
+            must(os.path.exists(os.path.join(self.root, "b.kept")), "what another program keeps for it did not come")
             must(b and b["state"] == "live", "B is %s" % (b and b["state"]))
             must(w["a"]["proc"] is None and w["a"]["fence"] is not None and not w["a"]["records"] and w["away"],
                  "something of the session is still at work at A")
