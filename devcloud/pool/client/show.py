@@ -155,6 +155,11 @@ def top(link, args):
         when = f"; starts about {clock(start, now)}" if start and start > now + 60 else ""
         print(f"  {job['id']}  {_what(job)}  ({', '.join(filter(None, [job.get('by'), 'background' if job.get('background') else '', _took(job, now)]))})\n"
               f"      {why(job.get('reason'), now)}{when}")
+    named = {}
+    for row in pool.get("first_jobs") or []:
+        named.setdefault((row["why"], row["by"]), []).append(row["job"])
+    for (reason, by), ids in named.items():
+        print(f"first: {', '.join(map(str, ids))}: {reason} ({by})")
     for window in pool.get("first") or []:
         print(f"first until {clock(window['until'], now)}: {window['project']}, {window.get('why')} ({window.get('by')})")
     return None
@@ -293,8 +298,16 @@ class _Tail:
         return self.held
 
 
+def first_jobs(link, args):
+    done = link.call("POST", "/v1/first", {"jobs": [int(job) for job in args.what], "why": args.why, "by": session()})
+    if args.json:
+        return dump(done)
+    print(f"{', '.join(map(str, done['jobs']))} {'go' if len(done['jobs']) > 1 else 'goes'} before all others")
+    return None
+
+
 def first(link, args, project):
-    window = link.call("POST", "/v1/first", {"project": project, "seconds": seconds(args.duration), "why": args.why,
+    window = link.call("POST", "/v1/first", {"project": project, "seconds": seconds(args.what[0]), "why": args.why,
                                              "by": session()})
     if args.json:
         return dump(window)

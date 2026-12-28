@@ -172,15 +172,24 @@ class TestRecord(Pool):
         self.report()
         self.assertEqual(self.states(g["job"]), ["granted"])
 
-    def test_since_when_a_machine_has_run_exclusive_jobs_only(self):
-        seen = []
-        self.store.planner = lambda now, jobs, machines, history: seen.append(machines[0].emptied) or choose(now, jobs, machines, history)
-        alone = dict(cores=1, gb=6, gpu=False, gpu_gb=None, alone=True, risky=False, os="linux")
-        first = self.now
-        for needs in ({}, dict(needs=alone), dict(needs=alone), {}, {}):
-            self.report(ended(self.grant(**needs)))
-            self.now += 10
-        self.assertEqual(seen, [0, 0, first + 10, first + 10, 0])
+    def test_jobs_put_first_go_in_that_order_with_what_they_wait_for(self):
+        self.store.planner = plan
+        self.store.machine({"state": "draining"}, "one")
+        others, build = [self.submit() for _ in range(3)], self.submit()
+        held, late = self.submit(after=[{"job": build, "path": None}]), self.submit()
+        body = {"why": "a landing", "by": "x#1"}
+        self.assertEqual(self.store.first({"jobs": [held, late], **body})["jobs"], [build, held, late])
+        self.assertEqual(self.store.first({"jobs": [others[2], held], **body})["jobs"], [build, held, others[2]])      # they keep their turn
+        self.assertEqual([r["job"] for r in self.store.top()["first_jobs"]], [build, held, late, others[2]])
+        self.store.machine({"state": "open"}, "one")
+        for job in (build, held, late, others[2], others[0], others[1]):
+            self.assertEqual(self.states(job), ["granted"])
+            self.assertEqual(self.store.job(job)["first"], job not in others[:2])
+            self.report(ended(self.wait()["grants"][0]))
+        self.assertEqual(self.store.top()["first_jobs"], [])
+        with self.assertRaises(wire.WireError) as error:
+            self.store.first({"jobs": [build], **body})
+        self.assertEqual(error.exception.code, "first")
 
     def test_a_job_is_given_the_store_of_compiled_files(self):
         self.assertNotIn("cache", self.grant())

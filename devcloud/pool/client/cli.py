@@ -113,8 +113,11 @@ def parser():
     p.add_argument("--for", dest="most", default="2h", metavar="DURATION", help="at most, once you have it (2h)")
     p.add_argument("--idle", default="15m", metavar="DURATION", help="let go after that long unused (15m)")
     p.add_argument("--project", metavar="OWNER/REPO", help="where origin doesn't say it")
-    p = verb("first", "put this project's jobs ahead for a while", usage="devcloud first <duration> --why <text>")
-    p.add_argument("duration")
+    p = verb("first", "put single jobs, or this project's for a while, before the others",
+             usage="devcloud first <job>… | <duration> --why <text>",
+             epilog="Jobs go in the order given, each after what it still waits for (--after, --in), until they have ended. Everybody sees who did "
+                    "it and why.")
+    p.add_argument("what", nargs="+", metavar="JOB|DURATION")
     p.add_argument("--why", required=True)
     p.add_argument("--project", metavar="OWNER/REPO")
     shows(p)
@@ -240,6 +243,10 @@ def serve(link, args, command):
     if args.verb == "ps":
         return show.jobs(link, args, None if args.all or args.job else here(args.project))
     if args.verb == "first":
+        if all(word.isdecimal() for word in args.what):
+            return show.first_jobs(link, args)
+        if len(args.what) > 1:
+            raise ClientError(REFUSED, "give the jobs' numbers, or one duration")
         project = here(args.project)
         if not project:
             raise ClientError(REFUSED, "no project here to put first. Name it: --project owner/repo")

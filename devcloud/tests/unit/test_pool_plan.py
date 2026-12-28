@@ -287,6 +287,10 @@ class Placement(unittest.TestCase):
             d = self.decide(jobs, None, history)
             self.assertEqual((d[3].machine, d[4].machine), (there, "a"))
             self.assertEqual([d[n].head for n in (2, 3, 4)], [True, False, False])
+        jobs[1] = job(2, alone=True)         # nor does one that somebody put first, from the start
+        jobs[1].turn = 1
+        d = self.decide([*jobs, job(5, first=True, seconds=600, name="known")], None, history)
+        self.assertEqual([d[n].machine for n in (2, 3, 4, 5)], [None, None, "a", None])
 
     def test_what_is_kept_is_what_the_runs_before_used(self):
         m = host(cores=16, gb=36)           # 32 for jobs
@@ -325,15 +329,25 @@ class Placement(unittest.TestCase):
             m.facts["gpu_reserves"] = shares
             self.assertEqual([self.decide(jobs, [m])[i].machine for i in (1, 2, 3)], ["a", "a" if shares else None, "a" if shares else None])
 
-    def test_exclusive_jobs_follow_each_other_once_the_machine_is_empty(self):
-        jobs = [active(job(1, alone=True, seconds=60), elapsed=30), job(2, age=300, seconds=400), job(3, alone=True, age=100), job(4, alone=True, age=10)]
-        m = host()
-        m.emptied = NOW - 30
-        d = self.decide(jobs, [m])
-        self.assertEqual([d[i].reason["holders"] for i in (3, 2, 4)], [[1], [3], [2]])
-        d = self.decide(jobs[1:], [m])      # and when the first has ended
-        self.assertEqual([d[i].machine for i in (3, 2, 4)], ["a", None, None])
-        self.assertEqual(self.decide(jobs[1:], [host()])[2].machine, "a")
+    def test_before_jobs_put_first_nothing_starts_that_together_could_outlast_their_turn(self):
+        history = [History("p", "short", 100, "a", 1, 1)]
+        short = dict(cores=2, name="short", seconds=300)
+        runs = [active(job(n, cores=2, seconds=180), elapsed=30, cores=2) for n in (1, 2)]
+        first, second = job(3, cores=6), job(4, alone=True)
+        first.turn, second.turn = 1, 2
+        d = self.decide([*runs, first, job(5, **short), job(6, **short)], [host()], history)
+        self.assertEqual([d[n].machine for n in (3, 5, 6)], [None, "a", None])         # one has room beside it, two have not
+        d = self.decide([*runs, first, second, job(5, **{**short, "seconds": 1200})], [host()], history)
+        self.assertEqual([d[n].machine for n in (3, 4, 5)], [None] * 3)                # it could keep the second from its turn
+
+    def test_a_job_stays_with_the_machine_that_is_kept_free_for_it(self):
+        runs = [active(job(1, cores=8, seconds=400), elapsed=60, cores=8), active(job(2, cores=8, seconds=300), elapsed=60, machine="b", cores=8)]
+        for stay, b_ends, there in ((None, 300, "b"), ("a", 300, "a"), ("gone", 300, "b"), ("a", 30, "b")):
+            big = job(3, cores=8, age=900)
+            big.stay = stay
+            runs[0].submission["limit_s"] = 400 if b_ends == 300 else 2000
+            runs[1].submission["limit_s"] = b_ends
+            self.assertEqual(self.decide([*runs, big], [host(), host("b")])[3].reason["machine"], there)
 
     def test_background_work_holds_no_machine_that_could_go(self):
         m, fixed = host(), host("fixed")

@@ -72,7 +72,7 @@ def report(store, since, until):
         "starts": _starts(past), "failed_starts": _failed(past),
         "cut_short": [dict(job=r.job.id, name=r.job.name, project=r.job.project, machine=r.machine, h=r.h, cost=r.cost)
                       for r in runs if r.cut],
-        "first": past.first, "hosts": hosts.costs(past.hosts, since, until)}
+        "first": past.first, "first_jobs": [dict(r) for r in past.first_jobs], "hosts": hosts.costs(past.hosts, since, until)}
     return _rounded(found)
 
 
@@ -124,11 +124,13 @@ def _read(store, since, until):
         kinds = {r["name"]: json.loads(r["spec"]) for r in rows("SELECT name,spec FROM kinds")}
         agents = rows("SELECT * FROM host_spans WHERE since<? AND (until IS NULL OR until>?) ORDER BY since", until, since)
         windows = rows("SELECT * FROM first_windows WHERE until>? ORDER BY until", since)
+        named = rows("SELECT f.job,f.why,f.by,json_extract(j.submission,'$.project') project FROM first_jobs f JOIN jobs j ON j.id=f.job "
+                     "WHERE f.at<? AND (j.ended IS NULL OR j.ended>?) ORDER BY f.turn", until, since)
         samples = {m["name"]: [tuple(r) for r in db.execute("SELECT minute,sample FROM samples WHERE machine=? AND minute BETWEEN ? AND ?",
                                                              (m["name"], int(since // 60) - 1, int(until // 60)))] for m in machines}
         db.execute("COMMIT")
 
-    past = SimpleNamespace(store=store, since=since, until=until, first=windows, changes=changes, jobs={}, machines={}, used=used, hosts=agents,
+    past = SimpleNamespace(store=store, since=since, until=until, first=windows, first_jobs=named, changes=changes, jobs={}, machines={}, used=used, hosts=agents,
                            before=before)
     for m in machines:
         config, power = json.loads(m["config"]), json.loads(m["power"] or "{}")

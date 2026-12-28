@@ -3,12 +3,16 @@ runner still knows. `--install` has launchd do it every minute; it is for a Mac 
 
 import contextlib
 import datetime
+import fcntl
+import hashlib
 import os
 import pathlib
 import plistlib
+import shutil
 import sqlite3
 import subprocess
 import sys
+import zlib
 
 from .. import wire
 from .common import REFUSED, UNREACHABLE, ClientError, settings_path
@@ -27,13 +31,15 @@ def backup(link):
     """`record.sqlite`, the newest whole copy, and the last one of each of the days before."""
     at = place()
     at.mkdir(mode=0o700, parents=True, exist_ok=True)
-    headers, data = link.fetch("/v1/backup")
+    with open(at / "lock", "w") as lock:        # else an older copy could take a newer one's place, which the coordinator counts on already
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _backup(link, at)
+
+
+def _backup(link, at):
     new, kept = at / f".new.{os.getpid()}", at / "record.sqlite"
     try:
-        with open(new, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+        copy, came = _fetch(link, kept, new)
         try:
             with contextlib.closing(sqlite3.connect(f"file:{new}?mode=ro&immutable=1", uri=True)) as record:
                 whole = record.execute("PRAGMA quick_check").fetchone()[0] == "ok" and record.execute("SELECT 1 FROM meta").fetchone()
@@ -49,10 +55,46 @@ def backup(link):
         wire.sync_dir(at)
     finally:
         new.unlink(missing_ok=True)
-    link.call("POST", "/v1/backup", {"copy": headers["X-Copy"]})       # only now does the coordinator count on it
+    link.call("POST", "/v1/backup", {"copy": copy})       # only now does the coordinator count on it
     for old in sorted(at.glob("record-*.sqlite"))[:-DAYS]:
         old.unlink()
-    print(f"{kept}: {len(data)} bytes")
+    print(f"{kept}: {kept.stat().st_size} bytes, of which {came} came")
+
+
+def _fetch(link, kept, new):
+    """(this copy's name, the bytes that came). Of a record of hundreds of megabytes a minute changes some hundred
+    kilobytes, so only the blocks come that the last copy lacks: all of it every minute filled the line of the house."""
+    private = {"opener": lambda name, flags: os.open(name, flags, 0o600)}
+    try:
+        headers, data = link.fetch("/v1/backup/changes", "POST", wire.digests(kept) if kept.exists() else b"", timeout=180)
+    except ClientError as error:
+        if error.code != REFUSED:
+            raise
+        headers, data = link.fetch("/v1/backup", timeout=180)        # a coordinator from before there was the other
+        with open(new, "wb", **private) as f:
+            f.write(data)
+    else:
+        with open(new, "wb", **private):
+            pass
+        if kept.exists():
+            shutil.copyfile(kept, new)
+        try:
+            size, changes = int(headers["X-Size"]), memoryview(zlib.decompress(data))
+        except zlib.error:
+            size, changes = 0, b""
+        with open(new, "r+b") as f:
+            while changes:
+                at, n = int.from_bytes(changes[:4], "big"), int.from_bytes(changes[4:8], "big")
+                f.seek(at * wire.BLOCK)
+                f.write(changes[8:8 + n])
+                changes = changes[8 + n:]
+            f.truncate(size)
+        with open(new, "rb") as f:
+            if hashlib.file_digest(f, "blake2b").hexdigest() != headers["X-Whole"]:
+                os.truncate(new, 0)     # no record at all, then
+    with open(new, "rb") as f:
+        os.fsync(f.fileno())
+    return headers["X-Copy"], len(data)
 
 
 def _program():

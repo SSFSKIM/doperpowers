@@ -53,7 +53,9 @@ machine, there is none for you to use; run the work as you did before.
 - **Waiting is explained** by `devcloud top` and `ps`. A session can't move
   another aside, and asking one to isn't needed: for a real deadline,
   `devcloud first 2h --why "<what>"` puts your project's jobs ahead for that
-  time, one window per project, visible to everyone.
+  time, one window per project, visible to everyone. Where a few jobs hold up
+  many others' work (a landing's last builds), put those first by number:
+  `devcloud first <job>… --why "<what>"`, in that order, with what they wait for.
 - **Build for a GPU job in a job of its own.** The processors beside a card are
   few, and a build there keeps the card idle and everybody's GPU jobs waiting.
   Build without `--gpu`, bring the result with `--after <id>:<path>` (once for each
@@ -75,7 +77,10 @@ machine, there is none for you to use; run the work as you did before.
 **Timings** compare only on a machine with nothing beside them: `--alone --on
 <machine or kind>` for one command, or `devcloud hold <machine>`, which returns
 once the machine is yours, for a series you run over `devcloud ssh`. It ends by
-itself when unused; `devcloud cancel <id>` gives it back at once.
+itself when unused; `devcloud cancel <id>` gives it back at once. Everybody
+else's jobs wait meanwhile, so keep it to what is timed: builds, pictures that
+are only compared, and unpacking go in a job before it, without `--alone`
+(over half the time machines were kept so, their card stood idle).
 
 By hand: `devcloud machines` lists the machines you may use (and, below them, the hosts agents live on, which take no jobs) and
 `devcloud ssh <name>` opens one from any of the hosts, for looking and small

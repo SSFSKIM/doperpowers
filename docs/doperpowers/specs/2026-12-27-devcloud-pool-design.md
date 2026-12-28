@@ -44,7 +44,7 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-27) `devcloud ssh` from every host by the coordinator's signature; a machine that keeps its owner's work takes jobs that
       stand still while that work needs it (devcloud 0.25.0).
 - [x] (2026-12-28) Copies between machines no longer hold the GPU line: compressed, over larger windows, and kept on the coordinator's disk
-      when a machine is short of room (devcloud 0.26.11). Exclusive jobs follow each other instead of emptying a machine for each.
+      when a machine is short of room (devcloud 0.26.11).
 - [x] (2026-12-28) One store of compiled files for the pool's machines (devcloud 0.26.12): 59% of the objects compiled in six hours had been
       compiled on another machine. The access rules let workers reach its port since the 28th.
 - [x] (2026-12-28) Phase 3: all of Palladion's machines are in the pool whole, both GPU machines too; what is left of the older line is its
@@ -195,11 +195,14 @@ never with a guess.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty
-  fill it meanwhile.
+  fill it meanwhile. A waiting job stays with the machine that is kept free for it.
 - **Deadlines need nobody.** `--first <duration> --why <text>` puts a project's jobs ahead of other foreground work for a
   stated time, never interrupting what runs. A project has one such window at a time, it ends by itself, and `top` and
   `report` name it with its reason **[P]**. Observed: without it every deadline becomes a request to a person or a managing
   session, some thirty in a day. The bound is that a project's urgent work competes with itself.
+  Where nearly all that waits is one project's, a window moves nothing: `devcloud first <job>…` puts single jobs before all
+  others, with what they wait for, for the few that many others' work stands behind. Anybody may, and everybody sees who did
+  and why.
 - No clock bookings. `--alone` waits for its turn and then has the machine, of one kind when a kind is named, so that timings
   compare. `hold <machine>` is for measuring by hand and ends by itself when unused: it is a job that runs alone there and does
   nothing but look whether the machine is used.

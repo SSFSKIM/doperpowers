@@ -532,8 +532,10 @@ def account(job):
         parts.append("for a time others on the card left it less than its --gpu-gb: if it got no memory there, run it again")
     off = end.get("gpu_off_s") or 0
     if ran and off >= 120 and off >= ran / 4:
-        parts.append(f"nothing of it was on the card for {span(off)} of its {span(ran)}, which kept it from others: do what needs none, "
-                     "such as a build, in a job of its own without --gpu, and bring the result with --after")
+        whole = bool(needs.get("alone"))
+        parts.append(f"nothing of it was on the card for {span(off)} of its {span(ran)}, which kept {'the whole machine' if whole else 'it'} from others: "
+                     f"do what {'is not timed' if whole else 'needs none'}, such as a build, in a job of its own without {'--alone' if whole else '--gpu'}, "
+                     "and bring the result with --after")
     times = []
     if job.get("submitted") and job.get("granted"):
         times.append(f"waited {span(job['granted'] - job['submitted'])}")

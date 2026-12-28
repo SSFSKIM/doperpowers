@@ -19,6 +19,7 @@ SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
 PATIENT_S = 2700    # once a machine has been kept free for a job so long, only what its limit ends before its turn starts there
+STAY_S = 600    # a job for which a machine is kept free goes to another only if it ends so much sooner there
 ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
@@ -126,10 +127,9 @@ class _Request:
     cores: float
     gpu_gb: float
 
-    def priority(self, emptied=0):
-        # Emptying a machine is what an exclusive job costs: those that waited already when one began there come right after it.
-        # Else a bounded head start, not a separate short queue.
-        return (not self.job.first, self.job.submission.get("background", False), not (self.needs.get("alone") and self.job.submitted < emptied),
+    def priority(self):
+        # A bounded head start, not a separate short queue.
+        return (self.job.turn is None, self.job.turn or 0, not self.job.first, self.job.submission.get("background", False),
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
@@ -231,6 +231,7 @@ class _Place:
     block: tuple | None
     stretch: float
     demand: "_Demand"
+    most: float         # it is over by then, if it keeps to its limit or its estimate
 
     def reason(self, d, now):
         if not self.block:
@@ -290,7 +291,7 @@ def eligible(s, required, machines):
 class _Calendar:
     def __init__(self, m: Machine, now, active, reserved, forecast):
         self.name, self.machine, self.now = m.name, m, now
-        self.guard, self.strict = None, False
+        self.guards, self.strict = [], False
         self.empty = now    # when the last of what runs there ends: later than any one of them is expected to
         self.failure = None
         if m.away:
@@ -368,17 +369,20 @@ class _Calendar:
         for i in range(a, b):
             self.spans[i].take(d, card)
 
-    def reserve(self, p, d, age, head):
+    def reserve(self, p, d, age, head, turn=None):
         self.book(p.start, p.finish, d, p.gpu)
+        for guard in self.guards:
+            if p.finish <= guard < p.start + p.most:        # it may be there still: another beside it then would be one too many
+                self.book(guard, guard + 1, d, p.gpu)
         if p.workspace:
             self.idle.pop(p.workspace, None)
             self.busy[p.workspace] = (d.job, p.finish)
-        if age >= DRAIN_S and self.guard is None and p.start > self.now:
+        if (turn is not None or age >= DRAIN_S and not self.guards) and p.start > self.now:
             # Repeatedly underestimated backfills could postpone this
             # reservation forever. Require new work to fit *beside* it, or
             # to be over in time whatever happens.
-            self.guard = p.start
-            self.strict = head is not None and self.now - head >= PATIENT_S
+            self.guards.append(p.start)
+            self.strict = self.strict or turn is not None or head is not None and self.now - head >= PATIENT_S
             return True
 
     def blocked(self, d):
@@ -449,8 +453,7 @@ class _Calendar:
             if self.outside and span.start == start:
                 capacity = self.machine.facts["cores"]
                 stretch = max(1, (capacity - span.room(d) + self.outside + d.cores) / capacity)
-            if span.start >= start + seconds * stretch and (
-                    self.guard is None or span.start > self.guard or start + most * stretch <= self.guard):
+            if span.start >= start + seconds * stretch and not any(span.start <= guard < start + most * stretch for guard in self.guards):
                 break
             if d.alone and span.start < self.empty:
                 block = ("alone", span if span.occupants or not block else block[1])
@@ -458,7 +461,7 @@ class _Calendar:
             elif kind := span.blocker(d, card):
                 block = (kind, span)
                 start = self.spans[i + 1].start  # final span known to fit
-        return _Place(self, start, start + seconds * stretch, card, ws, block, stretch, d)
+        return _Place(self, start, start + seconds * stretch, card, ws, block, stretch, d, most * stretch)
 
 
 def _candidates(q, d, calendars, by_name, now):
@@ -521,7 +524,7 @@ def plan(now, jobs, machines, history):
     for q in waiting:
         d = q.demand(now)
         queue.append((q, d, *_candidates(q, d, calendars, by_name, now)))
-    queue.sort(key=lambda e: e[0].priority(max((h.machine.emptied for h in e[2]), default=0)))
+    queue.sort(key=lambda e: e[0].priority())
     for _, _, candidates, _ in queue:
         if len(candidates) == 1:
             scarce[candidates[0].name] += 1
@@ -551,8 +554,10 @@ def plan(now, jobs, machines, history):
             decisions.append(Decision(d.job, reason=reason))
             continue
         p = _choose(places, d, scarce, now)
+        if q.job.stay and p.start > now:    # at each new estimate another machine would seem the soonest, and none would ever be free
+            p = next((x for x in places if x.host.name == q.job.stay and x.finish < p.finish + STAY_S), p)
         d = p.demand
-        head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head))
+        head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head, q.job.turn))
         alternatives = [dict(machine=a.host.name, start=a.start, finish=a.finish, gpu=a.gpu, stretch=a.stretch)
                         for a in places if a is not p]
         start = p.start == now

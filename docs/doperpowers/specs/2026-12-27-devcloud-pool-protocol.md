@@ -40,8 +40,10 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 | `GET /v1/hosts` | the machines that agents live on, which are the VM driver's: `[{"name", "account", "type", "place", "spot", "is": "on"\|"off", "since", "made", "expires", "owner", "price"}]` |
 | `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`; `out`: taken out for a time; `gone`: not there any more, no place for a job, refused while one is open there) |
 | `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force, who has it and until when |
+| `POST /v1/first` `{"jobs": [<job>…], "why", "by"}` | the same with `jobs` as they will go: each right after what it still waits for (`after`, `in`); one put first earlier keeps its turn. `409` if all have ended |
 | `POST /v1/projects` `{"project", "pool_toml": <text or null>}` | what stands in for `devenv/pool.toml` in that project's checkouts that have none; a `Grant` carries it as `pool_toml` |
 | `GET /v1/backup` | the record as one SQLite file, its name in `X-Copy` |
+| `POST /v1/backup/changes`, body: the 16-byte BLAKE2b digests of the 64 KB blocks of the copy one has | zlib-compressed, for each block that is another now: its number and length (4 bytes each, big-endian) and its bytes; `X-Copy`, the size of the whole in `X-Size` and its BLAKE2b digest in `X-Whole` |
 | `POST /v1/backup` `{"copy": <X-Copy>}` | that copy is safe on the asker's disk |
 
 `Submission`:
@@ -77,7 +79,8 @@ Answers the client reads:
     Machine  {"name", "state", "heard": <unix>, "reachable": <bool>, "projects": [...] or "all" , "permissions": {"start", "stop", "delete"}, "ssh",
               "facts", "now", "running": [<job>…], "granted": [<job>…]}
     top      {"now", "generation", "recover": {"waiting_for": [<machine>…]} or null, "machines": [Machine…],
-              "jobs": [Job… not final, in the order they are served], "first": [{"project", "until", "why", "by"}…], "recent": [Job… the last 10 ended]}
+              "jobs": [Job… not final, in the order they are served], "first": [{"project", "until", "why", "by"}…],
+              "first_jobs": [{"job", "turn", "at", "why", "by"}… not ended], "recent": [Job… the last 10 ended]}
 
 `POST /v1/machines` `{"name", "ssh", "projects", "permissions", "owner"}` answers `{"token": <the runner's, shown once>}`; for a name that exists it
 changes the rest and gives a new token with `"renew": true`, unless `"holds"` is the SHA-256 of the token it has: so a machine is told
@@ -181,9 +184,9 @@ A different incarnation whose record has the attempt with `began` and no `end.js
 ## The record
 
 One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
-(one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `use_history` (project, job name or
+(one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `first_jobs`, `use_history` (project, job name or
 command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind
-changes, and at most every five minutes when its machine or holders do; two weeks of them), `samples` (per machine per minute). Ids are never used twice, across
+changes, and at most every five minutes when its machine or holders do; a week of them; of a wait only the names of the other machines it could have), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
 
 The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
@@ -218,7 +221,7 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   copy of its inputs, a cold or warm start and its expected length; a place in the future is a reservation, and a later job starts now
   only where it delays none. Reservations come out as the reasons and estimates, an exclusive job empties one machine this way
   and short jobs fill it, and nothing starves.
-- Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
+- Order: jobs put first by number, in their turn, jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
   ten minutes earlier.
 - Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by what is expected before; for
   memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory by what is kept for them, or by what they use where that is more. Load not from the pool is taken off first. The processors of a running background job are
@@ -244,8 +247,13 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   what is expected of it, and a minute to be prepared; once a machine has been kept free for it that way for 45 minutes, by its limit alone. (Until 28 December four
   times what is expected. Lengths are spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job. An evening's jobs
   planned again wait a third less, exclusive ones a fifth longer.)
-- Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
-  One starts where less than a twentieth of the processors is in use from outside the pool, and where an eighth is, beside running jobs, no machine is emptied for it: others would only
+- An exclusive job has no precedence. (Until 28 December those that waited already when one began came right after it, to empty the machine
+  once. With a long line that let twelve of them, two hours younger, go before a hundred others and held two of three GPU machines for as long.
+  Six hours of that day planned again: 9 min of waiting at the mean instead of 14, 44 instead of 34 for the exclusive ones.)
+- A job for which a machine is kept free stays with it unless it would end ten minutes sooner on another. Its neighbours outlast their
+  estimates, so that another always seemed sooner: jobs that waited over ten minutes for 16 processors changed their machine 200 times.
+  Before one put first by number only that starts what its limit ends in time.
+- An exclusive job starts where less than a twentieth of the processors is in use from outside the pool, and where an eighth is, beside running jobs, no machine is emptied for it: others would only
   take the room again before it could start.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, without runs that failed within five seconds and with those that reached their limit, else the mean of the project's jobs that use a card, or of those that

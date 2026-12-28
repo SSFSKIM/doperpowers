@@ -98,6 +98,15 @@ def sync_dir(path):
         os.close(fd)
 
 
+BLOCK = 65536
+
+
+def digests(path):
+    """Of each block of a file, one after the other: what a newer copy of it is compared with."""
+    with open(path, "rb") as f:
+        return b"".join(hashlib.blake2b(block, digest_size=16).digest() for block in iter(lambda: f.read(BLOCK), b""))
+
+
 def write_durably(path, data):
     """`path` holds `data` (bytes, text or JSON) on the disk when this returns, or holds what it held before."""
     path = pathlib.Path(path)
