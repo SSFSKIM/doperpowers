@@ -741,16 +741,71 @@ class Worktrees(Case):
                 self.copy()
             self.assertEqual(before, there())
         with self.B.here():
-            git(self.B.repo, "branch", "b-one", "main")
+            git(self.B.repo, "branch", "b-one", git(self.B.repo, "commit-tree", "-m", "made there", "main^{tree}"))
         refused("refs/heads/b-one is at")
         with self.B.here():
             git(self.B.repo, "branch", "-D", "b-one")
+            git(self.B.repo, "symbolic-ref", "refs/heads/b-one", "refs/heads/main")   # behind, but it stands for another
+        refused("refs/heads/b-one is at")
+        with self.B.here():
+            git(self.B.repo, "symbolic-ref", "-d", "refs/heads/b-one")
             git(self.B.repo, "worktree", "add", "-q", there, "main", "--detach")
         refused("no move put or left it there")
         shutil.rmtree(there)
         refused("its folder is gone")
         os.rename(self.B.repo, self.B.repo + ".x")
         refused("is not cloned there")
+
+    def test_a_branch_only_behind_there_goes_forward_and_back_again(self):
+        w = self.busy()
+        self.rig.session(w)
+        at = lambda m: git(m.repo, "rev-parse", "b-one")
+        with self.B.here():
+            git(self.B.repo, "branch", "b-one", "main")
+            before = at(self.B)
+        self.assertEqual([], self.plan()["refused"])
+        self.copy()
+        with self.B.here():   # and one that appears during the copy
+            git(self.B.repo, "update-ref", "refs/heads/b-one", before)
+        self.depart()
+        self.arrive()
+        with self.A.here():
+            here = at(self.A)
+        self.assertNotEqual(before, here)
+        with self.B.here():
+            self.assertEqual(here, at(self.B))
+            cargo.take_back(OP)
+            self.assertEqual(before, at(self.B))
+
+    def test_a_worktree_removed_during_a_look_is_no_longer_part_of_it(self):
+        w, spare = self.rig.worktree("one"), self.rig.worktree("two")
+        self.rig.session(w, extra="".join(json.dumps({"cwd": spare}, separators=(",", ":")) + "\n" for _ in range(3)))
+        self.assertIn(spare, [x["path"] for x in self.plan()["worktrees"]])
+        real_status, real_state = cargo.gitside.status, cargo.git_state
+
+        def removed(*a, then):
+            if os.path.isdir(spare):
+                with self.A.here():
+                    git(self.A.repo, "worktree", "remove", "--force", spare)
+            return then(*a)
+        with mock.patch.object(cargo.gitside, "status", lambda *a: removed(*a, then=real_status)):
+            said = self.plan()
+        self.assertEqual([w], [x["path"] for x in said["worktrees"]])
+        self.assertEqual([], said["refused"])
+        spare_two, chosen = self.rig.worktree("three"), cargo.finding.Finder.folders
+        self.rig.session(w, extra="".join(json.dumps({"cwd": spare_two}, separators=(",", ":")) + "\n" for _ in range(3)))
+
+        def between(*a):   # after it was chosen, before its own git folder is looked up
+            if os.path.isdir(spare_two):
+                with self.A.here():
+                    git(self.A.repo, "worktree", "remove", "--force", spare_two)
+            return chosen(*a)
+        with mock.patch.object(cargo.finding.Finder, "folders", between):
+            self.assertEqual([w], [x["path"] for x in self.plan()["worktrees"]])
+        self.rig.session(w, extra="".join(json.dumps({"cwd": spare}, separators=(",", ":")) + "\n" for _ in range(3)))
+        self.rig.worktree("two", "b-again")
+        with mock.patch.object(cargo, "git_state", lambda *a: removed(*a, then=real_state)):
+            self.copy()
 
     def test_branch_checked_out_elsewhere_refuses(self):
         w = self.rig.worktree("one")

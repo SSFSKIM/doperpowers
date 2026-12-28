@@ -477,6 +477,8 @@ class Finder:
         units += folders
         for w in chosen:
             name = gitside.admin_of(w["repo"], w["path"])
+            if name is None:
+                raise gitside.Gone("the worktree %s was removed meanwhile" % w["path"])
             nested = [os.path.relpath(o["path"], w["path"]) for o in gitside.worktrees(w["repo"]) if o["path"].startswith(w["path"] + "/")]
             for u in units:   # a worktree inside another unit is not that one's
                 if u["shape"] == "tree" and u["kind"] != "worktree" and w["path"].startswith(u["path"] + "/"):
