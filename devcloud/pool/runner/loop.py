@@ -42,6 +42,8 @@ STOOD_S, HARDLY_S = 600, 300    # a job that has stood still so long begins agai
 STILL = 75             # with this status the machine's own rule asks that what runs stands still too, until it says otherwise
 STANDS = "stands still"
 CARD_SETTLED = 120, 2, 1        # (seconds, times its peak, GB beside that)
+CARD_FREE_S = 180      # how long a job that is ready waits here for a card that filled up since it was sent
+NO_CARD_ROOM = "no graphics memory"
 CARD_SPARE_GB = 1.0    # with less than this free on a card, a job that has more of it than was kept for it makes room
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
 BALLAST = 64 << 20     # let go when the disk is full, so that ends can be written and the room be made that a job took
@@ -665,19 +667,26 @@ class Runner:
 
     def check(self, a):
         """The last word on whether it starts here now. Answers with the memory it may have at first, where that is less than its limit."""
-        closed = self.closed()
-        if closed:
-            raise Refused(closed)
-        if a.grant.get("gpu") is not None:
-            self.look_at_cards()
-        with self.lock:
-            if a.stopped.is_set():
-                raise Stopped()
-            refusal = self.no_room(a)
-            if refusal:
+        until = time.monotonic() + CARD_FREE_S
+        while True:
+            closed = self.closed()
+            if closed:
+                raise Refused(closed)
+            if a.grant.get("gpu") is not None:
+                self.look_at_cards()
+            with self.lock:
+                if a.stopped.is_set():
+                    raise Stopped()
+                refusal = self.no_room(a)
+                if not refusal:
+                    a.placed = True
+                    return self.share_memory(a)
+            if refusal.why.startswith(NO_CARD_ROOM) and time.monotonic() < until:       # its files are here by now, and a program's peak is short
+                if not a.doing:
+                    self.changed(a, "waiting for graphics memory")
+                a.stopped.wait(3)
+            else:
                 raise refusal
-            a.placed = True
-            return self.share_memory(a)
 
     def no_room(self, a):
         needs, card = a.asked["needs"], a.grant.get("gpu")
@@ -718,7 +727,7 @@ class Runner:
             if (needs.get("gpu_gb") or 0) > self.card_gb(there) + .1:
                 return Refused(f"it wants {needs['gpu_gb']:g} GB of graphics memory and card {card} has {self.card_gb(there):g}")
             if left < a.reserve_gpu_gb - .1:        # the planner knows it rounded
-                return Refused(f"no graphics memory: {max(left, 0):.1f} GB are left on card {card}")
+                return Refused(f"{NO_CARD_ROOM}: {max(left, 0):.1f} GB are left on card {card}")
             if self.short_of_card(a, there):        # it may want its memory before the next look
                 a.keep_card()
         return None

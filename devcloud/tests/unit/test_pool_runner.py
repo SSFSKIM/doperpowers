@@ -309,8 +309,10 @@ class Jobs(standin.Case):
                 needs={"gpu": True, "gpu_gb": 6}, env={"CUDA_VISIBLE_DEVICES": "3", "CUDA_DEVICE_ORDER": "FASTEST_FIRST", "MINE": "yes"})
         use = c.until(lambda: (a := c.attempts.get((1, 1))) and a["use"] and a["use"]["gpu_gb"] and a["use"], "the card's use")
         self.assertEqual((use["gpu"], use["gpu_gb"], c.now["gpus"]), (0.4, 5.0, [{"index": 0, "use": 0.4, "used_gb": 6.0, "pool_gb": 5.0}]))
-        refused = self.run_job(2, "true", commit, gpu=0, needs={"gpu": True, "gpu_gb": 18})
-        self.assertIn("17.0 GB are left on card 0", refused["why"])
+        c.grant(2, "true", commit, gpu=0, needs={"gpu": True, "gpu_gb": 18})         # 17 are left
+        c.until(lambda: (2, 1) in c.attempts and c.attempts[(2, 1)]["doing"] == "waiting for graphics memory", "that it waits")
+        c.stop(2)
+        self.assertEqual(c.over(2)["state"], "refused")
         c.grant(3, "sleep 1; echo fine", commit, gpu=0, needs={"gpu": True, "gpu_gb": 6})
         c.reached(3, "running")
         with open(tools / "kernel", "a") as f:
@@ -805,6 +807,25 @@ class Store(unittest.TestCase):
         self.assertIn("4.0 GB are left", why(attempt(17, False, gpu=0, gpu_gb=5.0)))
         self.assertIn("card 0 has 24", why(attempt(18, False, gpu=0, gpu_gb=25.0)))
         self.assertIn("does not answer", why(attempt(12, False, gpu=1, gpu_gb=1.0)))
+
+    def test_a_job_that_is_ready_waits_a_while_for_the_card(self):
+        r, now, free = self.runner(), [0.0], {"at": 60}
+        r.look_at_cards = lambda: r.cards.__setitem__(0, {"index": 0, "gb": 24.0, "used_gb": 1.0 if now[0] >= free["at"] else 23.0})
+        r.cards = [None]
+        for job in (1, 2):
+            r.take(self.grant(r, job, gpu=0, submission={"needs": {"cores": 1, "gb": 1, "gpu_gb": 8.0}}))
+            a = r.attempts[f"{job}-1"]
+            a.stopped = mock.Mock(is_set=lambda: False, wait=lambda s: now.__setitem__(0, now[0] + s))
+            with mock.patch.object(loop.time, "monotonic", lambda: now[0]), mock.patch.object(machine, "free_gb", lambda: 60.0), \
+                    mock.patch.object(machine, "disk_free", lambda _: 100.0):
+                if job == 1:
+                    r.check(a)
+                    self.assertEqual((a.placed, now[0], a.doing), (True, 60.0, "waiting for graphics memory"))
+                    free["at"] = 1000
+                else:
+                    with self.assertRaisesRegex(workspace.Refused, "no graphics memory"):
+                        r.check(a)
+                    self.assertGreater(now[0], 60 + loop.CARD_FREE_S - 1)
 
     def test_what_the_rule_said_last_holds_until_it_says_something_else(self):
         config, still = self.base / "config.json", self.base / "store/still"
