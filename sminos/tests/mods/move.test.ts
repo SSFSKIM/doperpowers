@@ -91,6 +91,18 @@ describe('coming to rest', () => {
     expect((await h.op('move-state')).code).toBe('not-held')
   })
 
+  test('a renewal that comes to it only as it is let go holds nothing', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.op('move-rest', REST)
+    const late = h.op('move-rest', REST)
+    expect((await h.op('move-release')).ok).toBe(true)
+    expect((await late).code).toBe('not-held')
+    await h.turn(undefined, 'go')
+    expect(h.requests).toEqual(['main'])
+    expect((await h.op('move-rest', REST)).ok).toBe(true)
+  })
+
   test('a loop is at rest from the row that holds its last result, however long the engine makes up its next request', async () => {
     const h = moveHarness()
     h.preparing.set('main', 60_000)

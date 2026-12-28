@@ -109,6 +109,7 @@ MORE = {
     "B's files differ and its worker ends": ({"differs": True}, None, "undone", "b.call.cargo.verify:kill"),
     "B's second process is stopped as it opens": ({"later": {"start": 1}}, ("committed", 1.2), "done", "b.write.opening.after:kill"),
     "B does not allow its mode": ({"ceiling": True}, None, "undone"),
+    "the session is slow to answer": ({"late_hold": 2, "late_state": 4}, None, "done"),
     "the session's bridge is dead": ({"mute": True}, None, "undone"),
     "B's session ends as it opens and the worker with it": ({"dies": 1}, None, "done", "b.call.gate.open:kill"),
     **{"called off at %s" % s: ({"cancel": s}, None, None) for s in J.NEXT[J.SOURCE]},
@@ -535,7 +536,7 @@ class SlowWord(unittest.TestCase):
             self.assertIsNone(w.at_rest())
             self.assertTrue(w.stalling, "the first stall deadline still counts")
             self.assertEqual(w.call.call_count, 1, "the hold should not have to start over")
-            wall.return_value = mono.return_value = 1125
+            wall.return_value = mono.return_value = 1185
             with self.assertRaisesRegex(J.Refused, "not renewed in time"):
                 w.lease.check()
 

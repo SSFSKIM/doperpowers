@@ -91,8 +91,8 @@ from sminos_move_process import Refused, same  # noqa: E402
 TIMES = {
     "poll": 1.0,             # between looks at a session coming to rest, at B's answer, at B for a word
     "renew": 5.0,            # the lease renewed
-    "ttl": 120.0,            # counted from the start of a successful renewal: on a loaded machine successive
-                             # bridge answers took 6–16 s apiece. Leave room for a missed answer between two slow ones.
+    "ttl": 180.0,            # counted from the start of a successful renewal: on a loaded machine successive
+                             # bridge answers took 6–16 s apiece, and one or two more than 20. Leave room for several missed ones.
     "pass_s": 20.0,          # a copy pass shorter than this was the last one ahead
     "quiet_s": 60.0,         # a call older than this is a long one
     "patience": 300.0,       # how long a moment without one is waited for
@@ -167,6 +167,11 @@ def words_of(e):
     if isinstance(e, (Refused, L.NoRoute, L.NoFar, L.Broken)) or type(e).__name__ in ("Refused", "LinkLost"):
         return text
     return "%s: %s" % (type(e).__name__, text) if text else type(e).__name__
+
+
+def is_late(e):
+    """Whether a part's refusal is that the session has not answered in time (sminos_move_rest.Late), which another question may mend."""
+    return type(e).__name__ == "Late"
 
 
 @contextlib.contextmanager
@@ -699,8 +704,15 @@ class Source(Worker):
         s, op, there, limit = self.s, self.op, self.rec["peer"]["machine"], self.rec["limit"]
         if self.lease is not None:
             self.lease.end()
-        lease = Lease(lambda: self.P.rest.hold(s, op, there, limit, TIMES["ttl"]))
-        self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
+        for n in range(HOLDS):
+            lease = Lease(lambda: self.P.rest.hold(s, op, there, limit, TIMES["ttl"]))
+            try:
+                self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
+                break
+            except Refused as e:   # it may be held all the same: the same words again hold it once
+                if not is_late(e) or n == HOLDS - 1:
+                    raise
+                print("%s it is asked again to hold: %s" % (time.strftime("%H:%M:%S"), words_of(e)), flush=True)
         self.lease, self.stall = lease, None
         lease.start()
 
@@ -746,13 +758,21 @@ class Source(Worker):
         if not self.holds_on():
             self.unwritten = self.stalling = False
             return None
-        got = self.P.rest.state(self.s, self.op) or {}
+        try:
+            got = self.P.rest.state(self.s, self.op) or {}
+        except Refused as e:
+            if not is_late(e):
+                raise
+            # A busy machine's silence says nothing of the session: asked again, for as long as it is held and may come to rest.
+            print("%s it is asked again how it stands: %s" % (time.strftime("%H:%M:%S"), words_of(e)), flush=True)
+            got = {}
         waits = got.get("waits_for") or ()
         self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
         # The first there was counts until the session is let go: an agent that was ended for it is in no later answer.
         self.stall = min((at for at in (self.stall, got.get("stall_at")) if at), default=None)
         self.stalling = bool(self.stall) and time.time() > self.stall / 1000 - TIMES["stall_left"]
-        self.say_waits(got, waits)
+        if got:
+            self.say_waits(got, waits)
         if got.get("cannot"):
             raise Refused(got["cannot"])
         if not got.get("at_rest") or self.stalling:
