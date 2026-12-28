@@ -165,9 +165,12 @@ class Placed(Spawns):
                      "--pools records untagged in every channel whose pool holds this machine",
                      "sminos channel create <name>"):
             self.assertIn(said, flat)
-        for retired in ("--wait", "--role", "--vm-project", "--vm-confirmed", "--on <vm>|new", "sminos fill",
+        for retired in ("--role", "--vm-project", "--vm-confirmed", "--on <vm>|new", "sminos fill",
                         "sminos seat add", "sminos resume", "sminos reply"):
             self.assertNotIn(retired, flat)
+        code, out = self.cli("spawn", "--help")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("--wait", out)
 
     def test_a_placeholder_written_in_a_name_is_kept_as_written_where_channels_are_asked(self):
         # Without a channel the preamble is the merge base's, its order of filling included (SameAsBase).
