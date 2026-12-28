@@ -45,6 +45,10 @@ machine, there is none for you to use; run the work as you did before.
 - **Machines come when work waits** and go when they are idle, so a wait that
   says a machine is starting needs nothing from you. If a machine is taken away
   under a job, the job runs again by itself; `--once` is for one that must not.
+- **Looking again and again** (change a line, render, look): say `--limit 5m` or
+  less and ask for 4 cores, 12 GB and 7 GB of a card at most. Such a job goes
+  before the others, beside what runs, one of a session at a time; at its limit
+  it is ended.
 - **Work nobody waits for by the hour** (a sweep, a long series of renders):
   `--background`. It gives its processors to whoever wants them and takes room
   beside other jobs. After two hours without any it gets a machine made, one for

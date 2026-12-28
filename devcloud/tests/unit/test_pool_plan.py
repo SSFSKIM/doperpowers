@@ -340,6 +340,19 @@ class Placement(unittest.TestCase):
         d = self.decide([*runs, first, second, job(5, **{**short, "seconds": 1200})], [host()], history)
         self.assertEqual([d[n].machine for n in (3, 4, 5)], [None] * 3)                # it could keep the second from its turn
 
+    def test_who_only_takes_a_look_goes_first_one_of_a_session_at_a_time_and_not_before_whom_a_machine_is_kept_free_for(self):
+        run = active(job(1, cores=6, seconds=3000), cores=6)
+        old = [job(n, cores=2, seconds=3000, age=900 - n) for n in (2, 3)]
+        looks = [job(4, cores=2, by="s"), job(5, cores=2, by="s"), job(6, cores=2, by="t")]
+        long, big = job(7, cores=2, seconds=301, by="u"), job(8, cores=5, by="v")
+        d = self.decide([run, *old, *looks, long, big], [host()])
+        self.assertEqual([n for n in d if d[n].machine], [4])
+        self.assertEqual(list(d), [4, 6, 2, 3, 5, 7, 8])
+        self.assertEqual(list(self.decide([run, *old, active(looks[0]), *looks[1:]], [host()])), [6, 2, 3, 5])
+        looks[0].state = "queued"
+        old[1].stay = "a"
+        self.assertEqual(list(self.decide([run, *old, *looks], [host()])), [3, 4, 6, 2, 5])
+
     def test_a_job_stays_with_the_machine_that_is_kept_free_for_it(self):
         runs = [active(job(1, cores=8, seconds=400), elapsed=60, cores=8), active(job(2, cores=8, seconds=300), elapsed=60, machine="b", cores=8)]
         for stay, b_ends, there in ((None, 300, "b"), ("a", 300, "a"), ("gone", 300, "b"), ("a", 30, "b")):

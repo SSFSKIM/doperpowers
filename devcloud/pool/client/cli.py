@@ -59,7 +59,7 @@ def parser():
                    help="once that job succeeded, with that output of it at the same path")
     p.add_argument("--in", dest="within", type=int, metavar="JOB",
                    help="in the tree that job left, as it left it; this worktree is not sent")
-    p.add_argument("--limit", metavar="DURATION", help="the longest it may run: 20m, 2h")
+    p.add_argument("--limit", metavar="DURATION", help="the longest it may run: 20m, 2h; a small job of 5m at most goes before others")
     p.add_argument("--out", action="append", default=[], metavar="PATH",
                    help="keep this file or directory, ignored by git or not, named from the checkout's root")
     p.add_argument("--only", action="append", default=[], metavar="PATH",

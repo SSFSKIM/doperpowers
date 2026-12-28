@@ -19,6 +19,7 @@ SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
 PATIENT_S = 2700    # once a machine has been kept free for a job so long, only what its limit ends before its turn starts there
+QUICK = dict(limit_s=300, cores=4, gb=12, gpu_gb=7)     # who only takes a look and says so goes before the others, one job of a session at a time
 STAY_S = 600    # a job for which a machine is kept free goes to another only if it ends so much sooner there
 ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
@@ -126,10 +127,19 @@ class _Request:
     gb: float
     cores: float
     gpu_gb: float
+    quick: bool = False
+
+    def looks(self):
+        """Whether it is a look at something: small, over within minutes by its own limit, and beside others."""
+        s, n = self.job.submission, self.needs
+        return (s.get("by") and (s.get("limit_s") or math.inf) <= QUICK["limit_s"] and n["cores"] <= QUICK["cores"] and n["gb"] <= QUICK["gb"]
+                and (n.get("gpu_gb") or 0) <= QUICK["gpu_gb"] and not (n.get("alone") or n.get("risky") or s.get("background")))
 
     def priority(self):
-        # A bounded head start, not a separate short queue.
+        # A bounded head start, not a separate short queue. Behind those that a machine is kept free for, or one look
+        # after the other would keep it from ever being free.
         return (self.job.turn is None, self.job.turn or 0, not self.job.first, self.job.submission.get("background", False),
+                0 if self.job.stay else 1 if self.quick else 2,
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
@@ -518,6 +528,13 @@ def plan(now, jobs, machines, history):
             waiting.append(q)
             if job.workspace:
                 reserved[job.machine].add(job.workspace)
+
+    # One look of a session at a time: so work cut into pieces gains nothing, and who looks, changes a line and looks again never waits.
+    looking = {q.job.submission["by"] for each in active.values() for q in each if q.looks()}
+    for q in sorted(waiting, key=lambda q: (q.job.submitted, q.job.id)):
+        if q.looks() and q.job.submission["by"] not in looking:
+            looking.add(q.job.submission["by"])
+            q.quick = True
 
     calendars = {m.name: _Calendar(m, now, active[m.name], reserved[m.name], forecast) for m in machines}
     queue, scarce = [], Counter()
