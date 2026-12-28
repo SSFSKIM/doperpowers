@@ -53,7 +53,7 @@ class MacsBase(UpBase):
         server, unless it is another machine with one of its own."""
         def answer(target, command):
             self.assertIn("/etc/devcloud/boot.env && cat ~dev/.ssh/devcloud_macs.pub", command)
-            return Result(0, f'{word or self.staged().moves}\nssh-ed25519 {key} {target}\n', "", False)
+            return Result(0, f'"{word or self.staged().moves}"\nssh-ed25519 {key} {target}\n', "", False)
         self.remote.rules = [r for r in self.remote.rules if "devcloud_macs" not in r["needle"]]
         self.remote.on("devcloud_macs.pub", fn=answer)
 

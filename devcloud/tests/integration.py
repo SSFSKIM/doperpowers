@@ -34,11 +34,14 @@ import sys
 import tempfile
 import time
 import traceback
+import types
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]  # the checkout under test, served as example/doperpowers
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent / "boot")]
 import check_image  # noqa: E402
+from driver import hostctl  # noqa: E402
+from driver.errors import DriverError  # noqa: E402
 
 IMAGE = sys.argv[1] if len(sys.argv) > 1 else "devcloud-test"
 USER, UID, HOME = "dev", "1001", "/Users/dev"
@@ -1160,13 +1163,27 @@ def sessions_move_to_and_from():
     def ssh(target, *options):
         return sh(MOVES, f"ssh -o BatchMode=yes -o ConnectTimeout=10 {' '.join(options)} {target} hostname", user=USER, check_rc=False)
 
+    # As the driver asks the host, over a stand-in for its ssh.
+    ask = types.SimpleNamespace(user=lambda: USER, remote=types.SimpleNamespace(
+        run=lambda target, alias, command, user="root", **_: (lambda r: types.SimpleNamespace(
+            code=r.returncode, out=r.stdout, err=r.stderr))(sh(MOVES, command, user=user, check_rc=False))))
+    host = hostctl.Host(name, "alias", None)
+    given = hostctl.macs_key(ask, host, "0a" * 16)
+    check(given == out(MOVES, f"ssh-keygen -y -f {key}").split()[1], "the key the driver reads is not the host's own")
+    try:
+        hostctl.macs_key(ask, host, "0b" * 16)
+        check(False, "a machine with another word gave a key")
+    except DriverError:
+        pass
+
     def at_laptop(*args):
         program = (REPO / "devcloud" / "driver" / "authorized.py").read_text()
         done = docker("exec", "-i", "-u", USER, "-e", f"HOME={HOME}", LAPTOP, "python3", "-I", "-", *args, input=program)
         return json.loads(done.stdout)["hosts"]
     shut = ssh("laptop")
     check(shut.returncode == 255 and "Permission denied" in shut.stderr, f"before its line: {shut.stderr.strip()}")
-    check(at_laptop("add", f"{name}@main.77", out(MOVES, f"cat {key}.pub").split()[1]) == [f"{name}@main.77"], "the line was not put")
+    check(at_laptop("add", f"{name}@main.77", given) == [f"{name}@main.77"], "the line was not put")
+    check(hostctl.no_way_to(ask, host, "laptop") == "", "the driver finds no way from the host to the laptop")
     laptop = out(LAPTOP, "hostname").strip()
     for target in ("laptop", "book", "laptop.tailnet"):
         done = ssh(target)
@@ -1176,7 +1193,7 @@ def sessions_move_to_and_from():
                  "-o GlobalKnownHostsFile=/etc/devcloud/known_macs")
     check(public.returncode == 255 and "Permission denied" in public.stderr, f"from outside the tailnet: {public.stderr.strip()}")
     check(at_laptop("drop", f"{name}@main.77") == [], "the line stayed")
-    check(ssh("laptop").returncode == 255, "the host still gets in without its line")
+    check("Permission denied" in hostctl.no_way_to(ask, host, "laptop"), "the host still gets in without its line")
     # The host that nobody asked this for, from the first case of this group.
     for path in ("/private", key, "/etc/ssh/ssh_config.d/10-devcloud-macs.conf"):
         check(sh(VM, f"test -e {path}", check_rc=False).returncode != 0, f"{path} is on a host that sessions do not move to")
