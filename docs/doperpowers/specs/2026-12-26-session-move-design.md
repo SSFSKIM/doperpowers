@@ -194,7 +194,7 @@ files, and a merge or rebase under way. A's worktree stays where it is, untouche
 - Each clone gets the other as a git remote named after its machine, over ssh. Sessions in one clone read each other's
   local-only branches (785 such branches in Palladion's); with it `git fetch macbook` and `macbook/<branch>` serve the
   moved session, and `git fetch mini` its former neighbours.
-- A branch that B has at another commit, or a worktree at that path, is a refusal unless it is as the last move left it (D4); never a merge or an overwrite.
+- A branch that B has at another commit, or a worktree at that path, is a refusal unless it is as the last move left it (D4); never a merge or an overwrite. One exception: a branch B has checked out nowhere, at a commit that the session's own branch goes on from. It goes forward to the session's, as a fetch would take it, and an undone move puts it back.
 - A command left running on A may write while the last pass reads. B must equal what the pass read, each file whole and git's own state consistent (no lock held); what is written later is A's, and the stand-in names it.
 - A main checkout is shared and is not carried. A session that works in one is told both commits and what is uncommitted there.
 - A lock file inside one clone (Palladion's landing lock) excludes nobody in another clone. The check says it for a

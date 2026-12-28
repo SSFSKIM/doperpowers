@@ -365,6 +365,12 @@ def occupied(common, but=None):
     return out
 
 
+def is_only_behind(common, branch, have, oid):
+    """Whether the clone's `branch`, at `have`, can go forward to `oid`. A name that stands for another branch cannot:
+    that one would be moved, whoever has it checked out."""
+    return is_ancestor(common, have, oid) and not git(common, "symbolic-ref", "-q", branch, ok=(0, 1))
+
+
 def is_ancestor(common, old, new):
     return subprocess.run(command(common, ["merge-base", "--is-ancestor", old, new]), capture_output=True,
                           env=environment()).returncode == 0

@@ -745,6 +745,10 @@ class Worktrees(Case):
         refused("refs/heads/b-one is at")
         with self.B.here():
             git(self.B.repo, "branch", "-D", "b-one")
+            git(self.B.repo, "symbolic-ref", "refs/heads/b-one", "refs/heads/main")   # behind, but it stands for another
+        refused("refs/heads/b-one is at")
+        with self.B.here():
+            git(self.B.repo, "symbolic-ref", "-d", "refs/heads/b-one")
             git(self.B.repo, "worktree", "add", "-q", there, "main", "--detach")
         refused("no move put or left it there")
         shutil.rmtree(there)
@@ -788,6 +792,17 @@ class Worktrees(Case):
             said = self.plan()
         self.assertEqual([w], [x["path"] for x in said["worktrees"]])
         self.assertEqual([], said["refused"])
+        spare_two, chosen = self.rig.worktree("three"), cargo.finding.Finder.folders
+        self.rig.session(w, extra="".join(json.dumps({"cwd": spare_two}, separators=(",", ":")) + "\n" for _ in range(3)))
+
+        def between(*a):   # after it was chosen, before its own git folder is looked up
+            if os.path.isdir(spare_two):
+                with self.A.here():
+                    git(self.A.repo, "worktree", "remove", "--force", spare_two)
+            return chosen(*a)
+        with mock.patch.object(cargo.finding.Finder, "folders", between):
+            self.assertEqual([w], [x["path"] for x in self.plan()["worktrees"]])
+        self.rig.session(w, extra="".join(json.dumps({"cwd": spare}, separators=(",", ":")) + "\n" for _ in range(3)))
         self.rig.worktree("two", "b-again")
         with mock.patch.object(cargo, "git_state", lambda *a: removed(*a, then=real_state)):
             self.copy()

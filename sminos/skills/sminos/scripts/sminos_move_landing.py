@@ -1324,7 +1324,7 @@ def branch_conflicts(w, now):
     out, known = [], known_git(w["path"], w["session"]).get("branches") or {}
     for name, oid in w["branches"].items():
         have = now.get(name)
-        if have and have != oid and have != known.get(name) and not gitside.is_ancestor(w["repo"], have, oid):
+        if have and have != oid and have != known.get(name) and not gitside.is_only_behind(w["repo"], name, have, oid):
             out.append([name, "is at %s in this clone and at %s in the other" % (have[:9], oid[:9])])
     own = gitside.admin_of(w["repo"], w["path"])
     used = gitside.occupied(w["repo"], own and os.path.join(w["repo"], "worktrees", own))
@@ -1850,7 +1850,8 @@ def look(head):
         said["shallow"] = os.path.exists(os.path.join(repo, "shallow"))
         now = gitside.refs(repo, *w["branches"])
         said["conflicts"] = branch_conflicts(dict(w, repo=repo, path=path, session=head["session"]), now)
-        said["at"] = now   # whether a branch is only behind can the source alone tell, while its commits are not here
+        # Whether a branch is only behind can the source alone tell, while its commits are not here.
+        said["at"] = {name: oid for name, oid in now.items() if not gitside.git(repo, "symbolic-ref", "-q", name, ok=(0, 1))}
         said["registered"] = gitside.admin_of(repo, path) if not lexists(path) else None
     for path in head.get("checkouts", ()):
         spot = gitside.locate(mapped(path)) if os.path.isdir(mapped(path)) else None
