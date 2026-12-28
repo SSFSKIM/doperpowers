@@ -84,6 +84,7 @@ have lowered it removes the file instead (`keep`).
 """
 
 import bisect
+from contextlib import contextmanager, ExitStack
 import fnmatch
 import glob
 import json
@@ -112,7 +113,7 @@ MESSAGE_MAX = 2000  # a rejection's message, as the hub admits it
 # A listing of the log directory (HubLog.own_paths) is kept once the directory
 # held still RACY_NS before it.
 RACY_NS = 1_000_000_000
-# A writer file's index (indexed_read): a checkpoint at the first line UPLOAD_MARK or more past the
+# A writer file's index (UploadIndex): a checkpoint at the first line UPLOAD_MARK or more past the
 # last, and the file's first bytes and its last line before the indexed end (at most UPLOAD_GUARD of it: it names its
 # writer and seq) checked when it grew.
 UPLOAD_MARK = 64 * 1024
@@ -322,42 +323,57 @@ def append_verbatim(project, e, spent=(), same=same_uncoded, indexes=None, stats
     was refused there (a tombstone: nothing is ever appended at it, whatever
     arrives); "gap"
     when seq is not one past the last (carried past the writer's `spent`
-    positions). `indexes` and `stats` (a HubLog's): the event held at a
-    position the file has is looked for from the latest checkpoint before
-    which every seq is below it (indexed_read), not from the file's start,
-    so an echo of an own event does not read the writer's history under
-    its lock."""
+    positions). With a HubLog's indexes, even a replay from the beginning
+    reads only through the event sought (UploadIndex.event_at)."""
     if e["seq"] in spent:
         return "spent"
-    if e["kind"] in sminos.LIFECYCLE:
-        sminos.forget_view(project.id)
-    path = sminos.writer_path(project, e["writer"])
-    with sminos.flocked(os.path.join(os.path.dirname(path), ".sync.lock"), exclusive=False), \
-            sminos.flocked(path + ".lock"):
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "r+b") as f:
-            last = sminos._last_seq(f)
-            if e["seq"] > frontier(last, spent) + 1:
-                return "gap"
-            if e["seq"] <= last:
-                if indexes is None:
-                    f.seek(0)
-                    data = f.read()
-                else:
-                    data = indexed_read(indexes, stats, path, f, lambda idx: idx.from_at(e["seq"]))[0]
-                for line in data.decode("utf-8", "replace").split("\n"):
-                    x = sminos.parse_event(line) if line.strip() else None
-                    if x and x["seq"] == e["seq"]:
-                        return "present" if same(x, e) else "conflict"
-                return "conflict"
-            end = f.seek(0, os.SEEK_END)
-            if end:
-                f.seek(end - 1)
-                if f.read(1) != b"\n":
-                    f.write(b"\n")
-            f.write((json.dumps(e, ensure_ascii=False) + "\n").encode("utf-8"))
-    sminos.poked(path)   # `daemon run` delivers what an import owes its members (the events spec's M4)
-    return "appended"
+    with writer_run(project, e["writer"], same, indexes, stats) as put:
+        return put(e, spent)
+
+
+@contextmanager
+def writer_run(project, writer, same, indexes, stats):
+    """One lock and one look at the tail for consecutive unspent events
+    of one writer. Flush each append before counting it (and before another
+    lookup can read it); the daemon need only be poked once, after unlock."""
+    path = sminos.writer_path(project, writer)
+    appended = False
+
+    def put(e, spent):
+        nonlocal last, appended
+        if e["kind"] in sminos.LIFECYCLE:
+            sminos.forget_view(project.id)
+        seq = e["seq"]
+        if seq <= last:
+            if indexes is None:
+                f.seek(0)
+                held = next((x for x in map(sminos.parse_event, f.read().decode("utf-8", "replace").split("\n"))
+                             if x and x["seq"] == seq), None)
+            else:
+                with checked_index(indexes, stats, path, f) as idx:
+                    held = idx.event_at(f, seq, stats)
+            return "present" if held and same(held, e) else "conflict"
+        if seq > frontier(last, spent) + 1:
+            return "gap"
+        end = f.seek(0, os.SEEK_END)
+        if end and not appended:
+            f.seek(end - 1)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write((json.dumps(e, ensure_ascii=False) + "\n").encode("utf-8"))
+        f.flush()
+        last, appended = seq, True
+        return "appended"
+
+    try:
+        with sminos.writer_locks(path):
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "r+b") as f:
+                last = sminos._last_seq(f)
+                yield put
+    finally:
+        if appended:
+            sminos.poked(path)
 
 
 def read_events(path):
@@ -369,53 +385,98 @@ def read_events(path):
 
 
 class UploadIndex:
-    """One writer file's checkpoints as indexed_read last read it:
-    its stat key and birth time, the offset through its last newline
-    (`end`) and the highest seq before it (`top`), its first bytes and
-    the line before `end` (`guard`), and line starts `offs` with the highest
-    seq before each (`tops`, never falling; the first is the file's start,
-    before any event)."""
-    __slots__ = ("key", "born", "end", "top", "head", "guard", "offs", "tops")
+    """Sparse checkpoints through the last complete line read (end).
+    Each records a line start and the highest seq anywhere before it,
+    counting both readers' interpretations of a carriage return. The end
+    and the last successful lookup are also checkpoints, so a replay in
+    order can continue at the very next line. Only an event out of order
+    across a checkpoint needs a separate offset (late): otherwise we'd
+    have to scan to EOF to distinguish it from a hole."""
+    __slots__ = ("key", "born", "end", "top", "head", "guard", "offs", "tops", "cursor", "late")
 
     def __init__(self, key, born):
         self.key, self.born, self.end, self.top, self.head, self.guard = key, born, 0, NO_SEQ, b"", b""
         self.offs, self.tops = [0], [NO_SEQ]
+        self.cursor = (0, NO_SEQ)
+        self.late = {}
 
     def from_past(self, sent):
         """Where a read of the events past `sent` begins: the latest
         checkpoint before which every seq is at most `sent`."""
         return self.end if self.top <= sent else self.offs[bisect.bisect_right(self.tops, sent) - 1]
 
-    def from_at(self, seq):
-        """Where a read for the first event at `seq` begins: the latest
-        checkpoint before which every seq is below it."""
-        return self.end if self.top < seq else self.offs[bisect.bisect_left(self.tops, seq) - 1]
+    def add(self, raw, e, high):
+        """Extend by one newline-terminated line, never a torn tail."""
+        if self.end >= self.offs[-1] + UPLOAD_MARK:
+            self.offs.append(self.end)
+            self.tops.append(self.top)
+        if e and e["seq"] <= self.tops[-1]:
+            self.late.setdefault(e["seq"], self.end)
+        if len(self.head) < UPLOAD_HEAD:
+            self.head = (self.head + raw)[:UPLOAD_HEAD]
+        self.guard = raw[-UPLOAD_GUARD:]
+        self.end += len(raw)
+        self.top = max(self.top, high)
+
+    def lines(self, f, start, stats):
+        """Yield the two readings of each byte line: intake splits on LF
+        alone, uploads take universal newlines. Index new lines as we go."""
+        f.seek(start)
+        at = start
+        for raw in f:
+            stats["bytes"] += len(raw)
+            e = sminos.parse_event(raw.decode("utf-8", "replace")) if raw.strip() else None
+            high = e["seq"] if e else NO_SEQ
+            if b"\r" in raw:
+                upload = [x for _, x in sminos.parse_lines_at(raw)]
+                for x in upload:
+                    high = max(high, x["seq"])
+            else:
+                upload = (e,) if e else ()
+            if at == self.end and raw.endswith(b"\n"):
+                self.add(raw, e, high)
+            at += len(raw)
+            yield at, e, upload
+
+    def event_at(self, f, seq, stats):
+        """Start where every earlier seq is strictly lower, stop at the
+        first match. A higher seq alone isn't proof of absence: a file
+        can hold events out of order, even two copies at one position."""
+        if self.top >= seq:
+            i = bisect.bisect_left(self.tops, seq) - 1
+            start, top = self.offs[i], self.tops[i]
+            stop = self.offs[i + 1] if i + 1 < len(self.offs) else self.end
+            if start < self.cursor[0] < stop and self.cursor[1] < seq:
+                start, top = self.cursor
+            for at, e, _ in self.lines(f, start, stats):
+                if e:
+                    top = max(top, e["seq"])
+                    if e["seq"] == seq:
+                        self.cursor = at, top
+                        return e
+                if at == stop:
+                    break
+        # Past that block every checkpoint's high is at least seq. A
+        # match there is in late; otherwise only the unindexed tail can
+        # hold it. A torn last line can match but never advances the index.
+        for _, e, _ in self.lines(f, self.late.get(seq, self.end), stats):
+            if e and e["seq"] == seq:
+                return e
+        return None
 
 
 NO_SEQ = float("-inf")   # the highest seq before the first event
-INDEXES_MAX = 256        # a HubLog's indexes (most recently read kept): the own writers that owe, and echoes
+INDEXES_MAX = 256        # a HubLog's indexes (most recently read kept): uploads and intake
 
 
-def indexed_read(indexes, stats, path, f, start_of):
-    """(the bytes of the open writer file `f` from the offset `start_of`
-    picks in its UploadIndex, that offset). The index, `indexes[path]`, is
-    checked first and a fresh one taken (a read from the file's start) when
-    it does not hold: when it is new, when the file's inode or birth time
-    (where the system keeps one), its first bytes or its last line before
-    the indexed end moved, when it is shorter than when read, or when its
-    size is the same under another stat key (a rewrite in place). Writers
-    only append (sminos._append, append_verbatim): a rewrite in place that
-    also grew between two reads and kept both guards (the same event at
-    the same offset), or kept the stat key, is not seen, as the member
-    layer's cursors do not see it (sminos_members). Then it is extended
-    over the whole lines read past its end, a checkpoint at the first line
-    UPLOAD_MARK or more past the last, so a read from below the indexed end
-    reads at most that much and a line before what it is for; a last line
-    with no newline is never indexed. A checkpoint's highest seq is over
-    the events both of the file's readers take (sminos.parse_lines_at, with
-    universal newlines, and append_verbatim's, split at newlines alone).
-    `stats` counts the bytes read and the whole reads. OSError as a read
-    raises it, the index dropped."""
+@contextmanager
+def checked_index(indexes, stats, path, f):
+    """Check the index before either reader uses it. Start afresh on
+    replacement, shrink, same-size rewrite, or growth that moved the
+    first bytes or the line before the indexed end. Writers only append:
+    as in sminos_members, a rewrite that also grew between reads and
+    kept both guards, or kept the stat key, is not seen. A read error
+    drops the index."""
     idx = indexes.get(path)
     read = 0
     try:
@@ -437,46 +498,17 @@ def indexed_read(indexes, stats, path, f, start_of):
         if idx is None:
             idx = UploadIndex(key, born)
             stats["whole"] += 1
-        start = start_of(idx)
-        f.seek(start)
-        data = f.read()
-        read += len(data)
+        yield idx
     except OSError:
         indexes.pop(path, None)
         raise
     finally:
         stats["bytes"] += read
-    done = start + data.rfind(b"\n") + 1 if b"\n" in data else idx.end
-    if done > idx.end:
-        new = data[idx.end - start:done - start]
-        seqs = [(at, e["seq"]) for at, e in sminos.parse_lines_at(new, idx.end)]
-        if b"\r" in new:
-            # A line holding a `\r` may be read otherwise by a reader that splits at newlines alone.
-            at = idx.end
-            for raw in new.split(b"\n")[:-1]:
-                if b"\r" in raw:
-                    e = sminos.parse_event(raw.decode("utf-8", "replace"))
-                    if e is not None:
-                        seqs.append((at, e["seq"]))
-                at += len(raw) + 1
-            seqs.sort(key=lambda x: x[0])
-        top = idx.top
-        for at, seq in seqs:
-            if at >= idx.offs[-1] + UPLOAD_MARK:
-                idx.offs.append(at)
-                idx.tops.append(top)
-            if seq > top:
-                top = seq
-        if len(idx.head) < UPLOAD_HEAD:
-            idx.head = (idx.head + new)[:UPLOAD_HEAD]
-        idx.guard = new[new.rfind(b"\n", 0, len(new) - 1) + 1:][-UPLOAD_GUARD:]
-        idx.end, idx.top = done, top
     idx.key, idx.born = key, born
     indexes.pop(path, None)
     indexes[path] = idx
     while len(indexes) > INDEXES_MAX:
         del indexes[next(iter(indexes))]
-    return data, start
 
 
 def writer_and_last(path):
@@ -571,10 +603,10 @@ class HubLog:
         #                       host pass last walked it (Link.host_pass)
         self.own_names = None  # (machine, machine_identity() it was built from, the own names): is_own's
         self.host_listing = None  # ((host store dir, its inode, mtime_ns, ctime_ns), its writer files): host_paths
-        self.indexes = {}    # writer file → its UploadIndex (indexed_read: events_past, append_verbatim), kept while
-        #                      the file only grows and is one of the own writers' (uploads drops the rest), most
-        #                      recently read last, at most INDEXES_MAX
-        self.read_stats = {"bytes": 0, "whole": 0}   # what indexed_read read: its flatness tests count it
+        # Both own and remote files: an upload pass between inbound frames
+        # must not discard the checkpoints of a replay in progress.
+        self.indexes = {}    # path → UploadIndex, most recent last, at most INDEXES_MAX
+        self.read_stats = {"bytes": 0, "whole": 0}
         self.reset()
 
     def reset(self):
@@ -1359,9 +1391,6 @@ class HubLog:
         # goes first: the hub judges a notice against its registry as it stood before the batch, so the snapshot
         # of the change it announces must never go up in an earlier one (sminos_visibility).
         own = self.writers(own=True)
-        if len(self.indexes) > len(own):
-            listed = {path for _, path in own.values()}
-            self.indexes = {path: idx for path, idx in self.indexes.items() if path in listed}
         notices = {held[2] for held in self.files.values() if held[4] == "unlisted"}
         for writer, (last, path) in sorted(own.items(), key=lambda kv: (kv[0] not in notices, kv[0])):
             if not self.own(writer):
@@ -1408,17 +1437,18 @@ class HubLog:
         file's order: what [e for e in read_events(path) if e["seq"] > sent]
         gives, [] for a file that cannot be read, as read_events gives it.
         Read from the latest of the file's checkpoints before which no
-        event's seq is past `sent` (indexed_read): exact by construction, so
+        event's seq is past `sent` (UploadIndex): exact by construction, so
         the draw that follows an append reads what was appended, not the
         writer's history. A last line with no newline is parsed as
         read_events takes it."""
         try:
             with open(path, "rb") as f:
-                data, start = indexed_read(self.indexes, self.read_stats, path, f, lambda idx: idx.from_past(sent))
+                with checked_index(self.indexes, self.read_stats, path, f) as idx:
+                    return [e for _, _, events in idx.lines(f, idx.from_past(sent), self.read_stats)
+                            for e in events if e["seq"] > sent]
         except OSError:
             self.indexes.pop(path, None)
             return []
-        return [e for _, e in sminos.parse_lines_at(data, start) if e["seq"] > sent]
 
     def owes_upload(self):
         """Whether an own writer holds an event past what was sent, told by
@@ -1518,42 +1548,56 @@ class HubLog:
             return 0, []
         appended, out, spent = 0, [], self.spent()
         newly, conflicts = {}, self.conflicts()
-        for raw in events:
-            # What a rejection names is the event, not its wrapper.
-            named, verified, reason, why = unwrapped(raw)
-            if reason is None:
-                reason, why = refusal(self.project, named)
-            e = named
-            if reason is None:
-                # JSON's 3.0 is the number 3; the log's readers take an int.
-                e = {**e, "seq": int(e["seq"]), "verified": verified}
-            if reason is None:
-                outcome = append_verbatim(self.project, e, spent.get(e["writer"], set()) | newly.get(e["writer"], set()),
-                                          self.same, self.indexes, self.read_stats)
-                if outcome == "appended":
-                    appended += 1
-                    if kept is not None:
-                        kept.append(e)
-                elif outcome == "gap":
-                    log("held back %s in %s: its seq is not one past the writer's last (the hub sends what is "
-                        "missing at the next hello)" % (position(e), self.project.name))
-                elif outcome == "present" and conflicts.get(e["writer"]) == e["seq"] and self.is_own(e["writer"]):
-                    self.resolved(e["writer"], e["seq"])
-                elif outcome == "conflict":
-                    reason, why = CONFLICT_REASON, "%s:%d holds another event here" % (e["writer"], e["seq"])
-                elif outcome == "spent":
-                    reason, why = CONFLICT_REASON, "%s:%d was refused here before: nothing is appended there" % (
-                        e["writer"], e["seq"])
-            if reason is None:
-                continue
-            log("refused %s in %s: %s" % (position(named), self.project.name, why))
-            out.append(rejected(self.project.id, named, reason, why))
-            if isinstance(named, dict) and isinstance(named.get("writer"), str) and codes.is_log_seq(named.get("seq")):
-                if self.allocated_here(named["writer"]):
-                    if self.spend_own(named["writer"], int(named["seq"])):
+        with ExitStack() as run:
+            writer = None
+            for raw in events:
+                # What a rejection names is the event, not its wrapper.
+                named, verified, reason, why = unwrapped(raw)
+                if reason is None:
+                    reason, why = refusal(self.project, named)
+                e = named
+                if reason is None:
+                    # JSON's 3.0 is the number 3; the log's readers take an int.
+                    e = {**e, "seq": int(e["seq"]), "verified": verified}
+                if reason is None:
+                    w = e["writer"]
+                    if writer != w:
+                        run.close()
+                        writer = None
+                        positions = spent.get(w, set()) | newly.get(w, set())
+                    if e["seq"] in positions:
+                        outcome = "spent"
+                    else:
+                        if writer is None:
+                            put = run.enter_context(writer_run(self.project, w, self.same, self.indexes, self.read_stats))
+                            writer = w
+                        outcome = put(e, positions)
+                    if outcome == "appended":
+                        appended += 1
+                        if kept is not None:
+                            kept.append(e)
+                    elif outcome == "gap":
+                        log("held back %s in %s: its seq is not one past the writer's last (the hub sends what is "
+                            "missing at the next hello)" % (position(e), self.project.name))
+                    elif outcome == "present" and conflicts.get(e["writer"]) == e["seq"] and self.is_own(e["writer"]):
+                        self.resolved(e["writer"], e["seq"])
+                    elif outcome == "conflict":
+                        reason, why = CONFLICT_REASON, "%s:%d holds another event here" % (e["writer"], e["seq"])
+                    elif outcome == "spent":
+                        reason, why = CONFLICT_REASON, "%s:%d was refused here before: nothing is appended there" % (
+                            e["writer"], e["seq"])
+                if reason is None:
+                    continue
+                run.close()   # spend_own takes the writer lock itself; the next event sees newly spent positions
+                writer = None
+                log("refused %s in %s: %s" % (position(named), self.project.name, why))
+                out.append(rejected(self.project.id, named, reason, why))
+                if isinstance(named, dict) and isinstance(named.get("writer"), str) and codes.is_log_seq(named.get("seq")):
+                    if self.allocated_here(named["writer"]):
+                        if self.spend_own(named["writer"], int(named["seq"])):
+                            newly.setdefault(named["writer"], set()).add(int(named["seq"]))
+                    else:
                         newly.setdefault(named["writer"], set()).add(int(named["seq"]))
-                else:
-                    newly.setdefault(named["writer"], set()).add(int(named["seq"]))
         if out:
             d = self.state()
             held = d.get("spent") if isinstance(d.get("spent"), dict) else {}
