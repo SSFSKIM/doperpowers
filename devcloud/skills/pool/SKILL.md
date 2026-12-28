@@ -66,6 +66,9 @@ machine, there is none for you to use; run the work as you did before.
 - **A fault or a hang on an NVIDIA card** ends the job whose program caused it, and its
   last line says so. The others on the card go on, so a program that has not run
   clean before needs no card to itself.
+- **The disk is shared too.** When one is all but full, the job with the most files there
+  ends: for good where it holds more than 25 GB, else to run again. Two whole builds and
+  their archives in one checkout come to that.
 - What a job leaves outside its outputs may be gone: name what you need with
   `--out <path>` and fetch it with `devcloud get <id>`.
 

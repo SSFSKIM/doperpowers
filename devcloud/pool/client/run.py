@@ -481,6 +481,11 @@ def outcome(job):
     if kind == "machine-memory":
         return f"ended because its machine had no memory left, though it stayed within its own {number(needs.get('gb'))} GB: others " \
                "there took it. Run it again"
+    if kind == "disk":
+        return f"ended with {number(end.get('disk_gb'))} GB of files when its machine's disk was all but full: have it delete what it no longer needs, " \
+               "such as a second build or an archive, and run it again"
+    if kind == "disk-room":
+        return "ended because its machine's disk was all but full"
     if kind == "limit":
         return f"ended at its limit of {span(job.get('limit_s') or 0)}; run it again with a longer --limit"
     if kind == "room":

@@ -33,7 +33,7 @@ def _took(job, now):
 def _state(job):
     if job["state"] in OVER:
         end = job.get("end") or {}
-        return outcome(job) if end.get("why") == "exit" else {"memory": "over memory", "machine-memory": "no memory", "limit": "over limit"}.get(
+        return outcome(job) if end.get("why") == "exit" else {"memory": "over memory", "machine-memory": "no memory", "disk": "disk full", "disk-room": "disk full", "limit": "over limit"}.get(
             end.get("why"), "cancelled" if job["state"] == "cancelled" else "lost")
     return "unknown" if job.get("unknown") else "waits" if job["state"] == "queued" else "starts" \
         if job["state"] == "granted" else "runs"
