@@ -638,26 +638,38 @@ class Unseen(unittest.TestCase):
                 self.assertEqual(["go on" in t for t in parts.gate._unanswered("s")], [True] * told)
 
     def test_the_module_is_told_so_each_time_and_only_then(self):
-        def said(session, op, body, wait_ms):
-            asked.append(body)
-            if body.get("unwritten") and kept:   # what the engine kept back reaches the disk
-                with open(path, "a") as f:
-                    f.write(json.dumps({"uuid": "u1", **kept.pop()}) + "\n")
-            return {"loops": [{"id": "a1", "state": "unknown"}, {"id": "main", "state": "idle" if body.get("mainOver") else "unknown"}]}
+        line = {"type": "system", "subtype": "informational", "content": "sminos: this session is being moved to bee, and is held until then."}
 
-        def main():
-            return next(v["state"] for v in R._asked("s", "move-state", {"move": "op"})["loops"] if v["id"] == "main")
-        plain, over, drawn = {"move": "op"}, {"move": "op", "mainOver": True}, {"move": "op", "unwritten": True}
-        for kept, state, first, later in (([], "idle", [plain, drawn, over], [over]), (list(self.PROMPT), "unknown", [plain, drawn], [plain])):
-            asked, path = [], self.path(self.TOLD + self.RELOAD)
-            with self.subTest(state), mock.patch.object(R, "ask", said), mock.patch.object(R, "_transcript", lambda s, path=path: path), \
-                    mock.patch.object(R, "DRAWN_S", 0.1), mock.patch.dict(R._UNSEEN, clear=True):
-                self.assertEqual((main(), asked), (state, first))
-                asked.clear()
-                self.assertEqual((main(), asked), (state, later))
-                with open(path, "a") as f:
-                    f.write(json.dumps({"uuid": "u2", **self.PROMPT[0]}) + "\n")
-                self.assertEqual(main(), "unknown", "what came since counts")
+        def said(session, op, body, wait_ms):
+            asked.append({k: v for k, v in body.items() if k != "move"})
+            if body.get("unwritten") and draws:   # what the engine kept back reaches the disk, and the line after it
+                self.add(path, [*kept, line])
+                kept.clear()
+            return {"since": hold[0], "loops": [{"id": "a1", "state": "unknown"}, {"id": "main", "state": "idle" if body.get("mainOver") else "unknown"}]}
+
+        def main(op="move-state", **body):
+            asked.clear()
+            got = R._asked("s", op, {"move": "op", **body})
+            return next(v["state"] for v in got["loops"] if v["id"] == "main"), list(asked)
+        drawn, over = {"unwritten": True}, {"mainOver": True}
+        asked, kept, draws, hold, path = [], [], True, [5], self.path(self.TOLD + self.RELOAD)
+        with mock.patch.object(R, "ask", said), mock.patch.object(R, "_transcript", lambda s: path), mock.patch.object(R, "DRAWN_S", 0.1), \
+                mock.patch.dict(R._DRAWN, clear=True):
+            self.assertEqual(main("move-who"), ("idle", [{}, over]), "nothing is held yet, and nothing written for it")
+            draws = False
+            self.assertEqual(main(), ("unknown", [{}, drawn]), "the engine wrote nothing")
+            self.add(path, [{"type": "queue-operation"}])
+            self.assertEqual(main(), ("unknown", [{}, drawn]), "or something else")
+            draws = True
+            self.assertEqual(main(), ("idle", [{}, drawn, over]))
+            self.assertEqual(main(sealMs=9), ("idle", [{"sealMs": 9}, {"sealMs": 9, **over}]))
+            hold[0], kept = 6, list(self.PROMPT)
+            self.assertEqual(main(), ("unknown", [{}, drawn]), "let go and held again: a prompt came, which the engine kept back")
+            self.assertEqual(main(), ("unknown", [{}]))
+
+    def add(self, path, rows):
+        with open(path, "a") as f:
+            f.writelines(json.dumps({"uuid": str(uuid.uuid4()), **r}) + "\n" for r in rows)
 
 
 class AnothersPid(unittest.TestCase):
