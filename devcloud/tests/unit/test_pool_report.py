@@ -389,6 +389,23 @@ class Told(Record):
             told.report(SimpleNamespace(call=call), cli.parser().parse_args(["report", *args]))
         return printed.call_args[0][0]
 
+    def test_the_agents_hosts_are_told_beside_the_pool(self):
+        self.machine("one")
+        self.billed("one", 0, 10 * H)
+        hetzner = dict(on=.3, off=.3, currency="EUR", stops=False, hourly=True)
+        for name, start, end, price in (("dc-a", 0, None, USD), ("dc-b", 2 * H, 3.5 * H, hetzner), ("dc-c", 0, None, {})):
+            self.put("host_spans", account="a", name=name, made=T0 + int(start), since=T0 + start, until=None if end is None else T0 + end,
+                     about=dict(type="t", owner="abc123" if name == "dc-a" else None), price=price, **{"is": "on"})
+        for start, end, on in ((2, 2.25, "on"), (2.25, 2.5, "off"), (2.5, None, "on")):      # switched, and still there: no hour of it is rounded up
+            self.put("host_spans", account="a", name="dc-d", made=T0 + 2 * H, since=T0 + start * H, until=end and T0 + end * H, about=dict(type="t", owner=None), price=hetzner, **{"is": on})
+        self.assertEqual(next(h["cost"] for h in self.report(end=3 * H)["hosts"] if h["name"] == "dc-d"), {"EUR": .3})
+        self.store.db.execute("DELETE FROM host_spans WHERE name='dc-d'")
+        for args in ((), ("--brief",)):
+            text = self.text("--since", "1d", *args)
+            self.assertIn("agents' hosts, beside that: $48.00 and €0.60 for 3 machines:\n    dc-a (by abc123): $48.00, 1d on\n"
+                          "    dc-b: €0.60, 1h30m on, gone since\n    dc-c: not known, 1d on\n", text + "\n")
+            self.assertIn("$20.00 in the 1d", text)
+
     def test_what_a_person_reads(self):
         self.machine("one", on=[(0, 10 * H)], people=1)
         self.machine("desk", on=[(0, 10 * H)], cloud=False)

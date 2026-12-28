@@ -13,9 +13,10 @@ import urllib.parse
 
 import _path  # noqa: F401
 from pool import wire
-from pool.coord import boot
+from pool.coord import boot, hosts
 from pool.coord.cloud import No, Seen
 from pool.coord.clouds import Clouds
+from pool.coord.report import report
 from pool.coord.server import Server
 from pool.coord.store import Store
 from test_pool_coord import Pool, attempt, ended
@@ -99,6 +100,77 @@ class Fleet(Pool):
         self.assertEqual((m["power"]["is"], self.states(job)), ("on", ["granted"]))
         [g] = self.wait(m["name"])["grants"]
         return m["name"], g
+
+
+class Hosts(Fleet):
+    """Agents' hosts in the pool's accounts, which the VM driver makes and ends."""
+
+    def host(self, name, made, power="on", **labels):
+        self.cloud.machines[name] = Seen(name, "here", power, {"devcloud": "vm", "devcloud-creator": "abc123", "devcloud-lifetime": "keep"} | labels, made, made, False, "h", None, 50)
+
+    def lines(self):
+        return [(r["name"], r["since"], r["until"], r["is"]) for r in self.store._run("SELECT * FROM host_spans ORDER BY since,name")]
+
+    def look(self):
+        self.now += 60
+        self.clouds.step("a")
+
+    def test_they_are_listed_and_priced_and_never_touched(self):
+        begin = self.now
+        self.host("dc-one", int(begin) - 7200)
+        self.host("dc-off", int(begin) - 7200, "off", **{"devcloud-expires": "2000000000"})
+        self.look()
+        self.assertEqual(self.lines(), [("dc-one", int(begin) - 7200, None, "on"), ("dc-off", begin + 60, None, "off")])
+        off, one = hosts.listed(self.store)
+        self.assertEqual((one["owner"], one["type"], one["is"], one["price"]["on"], one["expires"], off["expires"]), ("abc123", "h", "on", 1.5, None, 2000000000))
+        self.host("dc-one", int(begin) - 7200, **{"devcloud-creator": "def456"})        # handed to another thread
+        self.look()
+        self.assertEqual([h["owner"] for h in hosts.listed(self.store)], ["abc123", "def456"])
+        self.cloud.machines["dc-one"].power = "off"
+        self.look()
+        self.cloud.machines["dc-one"].power, self.cloud.machines["dc-one"].started = "on", int(begin)
+        self.look()
+        with mock.patch.object(self.cloud, "list", side_effect=OSError), mock.patch("builtins.print"):
+            self.look()                                 # not known is not gone
+        self.assertEqual(len(hosts.listed(self.store)), 2)
+        del self.cloud.machines["dc-one"]
+        self.look()
+        self.assertEqual([line[1:] for line in self.lines() if line[0] == "dc-one"], [
+            (int(begin) - 7200, begin + 180, "on"), (begin + 180, begin + 240, "off"), (begin + 240, begin + 360, "on")])
+        self.assertEqual(([h["name"] for h in hosts.listed(self.store)], self.cloud.asked, [m["name"] for m in self.store.machines() if m["state"] != "gone"]),
+                         (["dc-off"], [], []))
+
+    def test_a_new_price_is_none_of_the_past_and_an_account_that_goes_is_no_longer_looked_at(self):
+        self.now = 1_800_003_600.0
+        self.host("dc-one", int(self.now))
+        self.cloud.price = lambda *a: None
+        self.look()
+        for price in (1.0, 2.0):
+            self.cloud.price = lambda *a: dict(on=price, off=0, currency="EUR")
+            self.look()
+            self.now += 3480
+            self.look()
+        found = report(self.store, self.now - 7200, self.now)["hosts"][0]
+        self.assertEqual((found["on_h"], found["cost"]), (2, {"EUR": 2.9833}))        # the new one from the look that found it
+        self.clouds.set(dict(ssh_keys=[], tailnet="s", accounts=[], kinds=[]))
+        self.assertEqual(hosts.listed(self.store), [])
+        hosts.seen(self.store, "a", self.cloud.list("devcloud", "vm"), {})      # asked before that
+        self.assertEqual(hosts.listed(self.store), [])
+
+    def test_what_they_cost_is_told_beside_the_pool(self):
+        self.now = 1_800_003_600.0
+        self.host("dc-one", int(self.now) - 7200)
+        self.look()
+        self.now += 3600
+        del self.cloud.machines["dc-one"]
+        self.look()
+        found = report(self.store, self.now - 3720, self.now)
+        self.assertEqual((found["cost"], len(found["hosts"])), ({}, 1))
+        h = found["hosts"][0]
+        self.assertEqual((h["name"], h["owner"], h["on_h"], h["cost"], h["gone"]), ("dc-one", "abc123", 1.0333, {"USD": 1.55}, False))
+        self.now += 3600
+        self.assertTrue(report(self.store, self.now - 7200, self.now)["hosts"][0]["gone"])
+        self.assertEqual(report(self.store, self.now - 1800, self.now)["hosts"], [])
 
 
 class Life(Fleet):
@@ -698,6 +770,10 @@ class Outputs(Fleet):
         needs = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         with self.store._tx():
             self.store._run("DELETE FROM keeps WHERE path!='tree'")
+        self.now += 13 * 3600
+        with self.store._tx():
+            self.store._run("DELETE FROM keeps WHERE path!='tree'")
+            self.store._run("UPDATE keeps SET until=?", self.now + 3600)
         self.assertEqual(self.store.evicted(1 << 40), [])       # one is a job's that may run again, somebody asked for the other
         self.store.cancel(needs)
         self.assertEqual(self.store.evicted(1 << 40), [(g["job"], "build/a b")])
@@ -711,7 +787,7 @@ class Outputs(Fleet):
         end |= dict(outputs=[], not_kept={"build/a b": promise, "tree": promise})
         self.go(10, end)
         put = f"/v1/runner/output?job={g['job']}&attempt=1&path=tree&mode=755&tar=0&until={self.now + 9e5}"
-        self.assertEqual(self.ask("POST", put, os.urandom(1 << 20), token)[0], 200)
+        self.assertEqual(self.ask("POST", put, os.urandom(4 << 20), token)[0], 200)
         with self.store._tx():
             self.store._run("UPDATE kept SET until=?", self.now + 9e5)
         self.now += 11 * 3600
@@ -724,7 +800,7 @@ class Outputs(Fleet):
         self.assertEqual(self.store.evicted(1), [])
         self.now += 11 * 3600
         self.assertEqual(self.store.evicted(1), [(g["job"], "tree")])
-        with self.assertRaisesRegex(wire.WireError, "2999.* went before"):
+        with self.assertRaisesRegex(wire.WireError, "2999.* not there any more"):
             self.store.ticket(g["job"], "tree")
 
     def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):

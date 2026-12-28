@@ -5,7 +5,7 @@ import sys
 import time
 
 from .. import wire
-from .common import REFUSED, ClientError, clock, number, seconds, session, short, span, table
+from .common import REFUSED, ClientError, clock, money, number, seconds, session, short, span, table
 from .link import refusal, unreachable
 from .run import OVER, Follow, account, follow, outcome, say, standing, why
 
@@ -193,18 +193,40 @@ def machines(link, args):
         found = [one(found, args.name)]
     if args.json:
         return dump(found)
-    if not found:
-        say("no machines; add one: devcloud add <ssh target> --name <name> --projects <owner/repo|all>")
-        return None
-    now = time.time()
+    now, agents = time.time(), []
     if not args.name:
         found = [machine for machine in found if machine.get("state") != "gone"]
+        agents = hosts(link)
+    if not found:
+        say("no machines; add one: devcloud add <ssh target> --name <name> --projects <owner/repo|all>")
     rows = [("machine", "is", "load", "memory", "gpu", "disk", "jobs", "projects")]
     for machine in found:
         running, may = len(machine.get("running") or []) + len(machine.get("granted") or []), machine.get("projects")
         rows.append((*_machine(machine, now), str(running), "all" if may in ("all", ["*"]) else " ".join(may or ["none"])))
-    print(table(rows), end="")
+    if found:
+        print(table(rows) + "\n" * bool(agents), end="")
+    if agents:
+        print(table([("agents' host", "is", "type", "an hour", "made", "ends", "by"), *(_host(host, now) for host in agents)]), end="")
     return None
+
+
+def hosts(link):
+    """The machines that agents live on (`devcloud vm`), which take no jobs. An older coordinator knows of none."""
+    try:
+        return json.loads(link.ask("GET", "/v1/hosts")[1])
+    except wire.WireError as error:
+        if error.status == 404:
+            return []
+        raise refusal(error) from None
+    except wire.Unreachable as error:
+        raise unreachable(error) from None
+
+
+def _host(host, now):
+    price = host["price"]
+    return (host["name"], "on" if host["is"] == "on" else f"off since {clock(host['since'], now)}", host["type"],
+            money({price["currency"]: price[host["is"]]}) if price.get("on") is not None else "not known",
+            f"{span(now - host['made'])} ago", clock(host["expires"], now) if host["expires"] else "-", host["owner"] or "-")
 
 
 def listed(link):

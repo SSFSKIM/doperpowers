@@ -47,7 +47,7 @@ class Coordinator(http.server.ThreadingHTTPServer):
         self.url = f"http://127.0.0.1:{self.server_address[1]}"
         self.changed = threading.Condition()
         self.jobs, self.logs, self.keys, self.machines, self.outputs = {}, {}, {}, {}, {}
-        self.windows = []
+        self.windows, self.hosts = [], None       # None: a coordinator that knows of no hosts
         self.one = threading.Lock()
         self.cut, self.cut_after, self.asked, self.packs, self.connections = {}, {}, [], [], 0
         self.answer_id_alone = False
@@ -185,6 +185,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             found = [job for job in reversed(server.jobs.values()) if query.get("project") in (None, job["project"])
                      and query.get("state") in (None, job["state"])]
             return self.answer(found[:int(query.get("limit", 100))])
+        if words == ["hosts"] and server.hosts is not None:
+            return self.answer(server.hosts)
         if words == ["machines"]:
             if self.command == "GET":
                 return self.answer(list(server.machines.values()))

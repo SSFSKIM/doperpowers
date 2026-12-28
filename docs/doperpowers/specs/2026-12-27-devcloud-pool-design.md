@@ -1,8 +1,7 @@
 # devcloud pool — jobs go to machines, and the pool grows and shrinks with them
 
-**Baseline.** The design the person approved on 2026-12-26. **Replaces, when its last phase lands,** the machine half of
-`2026-10-21-devcloud-vm-driver-design.md` (one cloud machine per thread); the host image and boot of
-`2026-10-15-devcloud-design.md` stay and become the `agent` role. **[P]** marks a provisional choice execution may
+**Baseline.** The design the person approved on 2026-12-26. The machines agents live on stay with
+`2026-10-21-devcloud-vm-driver-design.md` and `2026-10-15-devcloud-design.md`; the pool lists them and tells what they cost. **[P]** marks a provisional choice execution may
 revise on evidence; anything unmarked under Design binds.
 
 ## Purpose
@@ -55,7 +54,7 @@ until when" is one command. The primitive built is general: any repository's job
       minutes, prepared by two files of its own in `devenv/`. What it lacked was the machines', not the pool's: a newer git and zsh.
 - [ ] Phase 4: the mini and the other projects. The runner works on macOS (devcloud 0.28.0) and the mini takes one-minute jobs beside its own
       line. That line is the longest wait there is (52 jobs, a day and more); more Macs are the person's decision.
-- [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
+- [x] (2026-12-28) Phase 5, as the person chose it: agent hosts stay with `devcloud vm`, and `machines`, `report` and the daily line show them.
 
 ## Terms
 
@@ -83,8 +82,7 @@ The **machine layer** knows machines: registry, cloud providers, create, start, 
   installed ones included, selects its resources by the presence of the key `devcloud`, deletes what outlived a lease, and
   asks GCE to *delete* a reclaimed Spot machine. A worker must be invisible to all of that: it is stopped when reclaimed and
   its disk is kept.
-- An agent host is never a place for pool jobs, and never Spot (`devcloud vm up --spot` and a repository's `spot` go on until
-  phase 5, where the agent role refuses both). A worker never receives the host's seed, configuration or
+- An agent host is never a place for pool jobs, and never Spot unless its owner says so (`devcloud vm up --spot`). A worker never receives the host's seed, configuration or
   credentials.
 - ci-kit's runner pool and the secrets guard are untouched. MAWS's CI on the mini keeps its present precedence.
 
@@ -256,7 +254,7 @@ quotas remain a ceiling. Prepaid services stop at their credit; buying credit an
   alias in code, tests, docs, commits or pull requests.
 - A repository's `devenv/` says how to prepare a machine for it, what to cache and which outputs come back. It never names a
   machine or a kind, so that a repository's file cannot steer spending or pick a machine. (`devenv/host.toml`, which does name
-  a type, belongs to the agent role and goes with phase 5.)
+  a type, is for agent hosts alone.)
 - Live state (up, load, memory, disk, GPU, what runs) comes from runners and the cloud, never from a hand-kept file.
 - The MacBook is listed and takes no jobs.
 
@@ -391,9 +389,11 @@ times out and answers late before a real one.
 ### Phase 4 — The mini and the other projects
 The runner on macOS behind the mini's own rules; other repositories' `devenv/`.
 
-### Phase 5 — Agent hosts on the machine layer
-`devcloud vm` becomes the `agent` role; the old driver goes once nothing it made is left. Migration is additive first: a host
-made by the old driver is served until it is gone.
+### Phase 5 — Agent hosts in the lists and the report
+Agent hosts stay with `devcloud vm`; the coordinator only looks at them, so that one command lists every rented machine and one report has what each cost. The approved
+design had the driver rebuilt on the machine layer. On 28 December the person dropped that: a host is made by hand a few times a
+week, for one agent, with secrets and a lease, and shares with a worker only the calls to the clouds. The rebuild would have replaced a
+driver that works, for no gain in use.
 
 ## Scope boundaries
 

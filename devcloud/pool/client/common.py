@@ -142,3 +142,15 @@ def table(rows, indent=""):
     widths = [max(len(row[n]) for row in rows) for n in range(len(rows[0]) - 1)] if rows else []
     return "".join(indent + "  ".join([*(cell.ljust(width) for cell, width in zip(row, widths)), row[-1]]).rstrip() + "\n"
                    for row in rows)
+
+
+SIGNS = {"USD": "$", "EUR": "€"}
+
+
+def money(cost):
+    """$41.20, or `$41.20 and €3.10`: currencies are not converted. Nothing where no price is known."""
+    said = []
+    for currency, amount in sorted(cost.items(), key=lambda c: -c[1]):
+        amount = f"{amount:,.0f}" if amount >= 1000 else f"{amount:.2f}"
+        said.append(SIGNS[currency] + amount if currency in SIGNS else f"{amount} {currency}")
+    return " and ".join(said)

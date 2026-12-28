@@ -10,7 +10,7 @@ import time
 import traceback
 
 from .. import wire
-from . import boot
+from . import boot, hosts
 from .cloud import No, open_account
 from .fleet import CHANGE, KIND, POOL, fail
 
@@ -37,6 +37,7 @@ class Clouds:
                               for a in self.profile.get("accounts", [])}
         self.store.accounts = frozenset(self.open_accounts)
         self.store.providers = {a["name"]: a["provider"] for a in self.profile.get("accounts", [])}
+        hosts.unseen(self.store)
 
     def set(self, body):
         names = [a["name"] for a in body["accounts"]]
@@ -80,6 +81,11 @@ class Clouds:
                 return self.unclear(account, "listed its machines", error)
             self.listed[account] = self.clock()
             self.store.listed(account, [dataclasses.asdict(s) for s in there])
+            try:
+                there = cloud.list(*hosts.LABEL)
+            except Exception as error:
+                return self.unclear(account, "listed the agents' hosts", error)
+            hosts.seen(self.store, account, there, {s.name: self.price(cloud, s.type, s.place, s.spot, s.disk_gb, None) for s in there})
 
     @staticmethod
     def unclear(account, what, error):

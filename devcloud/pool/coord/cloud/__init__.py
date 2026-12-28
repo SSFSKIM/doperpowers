@@ -58,6 +58,7 @@ class Seen:
     spot: bool
     type: str
     address: Optional[str]
+    disk_gb: Optional[int] = None   # where it is paid for apart from the machine
 
 
 def open_account(provider, secret, vars, state_dir):

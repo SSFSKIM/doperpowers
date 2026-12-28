@@ -37,6 +37,7 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 | `POST /v1/jobs/<id>/cancel` | the `Job` |
 | `POST /v1/jobs/<id>/ticket` `{"path": …}` | `{"url": …, "ticket": …}` for one output on its worker |
 | `GET /v1/top`, `GET /v1/machines` | the pool as it stands; `machines` in short |
+| `GET /v1/hosts` | the machines that agents live on, which are the VM driver's: `[{"name", "account", "type", "place", "spot", "is": "on"\|"off", "since", "made", "expires", "owner", "price"}]` |
 | `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`; `out`: taken out for a time; `gone`: not there any more, no place for a job, refused while one is open there) |
 | `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force, who has it and until when |
 | `POST /v1/projects` `{"project", "pool_toml": <text or null>}` | what stands in for `devenv/pool.toml` in that project's checkouts that have none; a `Grant` carries it as `pool_toml` |
@@ -332,7 +333,7 @@ kind is no longer there works on and goes when idle. An account with machines le
     cloud.price(type, place, spot, disk_gb) -> {"on", "off", "currency"} per hour | None      off: what it costs while stopped
     cloud.STOPS, cloud.BILLED_HOURLY      whether a stopped machine costs less; whether a started hour is paid in full
 
-    Seen {"name", "place", "power": "starting"|"on"|"stopping"|"off"|"suspended", "labels", "made": <unix>, "started": <unix or None>, "spot", "type", "address"}
+    Seen {"name", "place", "power": "starting"|"on"|"stopping"|"off"|"suspended", "labels", "made": <unix>, "started": <unix or None>, "spot", "type", "address", "disk_gb"}
 
 - `No(kind, text)`, with kind `quota`, `unavailable`, `limit` or `invalid`, says that the cloud has refused and nothing of the request will happen. Every other
   exception, `NotKnown` above all, means *not known*, a refusal to read included. A create is `No` only when the cloud says it failed.
@@ -342,6 +343,10 @@ kind is no longer there works on and goes when idle. An account with machines le
 - `start`, `stop` and `delete` of what is so already are no error, and an answer may come before the machine has got there: `get` tells.
 - Before a stop or delete of a machine with `devcloud-pool` of another pool, or of one without labels that the record does not hold as its own, a provider need
   not object: the coordinator checks `get`'s labels first.
+
+**Agents' hosts.** Once a minute `cloud.list("devcloud", "vm")` of each account says which there are (`coord/hosts.py`). The table `host_spans` has a line for each time
+one was on, or off, with its price: `/v1/hosts` lists the open ones and `report` adds them up under `hosts`, beside the pool's sum. Nothing is ever asked of them, and an
+account in the profile without kinds is only looked at. For that its key needs no more than to list instances and read machine types there.
 
 ## A machine's power
 
