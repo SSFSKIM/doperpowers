@@ -311,15 +311,16 @@ class Journal(Home):
 
     def test_an_agent_s_time_counts_until_the_session_is_let_go(self):
         self.new(peer={"machine": "b", "ref": "r", "ssh": "b", "back": "a"}, limit=600)
-        soon, said = time.time() * 1000 + 100_000, []
+        soon, said, now = time.time() * 1000 + 100_000, [], {"since": 1}
         a = W.Source(self.held(), types.SimpleNamespace(rest=types.SimpleNamespace(
-            hold=lambda *x, **k: None, state=lambda s, op: said.pop(0))))
+            hold=lambda *x, **k: dict(now), state=lambda s, op: {**now, **said.pop(0)})))
         a.hold()
         self.addCleanup(a.lease.end)
         said[:] = [{"at_rest": True, "stall_at": soon}, {"at_rest": True, "stall_at": None}, {"at_rest": True, "stall_at": None}]
         self.assertIsNotNone(a.at_rest())
         with mock.patch.dict(W.TIMES, {"stall_left": 200}):
             self.assertIsNone(a.at_rest(), "the agent was ended for it, and no later answer tells of it")
+            now["since"] = 2
             a.hold()
             self.assertIsNotNone(a.at_rest())
 
