@@ -82,7 +82,7 @@ def _when(found):
 
 def _brief(found):
     """What there is to know of a day at a glance: its cost, how much of what was paid for was used, and why each machine was made."""
-    return (_spent(found) + _waiting(found)[:1] if found["machines"] else [f"no machine was on {_when(found)}"]) + _hosts(found)
+    return (_spent(found) + _network(found) + _waiting(found)[:1] if found["machines"] else [f"no machine was on {_when(found)}"]) + _hosts(found)
 
 
 def _spent(found):
@@ -107,6 +107,20 @@ def _spent(found):
     return lines
 
 
+def _worth(copied):
+    return f", about {money({'USD': usd})}" if (usd := copied.get("usd") or 0) >= .01 else ""
+
+
+def _network(found):
+    """What left the machines, which their clouds bill beside them."""
+    sent, copied = found.get("sent") or {}, found.get("copied") or {}
+    if (sent.get("gb") or 0) < 10:
+        return []
+    return [_line(f"network, not in that sum: {number(round(sent['gb']))} GB left the clouds' machines, {money({'USD': sent['usd']})} at the most; "
+                  f"{number(round(copied.get('gb') or 0))} GB of it, about {money({'USD': copied.get('usd') or 0})}, outputs that jobs elsewhere read. Most left "
+                  + ", ".join(f"{m['machine']} ({number(round(m['gb']))} GB)" for m in sent["most"][:3]))]
+
+
 def _hosts(found):
     """The machines that agents live on, which are no part of the pool's sum."""
     hosts, cost = found.get("hosts") or [], {}
@@ -123,7 +137,7 @@ def _pool(found):
     machines = found["machines"]
     if not machines:
         return [f"no machine was on {_when(found)}", *_hosts(found), *_waiting(found), *_wasted(found)]
-    lines = _spent(found) + _hosts(found) + _waiting(found) + _wasted(found)
+    lines = _spent(found) + _network(found) + _hosts(found) + _waiting(found) + _wasted(found)
     rows = [("machine", "on", "with jobs", "cores used", "cost", "without jobs", "switched off")]
     for m in machines[:MACHINES]:
         used, there = m["cores"]
@@ -204,9 +218,9 @@ def _wasted(found):
                            f"for {_h(cards['off_h'])} nothing of theirs was on it (builds, mostly, which need none):"))
         lines += _most(cards["most"], lambda c: f"{c['job']} {short(c['name'], 40)} ({c['by'] or c['project']}): {_h(c['off_h'])} of {_h(c['h'])}", "    ")
     if (copied := found.get("copied")) and copied["gb"] >= 10:
-        lines.append(_line(f"copied: {number(round(copied['gb']))} GB of outputs went from machine to machine for jobs, at $0.02 to $0.12 a GB where it left Google's. "
+        lines.append(_line(f"copied: {number(round(copied['gb']))} GB of outputs went from machine to machine for jobs{_worth(copied)}. "
                            "Name in --after only the files a job reads:"))
-        lines += _most(copied["most"], lambda c: f"{short(c['name'], 40)} ({c['by'] or c['project']}): {number(round(c['gb'], 1))} GB in {_many(c['runs'], 'run')}", "    ")
+        lines += _most(copied["most"], lambda c: f"{short(c['name'], 40)} ({c['by'] or c['project']}): {number(round(c['gb'], 1))} GB in {_many(c['runs'], 'run')}{_worth(c)}", "    ")
     if (compiled := found.get("compiled")) and compiled["asked"]:
         lines.append(_line(f"compiled files: machines asked for {compiled['asked']:,} that they had not compiled themselves; {compiled['had'] / compiled['asked']:.0%} had been "
                            f"by another. {number(round((compiled['out'] + compiled['into']) / 1e9, 1))} GB went to and from their common store"))

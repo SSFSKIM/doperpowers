@@ -139,6 +139,10 @@ def bytes_in(at):
     return sum(os.lstat(os.path.join(place, name)).st_size for place, _, names in os.walk(at) for name in names)
 
 
+def size(at):
+    return bytes_in(at) if at.is_dir() and not at.is_symlink() else at.lstat().st_size
+
+
 class Chunked:
     """A file to write to that sends HTTP chunks."""
 

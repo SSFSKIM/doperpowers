@@ -362,6 +362,22 @@ class Store(unittest.TestCase):
                     r.clear_moved()
                 self.assertEqual(there(), left)
 
+    def test_where_the_cloud_bills_what_leaves_it_large_outputs_stay_until_their_room_is_needed_and_small_ones_are_sent(self):
+        r = self.runner()
+        r.config["disk_wanted_gb"], r.facts["cloud"] = 60, {"name": "google", "network": "n", "zone": "us-west4-a"}
+        for job, ago in ((1, 20), (2, 15), (3, 9), (4, 4), (5, 2)):
+            self.ended(r, job, f"of {job}", ago=ago * 3600)
+        r.keeping = {"1-1": {"of 1"}}
+        size = {"3-1": 1000}
+        left = lambda: [a.job for a in r.attempts.values() if a.outputs]
+        with mock.patch.object(outputs, "bytes_in", lambda at: size.get(at.parent.name, 1 << 30)):
+            for free, after in ((85, [1, 4, 5]), (20, [1, 5])):       # trees could still go, and then not
+                with mock.patch.object(loop.machine, "disk_free", lambda _: free):
+                    r.send_off()
+                self.assertEqual((left(), self.paths()), (after, ["of 3"]))
+        self.assertRegex(r.attempts["2-1"].not_kept["of 2"], "kept for 15 hours, until its machine needed the room")
+        self.assertFalse((r.attempts["2-1"].at / "out").exists())
+
     def test_outputs_that_changed_while_they_were_sent_stay(self):
         r = self.runner()
         a, b = self.ended(r, 1, "one", ago=9 * 3600), self.ended(r, 2, "two", ago=8 * 3600)
