@@ -31,6 +31,7 @@ def cards():
     Raises OSError when nvidia-smi is there and does not answer."""
     if metal():
         registry = _registry()
+        _since(registry)
         return parse_registry(registry, procs.each(procs.gb, _users(registry)), _mac_gb())
     if not shutil.which("nvidia-smi"):
         return []
@@ -62,7 +63,7 @@ def parse_cards(text):
 def shares():
     """{pid: the part of a card's time it uses}, as far as this nvidia-smi can say."""
     if metal():
-        return _since(_registry())
+        return _had             # it came with the cards
     try:
         ran = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -91,6 +92,8 @@ def parse_shares(text):
 def _registry():
     try:
         ran = subprocess.run(["ioreg", "-r", "-l", "-a", "-c", "IOAccelerator"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        if ran.returncode:
+            raise OSError(ran.stderr.decode(errors="replace").strip()[:200] or "ioreg failed")
         return plistlib.loads(ran.stdout) if ran.stdout.strip() else []
     except subprocess.TimeoutExpired:
         raise OSError("ioreg does not answer") from None
@@ -126,19 +129,20 @@ def parse_registry(registry, sizes, gb):
     return found
 
 
-_last = (0.0, {})
+_last, _had = (0.0, {}), {}
 
 
 def _since(registry, now=time.monotonic):
     """What each program had of the card's time since the last look. One that is new is not known yet."""
-    global _last
+    global _last, _had
     spent = {}
     for card in registry:
         for pid, seconds, _ in _clients(card):
             spent[pid] = spent.get(pid, 0.0) + seconds
     (at, before), _last = _last, (now(), spent)
     past = max(_last[0] - at, .1)
-    return {pid: min(1.0, max(0.0, seconds - before[pid]) / past) for pid, seconds in spent.items() if pid in before}
+    _had = {pid: min(1.0, max(0.0, seconds - before[pid]) / past) for pid, seconds in spent.items() if pid in before}
+    return _had
 
 
 def fault(line):

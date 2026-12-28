@@ -1245,7 +1245,7 @@ class Mac(unittest.TestCase):
         self.assertEqual(found, [{"index": 0, "name": "Apple M9", "gb": 64.0, "used_gb": 2.0, "use": 0.4, "programs": {7: 2.0, 9: 0.0}}])
 
     def test_the_time_a_program_had(self):
-        with mock.patch.object(gpu, "_last", (0.0, {})):
+        with mock.patch.object(gpu, "_last", (0.0, {})), mock.patch.object(gpu, "_had", {}):
             self.assertEqual(gpu._since(self.registry((7, 10 ** 9)), lambda: 10.0), {})
             shares = gpu._since(self.registry((7, 10 ** 9), (7, 5 * 10 ** 8), (8, 9 ** 9)), lambda: 12.0)
             self.assertEqual(shares, {7: 0.25})

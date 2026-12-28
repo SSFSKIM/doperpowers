@@ -31,8 +31,11 @@ while now() - last < idle:
     time.sleep(min(10, idle / 4))
     is_, t = busy(), now()
     cores, was, at = (is_ - was) / (t - at), is_, t
-    cards = out("nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits").split()
-    if cores > .5 or any(c.isdigit() and int(c) > 10 for c in cards) or re.search(r"^sshd[^:]*: [^ \[]+@", out("ps", "-eo", "args="), re.M):
+    if sys.platform == "darwin":        # whose screen, if it has one, uses some of it all the time
+        drawn = any(int(c) > 50 for c in re.findall(r'"Device Utilization %"=(\d+)', out("ioreg", "-r", "-d", "1", "-w0", "-c", "IOAccelerator")))
+    else:
+        drawn = any(c.isdigit() and int(c) > 10 for c in out("nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits").split())
+    if cores > .5 or drawn or re.search(r"^sshd[^:]*: [^ \[]+@", out("ps", "-eo", "args="), re.M):
         last = t
 print("nobody used it any more", flush=True)
 '''
@@ -43,6 +46,7 @@ def hold(args):
     idle, most = seconds(args.idle), seconds(args.most)
     asked = parser().parse_args(["run", "--alone", "--once", "--on", args.machine, "--cores", "1", "--gb", "1", "--limit", args.most,
                                  "--name", f"hold {args.machine}", *(["--project", args.project] if args.project else [])])
+    asked.os = None             # the machine's own, whichever it is
     if most < 60 or idle < 60:
         raise ClientError(REFUSED, "a minute is the least for --for and --idle")
     link, job = running.submitted(asked, ["python3", "-c", SCRIPT, str(idle)])

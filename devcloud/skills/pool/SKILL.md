@@ -63,7 +63,7 @@ machine, there is none for you to use; run the work as you did before.
   only jobs that say they end soon.
 - **A job that needs a Mac** says `--os macos`. `--gpu` is Metal there, and the
   card's memory is the machine's own: count it in `--gb`.
-- **A fault or a hang on a card** ends the job whose program caused it, and its
+- **A fault or a hang on an NVIDIA card** ends the job whose program caused it, and its
   last line says so. The others on the card go on, so a program that has not run
   clean before needs no card to itself.
 - What a job leaves outside its outputs may be gone: name what you need with
