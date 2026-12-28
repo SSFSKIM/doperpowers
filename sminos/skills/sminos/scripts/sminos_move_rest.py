@@ -92,24 +92,24 @@ def _asked(session, op, body):
     return got
 
 
+def spoken(mm):
+    """A transcript's rows, last first, without those a slash command left, which are nobody's words to the model: its name and
+    its output, and the empty prompt of one that a plugin ran, with the engine's `local_command` after it (2.1.358)."""
+    ran = False
+    for row, _ in A._rows_back(mm):
+        ran = ran or _kind(row) == "local_command"
+        text = (row.get("message") or {}).get("content") if row.get("type") == "user" else None
+        if not isinstance(text, str) or not (text.lstrip().startswith(S.COMMAND_ROW_TAGS) or ran and text.strip() in ("", "(no content)")):
+            yield row
+
+
 def _is_over(transcript):
-    """Whether the last turn of a transcript is over: nothing after the row that the engine ends each with but what commands of
-    its own left (2.1.358), which start none."""
-    mm, ran = A._open_map(transcript), False
+    """Whether the last turn of a transcript is over: nothing said after the row that the engine ends each with (2.1.358)."""
+    mm = A._open_map(transcript)
     if mm is None:
         return False
     with contextlib.closing(mm):
-        for row, _ in A._rows_back(mm):
-            kind = _kind(row)
-            if kind == "turn_duration":
-                return True
-            ran = ran or kind == "local_command"
-            if kind not in MODEL_ROWS:
-                continue
-            text = (row.get("message") or {}).get("content") if kind == "user" else None
-            if not isinstance(text, str) or not (text.lstrip().startswith(S.COMMAND_ROW_TAGS) or ran and text.strip() in ("", "(no content)")):
-                return False
-    return False
+        return next((k for k in map(_kind, spoken(mm)) if k == "turn_duration" or k in MODEL_ROWS), None) == "turn_duration"
 
 
 def look(session):

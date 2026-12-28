@@ -622,6 +622,13 @@ class Unseen(unittest.TestCase):
             with self.subTest(rows=[r["type"] for r in rows]):
                 self.assertIs(R._is_over(self.path(rows)), over)
 
+    def test_what_a_slash_command_left_is_no_message_that_main_has_not_acted_on(self):
+        import sminos_move_parts as parts
+        for rows, told in ((self.TOLD + self.RELOAD, False), (self.TOLD + self.TYPED, False), (self.TOLD + self.PROMPT + self.RELOAD, True)):
+            path = self.path(rows)
+            with self.subTest(told), mock.patch.object(S, "transcript_now", lambda s: path):
+                self.assertEqual(["go on" in t for t in parts.gate._unanswered("s")], [True] * told)
+
     def test_the_module_is_told_so_and_only_then(self):
         def said(session, op, body, wait_ms):
             asked.append(body)

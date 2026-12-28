@@ -163,7 +163,7 @@ class gate(metaclass=_Part):
         if mm is None:
             return []
         with contextlib.closing(mm):
-            for row, _ in A._rows_back(mm):
+            for row in _module("sminos_move_rest").spoken(mm):
                 if _response(row):
                     return []
                 said = (A._message(row) or {}).get("content") if row.get("type") == "user" and not row.get("isMeta") else None
