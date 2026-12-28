@@ -1282,7 +1282,11 @@ a broadcast has no such answer.
 
 **After a Stop** (`stopped.tsx`): the engine refuses a plugin's messages inside
 a session its person stopped (Esc) until their input starts a turn, and what
-they write into a running turn does not count. The module notes the last Stop
+they write into a running turn does not count, unless they send it with the
+send-now key (Ctrl+X Ctrl+S), which no hook can do for them. So when a message
+to an ended subagent is held after they wrote, a line by the prompt names that
+key to them; and the first prompt of theirs that starts a turn tells a model
+that was sent to its own SendMessage that MessageAgent works again. The module notes the last Stop
 and the person's words since. Until they have written, MessageAgent's refusal
 says to wait. Once they have, a subagent's message to the main conversation
 goes through the session's inbox, one to an ended subagent is handed to the
@@ -1291,8 +1295,7 @@ its own SendMessage, which the engine does not refuse; until they have written,
 `tool.call` refuses that one too, but to a subagent at work. A subagent still
 running is reached as ever. Known limits: a conversation whose tool list was made while
 SendMessage was withheld from it finds none until it compacts or starts again
-(the text then says that a message sent while the session is idle lifts the
-refusal); a Stop from before the module loaded reads as not written since; while a
+(the text then says which message of the person's lifts the refusal); a Stop from before the module loaded reads as not written since; while a
 Stop holds, the main model's own send to the old id of an agent `/resume-agent`
 cloned is refused though the clone runs; the
 owner's words sent through the bridge are not counted; an inbox message is not

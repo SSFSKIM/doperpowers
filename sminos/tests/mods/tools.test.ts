@@ -19,7 +19,7 @@ import {
 } from '../../hooks/mods/tools-schema'
 import { registerTools, runAgentRegistry, runListEnv, runMessageAgent, runSearchThreads, runSpawnThread, runStopThread, sendMessageRefusal } from '../../hooks/mods/tools'
 import { messageView } from '../../hooks/mods/message-row'
-import { STILL_STOPPED, isHeldByStop, registerStopped, resetStopped } from '../../hooks/mods/stopped'
+import { LIFTED, STILL_STOPPED, isHeldByStop, registerStopped, resetStopped } from '../../hooks/mods/stopped'
 
 tier('user')
 
@@ -41,8 +41,10 @@ function mockEngine(options: {
   const calls: Array<{ tool: string; input: Record<string, unknown>; agentId?: string }> = []
   const procQueue = Array.isArray(options.proc) ? [...options.proc] : null
   const callQueue = Array.isArray(options.agentCall) ? [...options.agentCall] : null
+  const toasts: Array<string | undefined> = []
 
   const $ = {
+    ui: { toast: (text: string | undefined) => void toasts.push(text) },
     plugin: { root: '/plugin' },
     session: { id: async () => options.session ?? SESSION },
     state: {
@@ -79,7 +81,7 @@ function mockEngine(options: {
       },
     },
   }
-  return { $: $ as unknown as EngineInterface, runs, calls }
+  return { $: $ as unknown as EngineInterface, runs, toasts, calls }
 }
 
 function makeAgent(id: string, extra: Partial<AgentInfo> = {}): AgentInfo {
@@ -478,6 +480,27 @@ describe('MessageAgent', () => {
       return hooks
     }
     const echo = async (e: unknown) => e
+
+    test('a held message shows the person how to lift the hold, and the prompt that lifts it tells the model once', async () => {
+      resetStopped()
+      const hooks = hooksOf(registerStopped)
+      const { $, toasts } = mockEngine({ agents, agentCall: refusing, written: true })
+      const submit = async (origin: string, turnId?: string) =>
+        ((await hooks.get('prompt.submit')!($, { text: 'go on', origin: { kind: origin }, ...(turnId && { turnId }) }, echo)) as { context?: string[] }).context
+      expect(await submit('composer')).toBeUndefined()
+      expect(toasts).toEqual([])
+      await runMessageAgent($, { to: 'a1', message: 'go on' })
+      expect(toasts).toHaveLength(1)
+      expect(toasts[0]).toContain('ctrl+x ctrl+s')
+      expect(await submit('peer')).toBeUndefined()
+      expect(toasts).toHaveLength(1)
+      // Typed into a running turn: the line has been read; whether the hold is lifted is not known.
+      expect(await submit('composer', 't1')).toBeUndefined()
+      expect(toasts.slice(1)).toEqual([undefined])
+      expect(await submit('composer')).toEqual([LIFTED])
+      expect(await submit('composer')).toBeUndefined()
+      expect(toasts).toHaveLength(2)
+    })
 
     test('a Stop while the first inbox message is sent holds the second', async () => {
       resetStopped()

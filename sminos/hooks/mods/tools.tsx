@@ -33,6 +33,7 @@ import {
   registerStopped,
   relayText,
   sendToOwnInbox,
+  showHeld,
   toMainText,
   useOwnSend,
 } from './stopped'
@@ -685,7 +686,9 @@ export async function runMessageAgent($: EngineInterface, e: MessageAgentInput) 
     const toMain = stopped.filter((item) => item.agentId === null)
     const toAgents = stopped.filter((item) => item.agentId !== null)
     const ids = toAgents.map((item) => item.agentId ?? item.to)
-    if (!(await hasWrittenSinceStop($))) {
+    const isWritten = await hasWrittenSinceStop($)
+    if (isWritten && toAgents.length > 0) showHeld($)
+    if (!isWritten) {
       failed(stopped, STILL_STOPPED, 'not sent: the session was stopped')
     } else if (e.agentId === undefined) {
       failed(toAgents, useOwnSend(ids), 'not sent: needs SendMessage after the stop')
