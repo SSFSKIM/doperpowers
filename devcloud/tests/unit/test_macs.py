@@ -69,6 +69,18 @@ class SeatTest(Folder):
         logs, proc.LOG_DIR = proc.LOG_DIR, self.dir / "log"
         self.addCleanup(setattr, proc, "LOG_DIR", logs)
         (self.dir / "macs.toml").write_text(GOOD)
+        # The machine the tests run on keeps its TCP: `sysctl` is only noted, and answers as `takes` says.
+        self.asked, self.takes = [], True
+        run = mock.patch.object(proc, "run", side_effect=self.run_but_sysctl)
+        run.start()
+        self.addCleanup(run.stop)
+
+    def run_but_sysctl(self, argv, **kw):
+        if argv[0] != "sysctl":
+            return PROC_RUN(argv, **kw)
+        self.asked.append(argv)
+        if not self.takes:
+            raise proc.StepError("sysctl exited 1")
 
     def seat(self):
         return macs.seat(self.user, "dc-a-0001", macs.read(self.dir), config=self.dir / "etc/macs.conf",
@@ -106,15 +118,11 @@ class SeatTest(Folder):
             self.seat()
             self.assertEqual((key.read_bytes(), public.read_text().split()[1]), (first, word))
 
-    def test_a_host_whose_kernel_does_not_take_the_sender_is_seated_all_the_same(self):
-        with mock.patch.object(proc, "run", side_effect=lambda argv, **kw: self.refuse(argv) or PROC_RUN(argv, **kw)):
+    def test_it_sends_with_bbr_and_is_seated_where_the_kernel_does_not_take_it(self):
+        for self.takes in (True, False):
             self.assertIn("the Macs desk", self.seat())
+        self.assertEqual([["sysctl", "-q", "-p", str(self.dir / "etc/sysctl.conf")]] * 2, self.asked)
         self.assertIn("bbr", (self.dir / "etc/sysctl.conf").read_text())
-
-    @staticmethod
-    def refuse(argv):
-        if argv[0] == "sysctl":
-            raise proc.StepError("sysctl exited 1")
 
     def test_the_macs_name_for_tmp_is_made_and_one_that_is_there_stays(self):
         self.seat()

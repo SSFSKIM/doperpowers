@@ -880,7 +880,8 @@ def ask_look(source, far, found, only=None):
         reserved, own, _ = branches_of(w)
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
                        "reserved": reserved, "tips": sorted(gitside.named(w["repo"]))})
-    said, unsure = far.call({"do": "look", "typed": True, "session": source.session, "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
+    said, unsure = far.call({"do": "look", "typed": True, "session": source.session, "units": units, "worktrees": states,
+                              "checkouts": found["checkouts"] if only is None else []}), {}   # git reads each whole, for the plan alone
     if "system" not in said:
         raise Refused("the other machine's sminos is older than this one: update it there first")
     for u in units:
@@ -1248,6 +1249,7 @@ def look_again(source, far, found):
     if new:
         said = ask_look(source, far, found, new)
         refused, dropped = weigh(source, found, said, new)
+        refused += [{"path": u["path"], "why": why} for u, why in dropped if u["key"] in looked and u["path"] in named]
         if refused:
             raise Refused("%s %s%s" % (refused[0]["path"], refused[0]["why"],
                                        " (and %d more like it)" % (len(refused) - 1) if len(refused) > 1 else ""))
