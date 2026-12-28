@@ -138,7 +138,8 @@ class Fleet:
             self._plan()
 
     def _failed(self, table, name, error):
-        """After the n-th failure in a row nothing is tried for 2^n minutes, an hour at most."""
+        """After the n-th failure in a row nothing is tried for 2^n minutes, an hour at most. A machine whose zone is full is
+        asked for every minute for half an hour, and every ten from then on: room there comes and is taken within minutes."""
         now = self.clock()
         if table == "kinds":
             if row := self._one("SELECT * FROM kinds WHERE name=?", name):
@@ -147,7 +148,8 @@ class Fleet:
         else:
             m = self._machine(name)
             fails = (m["power"] or {}).get("fails", 0) + 1
-            self._power(m, fails=fails, paused=now + 60 * min(60, 2 ** fails), error=error)
+            minutes = (1 if fails <= 30 else 10) if error.startswith("unavailable:") else min(60, 2 ** fails)
+            self._power(m, fails=fails, paused=now + 60 * minutes, error=error)
 
     def _up_time(self, what, m=None, kind=None):
         """What it took before from the commit to the first report."""

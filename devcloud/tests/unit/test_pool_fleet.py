@@ -368,6 +368,17 @@ class Life(Fleet):
         self.go(45, up=False)
         self.assertNotEqual(self.machine()["power"]["is"], "on")
 
+    def test_a_machine_whose_zone_is_full_is_asked_for_every_minute(self):
+        """One came up at the tenth request, seven minutes after it was taken back; by pauses that double it is half an hour."""
+        name, _ = self.off_with_consent()
+        self.submit(on=name)
+        start, self.cloud.start = self.cloud.start, mock.Mock(side_effect=No("unavailable", "no room in here"))
+        self.go(600)
+        self.assertGreaterEqual(self.cloud.start.call_count, 8)
+        self.cloud.start = start
+        self.go(75)
+        self.assertIn(self.machine()["power"]["is"], ("starting", "on"))
+
     def test_a_disk_nobody_has_answered_for_is_started_and_not_deleted(self):
         name, g = self.brought_up()
         self.go(10, ended(g))
