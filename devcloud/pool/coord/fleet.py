@@ -842,11 +842,21 @@ class Fleet:
                 fail(403, "ticket", "No leave to read that, or no longer.")
             return row or fail(410, "gone", "It is not kept any more."), self.kept_path(job, n, path)
 
-    def expired(self):
+    def expired(self, short=0):
+        """What is to be deleted here: outputs past their time, and with `short` bytes lacking the oldest others that nobody has asked for, though not
+        those of the last twelve hours, in which 19 of 20 of those are asked for that ever are."""
         with self._tx():
             for r in list(self._run("SELECT submission FROM jobs WHERE state='queued'")):       # not while a job waits for it
                 for dep in r["submission"].get("after") or []:
                     self._run("UPDATE kept SET until=max(until,?) WHERE job=? AND path=?", self.clock() + 3600, dep["job"], dep.get("path"))
+            for r in list(self._run("SELECT k.* FROM kept k JOIN jobs j ON j.id=k.job WHERE j.ended<? AND k.until>? AND NOT EXISTS("
+                                    "SELECT 1 FROM keeps w WHERE w.job=k.job AND w.path=k.path AND w.until>?) ORDER BY j.ended",
+                                    self.clock() - 12 * 3600, self.clock(), self.clock())) if short else ():
+                if short <= 0:
+                    break
+                if not any(dep["job"] == r["job"] for w in self._run("SELECT submission FROM jobs WHERE state='queued'") for dep in w["submission"].get("after") or []):
+                    self._run("UPDATE kept SET until=0 WHERE job=? AND attempt=? AND path=?", r["job"], r["attempt"], r["path"])
+                    short -= r["bytes"] // 2        # about what it takes here
             old = [tuple(r) for r in self._run("SELECT job,attempt,path FROM kept WHERE until<=?", self.clock())]
             self._run("DELETE FROM kept WHERE until<=?", self.clock())
             # In the order they were made: this reads no more than it deletes.
