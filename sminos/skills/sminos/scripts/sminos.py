@@ -14494,16 +14494,22 @@ def _sent_text(block, results):
 def _relayed_text(record):
     """The text of a subagent's message relayed into the main transcript by the
     to-human plugin (`to-human.relayed`), carrying its `From subagent "..."`
-    header; None for any other record. Without the white space it ends with:
-    MAWS tells the message of a session it runs as well, trimmed, and knows
-    the two for one message by their words."""
+    header; None for any other record. The words under it
+    are trimmed: MAWS tells the message of a session it runs as well, trimmed
+    so, and knows the two for one by their text."""
     if record.get("type") != "system" or record.get("subtype") != "informational":
         return None
     pr = record.get("pluginRow")
     if not isinstance(pr, dict) or pr.get("plugin") != RELAYED_PLUGIN or pr.get("name") != RELAYED_ROW:
         return None
     text = record.get("content")
-    return text.rstrip() if isinstance(text, str) and text.strip() else None
+    if not isinstance(text, str):
+        return None
+    data = pr.get("data")
+    header = 'From subagent "%s":\n\n' % (data.get("from") if isinstance(data, dict) else "")
+    header = header if text.startswith(header) else ""
+    words = text[len(header):].strip()
+    return header + words if words else None
 
 
 def host_events(records, alias):

@@ -183,7 +183,7 @@ class RelayedExport(unittest.TestCase):
         }
 
     def test_host_events_exports_relayed_rows_in_order_and_ignores_replies_or_other_notices(self):
-        r1 = self.relayed("rel-1", "Fix parser", "All green.")
+        r1 = self.relayed("rel-1", "Fix parser", "\n  All green.\n")
         rep = {
             "type": "system",
             "subtype": "informational",
