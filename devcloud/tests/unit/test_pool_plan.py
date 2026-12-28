@@ -340,6 +340,43 @@ class Placement(unittest.TestCase):
         d = self.decide([*runs, first, second, job(5, **{**short, "seconds": 1200})], [host()], history)
         self.assertEqual([d[n].machine for n in (3, 4, 5)], [None] * 3)                # it could keep the second from its turn
 
+    def test_who_only_takes_a_look_goes_first_one_of_a_session_at_a_time_and_not_before_whom_a_machine_is_kept_free_for(self):
+        run = active(job(1, cores=6, seconds=3000), cores=6)
+        old = [job(n, cores=2, seconds=3000, age=900 - n) for n in (2, 3)]
+        looks = [job(4, cores=2, by="s"), job(5, cores=2, by="s"), job(6, cores=2, by="t")]
+        long, big = job(7, cores=2, seconds=301, by="u"), job(8, cores=5, by="v")
+        d = self.decide([run, *old, *looks, long, big], [host()])
+        self.assertEqual([n for n in d if d[n].machine], [4])
+        self.assertEqual(list(d), [4, 6, 2, 3, 5, 7, 8])
+        self.assertEqual(list(self.decide([run, *old, active(looks[0]), *looks[1:]], [host()])), [6, 2, 3, 5])
+        looks[0].state = "queued"
+        old[1].stay, old[1].head = "a", NOW - 60
+        self.assertEqual(list(self.decide([run, *old, *looks], [host()])), [3, 4, 6, 2, 5])
+        looks[2].submitted = NOW - 601                      # it has waited: as behind one job after the other that has the machine alone
+        self.assertEqual(list(self.decide([run, *old, *looks], [host()])), [6, 3, 4, 2, 5])
+        old[1].head = NOW - 2700
+        self.assertEqual(list(self.decide([run, *old, *looks], [host()])), [3, 6, 4, 2, 5])
+        self.assertEqual(list(self.decide([job(9, by=["s"], age=1), job(10, by="s")], [host()])), [10, 9])
+
+    def test_looks_without_end_keep_nobody_from_a_machine(self):
+        for older in (dict(cores=8), dict(cores=8, alone=True)):
+            jobs, ends, now, n = [job(1, seconds=3000, age=700, **older)], {}, NOW, 100
+            jobs += [job(n + i, cores=8, seconds=300, by=str(i % 2), age=650) for i in range(60)]
+            while not jobs[0].machine and now < NOW + 7200:
+                for j in [j for j in jobs if ends.get(j.id, now + 1) <= now]:
+                    jobs.remove(j)
+                m = host()
+                m.heard = now
+                for d in plan(now, jobs, [m], ()):
+                    j = next(j for j in jobs if j.id == d.job)
+                    if d.head and j.head is None:
+                        j.head = now
+                    j.stay = (d.reason or {}).get("machine") if j.head is not None else None
+                    if d.machine:
+                        j.machine, j.state, j.began, ends[j.id] = d.machine, "running", now, now + 290
+                now += 10
+            self.assertLess(now, NOW + 3600)
+
     def test_a_job_stays_with_the_machine_that_is_kept_free_for_it(self):
         runs = [active(job(1, cores=8, seconds=400), elapsed=60, cores=8), active(job(2, cores=8, seconds=300), elapsed=60, machine="b", cores=8)]
         for stay, b_ends, there in ((None, 300, "b"), ("a", 300, "a"), ("gone", 300, "b"), ("a", 30, "b")):

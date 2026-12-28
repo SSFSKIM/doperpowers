@@ -19,6 +19,7 @@ SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
 PATIENT_S = 2700    # once a machine has been kept free for a job so long, only what its limit ends before its turn starts there
+QUICK = dict(limit_s=300, cores=4, gb=12, gpu_gb=7)     # who only takes a look and says so goes before the others, one job of a session at a time
 STAY_S = 600    # a job for which a machine is kept free goes to another only if it ends so much sooner there
 ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
@@ -126,10 +127,26 @@ class _Request:
     gb: float
     cores: float
     gpu_gb: float
+    quick: bool = False
 
-    def priority(self):
+    def looks(self):
+        """Whether it is a look at something: small, over within minutes by its own limit, and beside others."""
+        s, n = self.job.submission, self.needs
+        return (isinstance(s.get("by"), str) and (s.get("limit_s") or math.inf) <= QUICK["limit_s"] and n["cores"] <= QUICK["cores"] and n["gb"] <= QUICK["gb"]
+                and (n.get("gpu_gb") or 0) <= QUICK["gpu_gb"] and not (n.get("alone") or n.get("risky") or s.get("background")))
+
+    def rank(self, now):
+        """Looks before the others. But one after the other could keep a machine from ever being free for whom it is kept free, and one job
+        after the other that has a machine alone keeps looks from it: so only a look that has waited goes before such a job, and none before
+        one that has been the next for long."""
+        if self.job.stay:
+            return 0 if now - (self.job.head or now) >= PATIENT_S else 2
+        return 4 if not self.quick else 1 if now - self.job.submitted >= DRAIN_S else 3
+
+    def priority(self, now):
         # A bounded head start, not a separate short queue.
         return (self.job.turn is None, self.job.turn or 0, not self.job.first, self.job.submission.get("background", False),
+                self.rank(now),
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
@@ -519,12 +536,19 @@ def plan(now, jobs, machines, history):
             if job.workspace:
                 reserved[job.machine].add(job.workspace)
 
+    # One look of a session at a time: so work cut into pieces gains nothing, and who looks, changes a line and looks again never waits.
+    looking = {q.job.submission["by"] for each in active.values() for q in each if q.looks()}
+    for q in sorted(waiting, key=lambda q: (q.job.submitted, q.job.id)):
+        if q.looks() and q.job.submission["by"] not in looking:
+            looking.add(q.job.submission["by"])
+            q.quick = True
+
     calendars = {m.name: _Calendar(m, now, active[m.name], reserved[m.name], forecast) for m in machines}
     queue, scarce = [], Counter()
     for q in waiting:
         d = q.demand(now)
         queue.append((q, d, *_candidates(q, d, calendars, by_name, now)))
-    queue.sort(key=lambda e: e[0].priority())
+    queue.sort(key=lambda e: e[0].priority(now))
     for _, _, candidates, _ in queue:
         if len(candidates) == 1:
             scarce[candidates[0].name] += 1
@@ -557,7 +581,7 @@ def plan(now, jobs, machines, history):
         if q.job.stay and p.start > now:    # at each new estimate another machine would seem the soonest, and none would ever be free
             p = next((x for x in places if x.host.name == q.job.stay and x.finish < p.finish + STAY_S), p)
         d = p.demand
-        head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head, q.job.turn))
+        head = bool(p.host.reserve(p, d, 0 if q.quick else now - q.job.submitted, q.job.head, q.job.turn))
         alternatives = [dict(machine=a.host.name, start=a.start, finish=a.finish, gpu=a.gpu, stretch=a.stretch)
                         for a in places if a is not p]
         start = p.start == now
