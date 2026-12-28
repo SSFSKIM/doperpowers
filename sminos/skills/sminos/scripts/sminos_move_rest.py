@@ -54,9 +54,16 @@ LOOK_S = 60              # how long one that has much to do is asked how it stan
 TREE_S = 20              # how long a child that cannot be named is looked at again: one between two programs is another at the next look
 MODEL_ROWS = ("user", "assistant")
 SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a loop was given on the way to its next request
+# What a slash command leaves as rows of the person's: its output, before that its name, or nothing where a plugin ran it, and first one marked as meta.
+DRAWN_ROW = re.compile(rb'"subtype":\s*"informational"[^\n]*this session is being moved to ')   # what move-state's `unwritten` writes (move.tsx)
+OUTPUT_ROW = re.compile(r"\s*<local-command-(stdout|stderr)>.*</local-command-\1>\s*", re.S)
+COMMAND_ROW = re.compile(r"\s*(\(no content\)|<local-command-caveat>.*</local-command-caveat>|<command-name>[^<]*</command-name>\s*"
+                         r"<command-message>.*?</command-message>\s*(<command-args>.*</command-args>)?)?\s*", re.S)
 
 
 # ------------------------------------------------------------------ the bridge
+
+_DRAWN = {}   # {session: (its hold, how long its transcript was before the engine was made to write, None once it has)}
 
 
 class Late(Refused):
@@ -82,11 +89,72 @@ def ask(session, op, body, wait_ms=20000):
     raise Refused("the session's bridge refused %s: %s" % (op, error or "status %s" % status))
 
 
+def _asked(session, op, body):
+    """An answer that says how each loop stands. A module loaded again in a session has seen nothing of main until its next
+    step, and there is none for as long as it waits for its agents. Main's own record says then whether its turn is over: read
+    anew each time, since the module keeps nothing of it, and of a held session only once it is all on disk."""
+    got = ask(session, op, body, wait_ms=int(LOOK_S * 1000))
+    main = next((v for v in got.get("loops") or () if v["id"] == MAIN), {})
+    if main.get("state") != "unknown":
+        return got
+    path = _transcript(session)
+    if op == "move-state" and not _is_drawn(session, (body["move"], got.get("since")), path) or not _is_over(path):
+        return got
+    return ask(session, op, {**body, "mainOver": True}, wait_ms=int(LOOK_S * 1000))
+
+
+def _is_drawn(session, hold, path):
+    """Whether what the engine kept back of main's rows has reached the disk since the hold began: the module makes it write a line,
+    and that line comes after them."""
+    if _DRAWN.get(session, ("", 0))[0] != hold:
+        _DRAWN[session] = (hold, os.path.getsize(path))
+    since = _DRAWN[session][1]
+    if since is None:
+        return True
+
+    def is_there():
+        with open(path, "rb") as f:
+            f.seek(since)
+            return DRAWN_ROW.search(f.read()) is not None
+    if not is_there():
+        ask(session, "move-state", {"move": hold[0], "unwritten": True}, wait_ms=int(LOOK_S * 1000))
+        if not _until(is_there, DRAWN_S, 0.1):
+            return False
+    _DRAWN[session] = (hold, None)
+    return True
+
+
+def spoken(mm):
+    """A transcript's rows, last first, without those a slash command left, which are nobody's words to the model: its output,
+    and what stands right before that, its name and the engine's caveat, or the empty prompts of one that a plugin ran (2.1.358)."""
+    ran = False
+    for row, _ in A._rows_back(mm):
+        kind = _kind(row)
+        text = (row.get("message") or {}).get("content") if kind == "user" else None
+        if kind == "local_command" or isinstance(text, str) and OUTPUT_ROW.fullmatch(text):
+            ran = True
+        elif ran and isinstance(text, str) and COMMAND_ROW.fullmatch(text):
+            ran = not row.get("isMeta")   # its first row
+        else:
+            ran = ran and kind not in SAID_ROWS
+            yield row
+
+
+def _is_over(transcript):
+    """Whether the last turn of a transcript is over: whole to its end, and nothing said after the row that the engine ends each
+    turn with (2.1.358)."""
+    mm = A._open_map(transcript)
+    if mm is None:
+        return False
+    with contextlib.closing(mm):
+        return mm[-1:] == b"\n" and next((k for k in map(_kind, spoken(mm)) if k == "turn_duration" or k in SAID_ROWS), None) == "turn_duration"
+
+
 def look(session):
     """How the session stands (move-who), which changes nothing there: so one that is late is waited for longer, and asked again."""
     for n in (2, 1, 0):
         try:
-            return ask(session, "move-who", {}, wait_ms=int(LOOK_S * 1000))
+            return _asked(session, "move-who", {})
         except Late:
             if not n:
                 raise
@@ -365,7 +433,7 @@ def state(session, op, lease_s=None, seal_s=None):
         body["leaseMs"] = int(lease_s * 1000)
     if seal_s is not None:
         body["sealMs"] = int(seal_s * 1000)
-    out = _shown(session, op, ask(session, "move-state", body, wait_ms=LOOK_S * 1000))
+    out = _shown(session, op, _asked(session, "move-state", body))
     main = next((x for x in out["loops"] if x["id"] == MAIN), None)
     if main is None or main["on_disk"] or main["state"] not in ("held", "idle"):
         return out
