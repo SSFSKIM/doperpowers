@@ -40,6 +40,7 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 | `GET /v1/hosts` | the machines that agents live on, which are the VM driver's: `[{"name", "account", "type", "place", "spot", "is": "on"\|"off", "since", "made", "expires", "owner", "price"}]` |
 | `POST /v1/machines`, `POST /v1/machines/<name>` | add; change `projects`, `permissions`, `state` (`open`, `draining`; `out`: taken out for a time; `gone`: not there any more, no place for a job, refused while one is open there) |
 | `POST /v1/first` `{"project", "seconds", "why", "by"}` | the window, or `409` naming the one in force, who has it and until when |
+| `POST /v1/first` `{"jobs": [<job>…], "why", "by"}` | the same with `jobs` as they will go: each right after what it still waits for (`after`, `in`); one put first earlier keeps its turn. `409` if all have ended |
 | `POST /v1/projects` `{"project", "pool_toml": <text or null>}` | what stands in for `devenv/pool.toml` in that project's checkouts that have none; a `Grant` carries it as `pool_toml` |
 | `GET /v1/backup` | the record as one SQLite file, its name in `X-Copy` |
 | `POST /v1/backup` `{"copy": <X-Copy>}` | that copy is safe on the asker's disk |
@@ -77,7 +78,8 @@ Answers the client reads:
     Machine  {"name", "state", "heard": <unix>, "reachable": <bool>, "projects": [...] or "all" , "permissions": {"start", "stop", "delete"}, "ssh",
               "facts", "now", "running": [<job>…], "granted": [<job>…]}
     top      {"now", "generation", "recover": {"waiting_for": [<machine>…]} or null, "machines": [Machine…],
-              "jobs": [Job… not final, in the order they are served], "first": [{"project", "until", "why", "by"}…], "recent": [Job… the last 10 ended]}
+              "jobs": [Job… not final, in the order they are served], "first": [{"project", "until", "why", "by"}…],
+              "first_jobs": [{"job", "turn", "at", "why", "by"}… not ended], "recent": [Job… the last 10 ended]}
 
 `POST /v1/machines` `{"name", "ssh", "projects", "permissions", "owner"}` answers `{"token": <the runner's, shown once>}`; for a name that exists it
 changes the rest and gives a new token with `"renew": true`, unless `"holds"` is the SHA-256 of the token it has: so a machine is told
@@ -181,7 +183,7 @@ A different incarnation whose record has the attempt with `began` and no `end.js
 ## The record
 
 One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
-(one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `use_history` (project, job name or
+(one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `first_jobs`, `use_history` (project, job name or
 command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind
 changes, and at most every five minutes when its machine or holders do; two weeks of them), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
@@ -218,7 +220,7 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   copy of its inputs, a cold or warm start and its expected length; a place in the future is a reservation, and a later job starts now
   only where it delays none. Reservations come out as the reasons and estimates, an exclusive job empties one machine this way
   and short jobs fill it, and nothing starves.
-- Order: jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
+- Order: jobs put first by number, in their turn, jobs of a `first` window, foreground, background; within each by arrival, a job expected to take under two minutes counting as arrived
   ten minutes earlier.
 - Running jobs count for processors and GPU time by measured use with a margin once they have run 20 s, by what is expected before; for
   memory by what is kept for them, or by what they use and a tenth where that is more; for GPU memory by what is kept for them, or by what they use where that is more. Load not from the pool is taken off first. The processors of a running background job are

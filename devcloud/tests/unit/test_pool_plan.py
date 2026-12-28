@@ -287,6 +287,10 @@ class Placement(unittest.TestCase):
             d = self.decide(jobs, None, history)
             self.assertEqual((d[3].machine, d[4].machine), (there, "a"))
             self.assertEqual([d[n].head for n in (2, 3, 4)], [True, False, False])
+        jobs[1] = job(2, alone=True)         # nor does one that somebody put first, from the start
+        jobs[1].turn = 1
+        d = self.decide([*jobs, job(5, first=True, seconds=600, name="known")], None, history)
+        self.assertEqual([d[n].machine for n in (2, 3, 4, 5)], [None, None, "a", None])
 
     def test_what_is_kept_is_what_the_runs_before_used(self):
         m = host(cores=16, gb=36)           # 32 for jobs

@@ -368,17 +368,17 @@ class _Calendar:
         for i in range(a, b):
             self.spans[i].take(d, card)
 
-    def reserve(self, p, d, age, head):
+    def reserve(self, p, d, age, head, turn=None):
         self.book(p.start, p.finish, d, p.gpu)
         if p.workspace:
             self.idle.pop(p.workspace, None)
             self.busy[p.workspace] = (d.job, p.finish)
-        if age >= DRAIN_S and self.guard is None and p.start > self.now:
+        if (age >= DRAIN_S or turn is not None) and self.guard is None and p.start > self.now:
             # Repeatedly underestimated backfills could postpone this
             # reservation forever. Require new work to fit *beside* it, or
             # to be over in time whatever happens.
             self.guard = p.start
-            self.strict = head is not None and self.now - head >= PATIENT_S
+            self.strict = turn is not None or head is not None and self.now - head >= PATIENT_S
             return True
 
     def blocked(self, d):
@@ -552,7 +552,7 @@ def plan(now, jobs, machines, history):
             continue
         p = _choose(places, d, scarce, now)
         d = p.demand
-        head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head))
+        head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head, q.job.turn))
         alternatives = [dict(machine=a.host.name, start=a.start, finish=a.finish, gpu=a.gpu, stretch=a.stretch)
                         for a in places if a is not p]
         start = p.start == now

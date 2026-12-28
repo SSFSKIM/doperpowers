@@ -200,6 +200,9 @@ never with a guess.
   stated time, never interrupting what runs. A project has one such window at a time, it ends by itself, and `top` and
   `report` name it with its reason **[P]**. Observed: without it every deadline becomes a request to a person or a managing
   session, some thirty in a day. The bound is that a project's urgent work competes with itself.
+  Where nearly all that waits is one project's, a window moves nothing: `devcloud first <job>…` puts single jobs before all
+  others, with what they wait for, for the few that many others' work stands behind. Anybody may, and everybody sees who did
+  and why.
 - No clock bookings. `--alone` waits for its turn and then has the machine, of one kind when a kind is named, so that timings
   compare. `hold <machine>` is for measuring by hand and ends by itself when unused: it is a job that runs alone there and does
   nothing but look whether the machine is used.
