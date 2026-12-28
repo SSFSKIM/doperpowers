@@ -18,6 +18,7 @@ from statistics import median
 from types import SimpleNamespace
 
 from .. import wire
+from . import hosts
 from .fleet import IDLE_S
 from .plan import SHORT_S, _Calendar, _Forecast, _Span, eligible
 from .plan_api import History, Job, Machine
@@ -71,7 +72,7 @@ def report(store, since, until):
         "starts": _starts(past), "failed_starts": _failed(past),
         "cut_short": [dict(job=r.job.id, name=r.job.name, project=r.job.project, machine=r.machine, h=r.h, cost=r.cost)
                       for r in runs if r.cut],
-        "first": past.first}
+        "first": past.first, "hosts": hosts.costs(past.hosts, since, until)}
     return _rounded(found)
 
 
@@ -121,12 +122,13 @@ def _read(store, since, until):
         changes = rows("SELECT machine,what,made,why,state,ended,error FROM changes WHERE made<? AND (ended IS NULL OR ended>=?) ORDER BY id",
                        until, since)
         kinds = {r["name"]: json.loads(r["spec"]) for r in rows("SELECT name,spec FROM kinds")}
+        agents = rows("SELECT * FROM host_spans WHERE since<? AND (until IS NULL OR until>?) ORDER BY since", until, since)
         windows = rows("SELECT * FROM first_windows WHERE until>? ORDER BY until", since)
         samples = {m["name"]: [tuple(r) for r in db.execute("SELECT minute,sample FROM samples WHERE machine=? AND minute BETWEEN ? AND ?",
                                                              (m["name"], int(since // 60) - 1, int(until // 60)))] for m in machines}
         db.execute("COMMIT")
 
-    past = SimpleNamespace(store=store, since=since, until=until, first=windows, changes=changes, jobs={}, machines={}, used=used,
+    past = SimpleNamespace(store=store, since=since, until=until, first=windows, changes=changes, jobs={}, machines={}, used=used, hosts=agents,
                            before=before)
     for m in machines:
         config, power = json.loads(m["config"]), json.loads(m["power"] or "{}")

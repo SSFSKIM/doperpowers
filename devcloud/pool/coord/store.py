@@ -20,7 +20,7 @@ from contextlib import closing, contextmanager
 from functools import partial
 
 from .. import wire
-from . import fleet
+from . import fleet, hosts
 from .cache import leave
 from .fleet import encode, fail
 from .plan import eligible, plan
@@ -204,7 +204,7 @@ class Store(fleet.Fleet):
         self.db = sqlite3.connect(self.path / "record.sqlite", detect_types=sqlite3.PARSE_DECLTYPES,
                                   isolation_level=None, check_same_thread=False, timeout=30)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA + fleet.SCHEMA)
+        self.db.executescript(SCHEMA + fleet.SCHEMA + hosts.SCHEMA)
         for table, column, kind in fleet.COLUMNS:
             if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

@@ -250,7 +250,8 @@ class Gce:
             return Seen(i["name"], last(i["zone"]), POWER[i["status"]], dict(i.get("labels") or {}), unix(i["creationTimestamp"]),
                         unix(i["lastStartTimestamp"]) if i.get("lastStartTimestamp") else None,
                         scheduling.get("provisioningModel") == "SPOT" or bool(scheduling.get("preemptible")), last(i["machineType"]),
-                        next((c["natIP"] for c in nets if c.get("natIP")), None))
+                        next((c["natIP"] for c in nets if c.get("natIP")), None),
+                        sum(int(d.get("diskSizeGb") or 0) for d in i.get("disks") or [] if d.get("type") != "SCRATCH") or None)
         except (LookupError, TypeError, ValueError, AttributeError) as e:
             raise NotKnown(f"Google: an instance that can't be read ({type(e).__name__})") from None
 

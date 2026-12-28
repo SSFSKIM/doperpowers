@@ -19,6 +19,7 @@ import traceback
 import urllib.parse
 
 from .. import wire
+from . import hosts
 from .login import Logins
 from .report import report
 from .fleet import ZIPPED
@@ -171,6 +172,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return 200, report(store, float(query["from"]), float(query["to"])), {}
             if path == "/v1/machines":
                 return 200, store.machines(), {}
+            if path == "/v1/hosts":
+                return 200, hosts.listed(store), {}
             if path == "/v1/jobs":
                 limit = number(query["limit"]) if "limit" in query else None
                 return 200, store.jobs(query.get("state"), query.get("project"), limit), {}
