@@ -177,8 +177,8 @@ A different incarnation whose record has the attempt with `began` and no `end.js
 
 One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
 (one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `use_history` (project, job name or
-command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind,
-machine or holders change), `samples` (per machine per minute). Ids are never used twice, across
+command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind
+changes, and at most every five minutes when its machine or holders do; two weeks of them), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
 
 The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
@@ -205,7 +205,8 @@ asked for again by leaving that attempt out of `acked`.
 
 ## Planning
 
-`plan(now, jobs, machines, history) -> [Decision]`, pure, called on every change and every 5 s. Each waiting job gets exactly one
+`plan(now, jobs, machines, history) -> [Decision]`, pure, called on every change and every 5 s. How loaded a machine is, which each says every few seconds, is
+no change: that waits for the next 5 s, and wakes nobody who holds a request open. Each waiting job gets exactly one
 of: *start now on M*, or *wait*, with its reason and estimate. Advice that has been thought through:
 
 - Conservative backfill over a timeline per machine. In order, each job takes the place and time that finish it first, counting its wait, the

@@ -289,7 +289,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         or previous and previous != news):
                     break
                 previous = news
-                store.changed.wait(left)
+                store.logged.wait(left)
         headers = {"X-Next": after, "X-State": state}
         if view["reason"]:
             headers["X-Reason"] = encode(view["reason"])

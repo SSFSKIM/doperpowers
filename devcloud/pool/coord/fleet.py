@@ -824,6 +824,8 @@ class Fleet:
                     self._run("UPDATE kept SET until=max(until,?) WHERE job=? AND path=?", self.clock() + 3600, dep["job"], dep.get("path"))
             old = [tuple(r) for r in self._run("SELECT job,attempt,path FROM kept WHERE until<=?", self.clock())]
             self._run("DELETE FROM kept WHERE until<=?", self.clock())
+            # In the order they were made: this reads no more than it deletes.
+            self._run("DELETE FROM decisions WHERE rowid<coalesce((SELECT rowid FROM decisions WHERE made>=? ORDER BY rowid LIMIT 1),1<<62)", self.clock() - self.DECISIONS_S)
         return old
 
 
