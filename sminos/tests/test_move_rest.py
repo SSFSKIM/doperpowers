@@ -580,6 +580,24 @@ class Runs(Rig):
             R.running(self.session)
 
 
+class Look(unittest.TestCase):
+    def test_a_busy_session_is_asked_again_how_it_stands(self):
+        """A look changes nothing there, so an answer that is late is waited for. What else it is asked is not said twice."""
+        late, word = (504, {"error": "the session did not answer within 60000 ms"}), (200, {"ok": True, "result": {"loops": []}})
+        for said, asked in (([late, late, word], 3), ([late] * 4, 3)):
+            waits, answers = [], iter(said)
+            with self.subTest(asked), mock.patch.object(R.C, "post_command", lambda path, body, wait_ms: waits.append(wait_ms) or next(answers)):
+                if word in said:
+                    self.assertEqual(R.look("5e551011-0000-4000-8000-000000000000"), {"loops": []})
+                else:
+                    with self.assertRaisesRegex(R.Refused, "too busy to answer"):
+                        R.look("5e551011-0000-4000-8000-000000000000")
+                self.assertEqual(waits, [60000] * asked)
+        with mock.patch.object(R.C, "post_command", lambda path, body, wait_ms: (400, {"error": "unknown op move-who"})), \
+                self.assertRaisesRegex(R.Refused, "started before the update"):
+            R.look("5e551011-0000-4000-8000-000000000000")
+
+
 class AnothersPid(unittest.TestCase):
     def test_a_pid_given_to_another_is_no_helper(self):
         """A helper that ended between the two looks, its pid now a process of a command that runs on."""

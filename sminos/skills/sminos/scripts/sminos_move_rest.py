@@ -50,6 +50,7 @@ REPORT_WAIT = re.compile(r"sminos_move_follow\.py.{0,1000}?/commands/report-")
 NOT_KNOWN = "No session matching"   # what `claude stop` says of a job the supervisor has not (2.1.358)
 OUTPUT = re.compile(r"/tasks/([A-Za-z0-9_-]+)\.output$")
 TAIL = 1 << 22
+LOOK_S = 60              # how long a session that has much to do is asked how it stands: at a load of 280 more than 20 s went by without its word
 TREE_S = 20              # how long a child that cannot be named is looked at again: one between two programs is another at the next look
 MODEL_ROWS = ("user", "assistant")
 SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a loop was given on the way to its next request
@@ -58,21 +59,37 @@ SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a 
 # ------------------------------------------------------------------ the bridge
 
 
+class Late(Refused):
+    """The session gave no answer in time. It may have too much to do just now."""
+
+
 def ask(session, op, body, wait_ms=20000):
     """The answer (`result`) of a move op of the session's bridge."""
     try:
         r = C.post_command(B.endpoint(session), {"op": op, **body}, wait_ms=wait_ms)
     except C.Unanswered as e:
-        raise Refused("the session's bridge gave no answer to %s (%s)" % (op, e))
+        raise Late("the session's bridge gave no answer to %s (%s)" % (op, e))
     if r is None:
         raise Refused("the session has no bridge: its sminos plugin or its function hooks are not loaded")
     status, out = r
     if status == 200 and isinstance(out, dict) and out.get("ok"):
         return out.get("result") or {}
     error = out.get("error") if isinstance(out, dict) else None
+    if status == 504:
+        raise Late("the session is too busy to answer: %s" % (error or "no answer in time"))
     if isinstance(error, str) and error.startswith("unknown op"):
         raise Refused("the session runs a sminos that cannot move it: it was started before the update")
     raise Refused("the session's bridge refused %s: %s" % (op, error or "status %s" % status))
+
+
+def look(session):
+    """How the session stands (move-who), which changes nothing there: so one that is late is waited for longer, and asked again."""
+    for n in (2, 1, 0):
+        try:
+            return ask(session, "move-who", {}, wait_ms=int(LOOK_S * 1000))
+        except Late:
+            if not n:
+                raise
 
 
 # ------------------------------------------------------------------ processes
@@ -287,7 +304,7 @@ def running(session):
     [{pid, command}] (which stay, followed by nothing)}. A call under way is in none. Refused where it cannot be told."""
     if who(session) is None:
         raise Refused("the session does not run")
-    transcript, seen = _transcript(session), ask(session, "move-who", {}).get("loops") or []
+    transcript, seen = _transcript(session), look(session).get("loops") or []
     agents = Agents(transcript)
     loops = [{"id": v["id"], "transcript": transcript if v["id"] == MAIN else agents.paths.get(v["id"])} for v in seen]
     got = _work(session, transcript, loops, agents, calls=[c.get("what") for v in seen for c in v.get("calls") or () if c.get("begun") and c.get("tool") == "Bash"])
@@ -315,7 +332,7 @@ def facts(session):
                       "env": sorted((state.get("providerEnv") or {}).keys()), "name": state.get("name"),
                       "name_source": state.get("nameSource"), "cwd": state.get("cwd"), "engine": state.get("cliVersion")}
     try:
-        out["who"] = ask(session, "move-who", {})
+        out["who"] = look(session)
     except Refused as e:
         out["why"] = str(e)
         return out
