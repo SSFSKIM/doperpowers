@@ -1307,7 +1307,9 @@ class Runner:
         return float(self.config.get("disk_wanted_gb") or machine.disk_wanted(self.base))
 
     def roomy(self, times=1.0):
-        return machine.disk_free(self.base) + sum(a.to_go for a in list(self.attempts.values())) / 1e9 >= times * self.disk_wanted()
+        """Whether enough is free, with what goes in a few minutes (`clear_moved`); half of it, below which no job is sent here, is really free."""
+        free, wanted = machine.disk_free(self.base), self.disk_wanted()
+        return free >= wanted / 2 and free + sum(a.to_go for a in list(self.attempts.values())) / 1e9 >= times * wanted
 
     def send_off(self):
         """Outputs that are seldom asked for any more go to the coordinator's disk, from where whoever wants one gets it: the old
@@ -1315,7 +1317,7 @@ class Runner:
         for old, times in (OLD_OUTPUT_S, 1.5), (OLD_OUTPUT_S / 6, 1.0):
             for a in sorted((a for a in list(self.attempts.values()) if a.state == "ended" and a.outputs), key=lambda a: a.end["ended"] or 0):
                 if not self.roomy():
-                    self.make_room()        # sending takes long, and a tree may have become free
+                    self.make_room()        # a tree may have become free
                 if self.roomy(times):
                     return
                 ended = a.end["ended"] or 0
@@ -1325,6 +1327,7 @@ class Runner:
                     say(f"{a.key}: its outputs stay here: {why}")
                     return
                 self.expire(a, ended + wire.KEEP_OUTPUT_S)
+                self.clear_moved()      # sending all of them takes hours, and what was sent goes meanwhile
 
     def expire(self, a, there_until=None):
         """The attempt's outputs go, and whoever asks for one is told so, or has it from the coordinator until then: if that has
