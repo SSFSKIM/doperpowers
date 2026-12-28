@@ -167,7 +167,7 @@ class Fleet:
         if row and row["facts"]:        # a card that one machine failed to find is no lack of the kind
             return dict(row["facts"], gpus=row["facts"]["gpus"] or cards)
         return dict(os="linux", arch=spec.get("arch", "x86_64"), cores=spec["cores"], gb=spec["gb"], disk_gb=spec.get("disk_gb") or 100,
-                    reserve_gb=max(2, spec["gb"] / 16), reserves=True, gpu_reserves=True,
+                    reserve_gb=max(2, spec["gb"] / 16), reserves=True, gpu_reserves=True, gpu_room=wire.CARD_ROOM,
                     gpus=cards)
 
     # --- as the planner sees them -----------------------------------------------

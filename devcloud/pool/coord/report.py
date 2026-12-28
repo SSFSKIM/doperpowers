@@ -397,7 +397,7 @@ class _Past(_Calendar):
             if room != same:
                 same = room
                 gb, cores, _, held = room or (0, 0, 0, ())
-                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0, 0) for i, use, free in held}, (), room is None))
+                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0, 0, False) for i, use, free in held}, (), room is None))
         for r, d in booked:
             self.hold(r.start, r.end, d, r.gpu)
 

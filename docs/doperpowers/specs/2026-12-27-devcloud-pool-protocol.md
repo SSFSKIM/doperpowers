@@ -109,14 +109,14 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "again": <whether it may be started once more>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
 "cache": {"url", "token"} where there is a store of compiled files}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "gpu_room": 0.5, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
              "disk_wanted_gb": 30, "people": 1, "ruled": false, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
@@ -130,8 +130,9 @@ run for a while: a background one for three minutes, then half as much again as 
 its peak and 2 GB. A grant that keeps the whole limit is never lessened.
 
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
-"gpu_gb", "gpu_s", "gpu_off_s", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
-on the card (both null without a card, absent from an older runner). `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),
+"gpu_gb", "gpu_s", "gpu_off_s", "gpu_short", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
+on the card (both null without a card, absent from an older runner). `memory` means over its own limit, `room` over a lower bound its runner drew, or that it failed after its own output said that it got no
+memory, while the card had for a time less left (`gpu_short`) than it could still take of its claim, and its grant said `again` (such a job is run again),
 `machine-memory` that the machine had none left while
 the job kept to it. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
@@ -228,8 +229,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   From what is left then a job may take up to three times what it asked for; such a one is the first to end, as `memory`.
 - Of a card's memory likewise, on a machine whose facts say `"gpu_reserves": true` (`reserve_gpu_gb` in the grant): from three runs of its name that went
   well, the highest peak of the last ten and a quarter more; from twenty of its project that stated a claim, the part of it that half of them stayed
-  below, and a tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there always stays room for any one job there to
-  reach its claim. A job may go beyond its claim while the card has room. When less than 1 GB
+  below, and a tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there stays, of what any one job there may still
+  take until its claim, the part that the machine's facts give as `gpu_room` (absent: all of it), and all of it where one of them would not be run again. A job may go beyond its claim while the card has room. When less than 1 GB
   is left with several jobs on it, one ends, the latest to begin: of those beyond their claim, as `memory`; else, where more than one is beyond what was
   kept for it, of these, as `room`.
   After two minutes a running job keeps (`use.kept_gpu_gb`) no more than twice its peak until then and 1 GB, settled once, unless its whole claim is kept.

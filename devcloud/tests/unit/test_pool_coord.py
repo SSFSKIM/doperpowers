@@ -143,9 +143,12 @@ class TestRecord(Pool):
         self.report(running, **card)
         self.assertEqual(self.states(jobs[4]), ["queued"])          # 10 kept, 5 for it, and 8 that the first may take
         running["use"]["kept_gpu_gb"] = 0
-        kept.update({jobs[4]: 1})
+        kept.update({jobs[4]: 4})
         self.report(running, **card)
-        self.assertEqual(self.states(jobs[4]), ["granted"])
+        self.assertEqual(self.states(jobs[4]), ["queued"])
+        card["facts"]["gpu_room"] = .5                              # 9 kept, 4 for it, and half of the 9
+        self.report(running, **card)
+        self.assertEqual((self.states(jobs[4]), first["again"]), (["granted"], True))
         over = ended(first)
         over["end"].update(began=self.now, ended=self.now + 100, gpu_s=25, gpu_gb=2, why="exit")
         self.report(over, **card)

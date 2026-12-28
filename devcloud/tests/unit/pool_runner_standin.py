@@ -78,6 +78,7 @@ class Coordinator(http.server.ThreadingHTTPServer):
             self.changed.notify_all()
 
     def grant(self, job, command, commit, attempt=1, incarnation=None, workspace=None, inputs=(), gpu=None, generation=None, **more):
+        said = {k: more.pop(k) for k in ("reserve_gpu_gb", "again") if k in more}
         needs = {"cores": 1, "gb": 0.3, "gpu": False, "gpu_gb": None, "alone": False, "risky": False, "os": None, **more.pop("needs", {})}
         submission = {"key": f"k{job}", "project": "test/project", "worktree": "w", "commit": commit, "base": commit, "dirty": False,
                       "command": command, "cwd": "", "name": "", "by": "", "limit_s": None, "background": False, "once": False, "on": None,
@@ -85,7 +86,7 @@ class Coordinator(http.server.ThreadingHTTPServer):
         if incarnation is None:
             incarnation = self.incarnation()
         self.grants[(job, attempt)] = {"job": job, "attempt": attempt, "generation": generation or self.generation, "incarnation": incarnation,
-                                       "submission": submission, "workspace": workspace, "gpu": gpu, "inputs": list(inputs)}
+                                       "submission": submission, "workspace": workspace, "gpu": gpu, "inputs": list(inputs), **said}
         self.change()
 
     def incarnation(self):

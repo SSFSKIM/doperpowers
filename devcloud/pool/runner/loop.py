@@ -75,6 +75,7 @@ class Attempt:
         self.version, self.told = 1, 0
         self.shipper = None
         self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
+        self.gpu_short = card.get("short", False)       # whether the card ever had less left than it could still take of its claim
         self.card_settled = (record.read(at / "settled-card.json") or {}).get("kept_gb")
         refused = record.read(at / "refused.json")
         if refused:
@@ -119,6 +120,11 @@ class Attempt:
         """The part of a card's memory kept for it. It may take more while the card has it (squeeze_card)."""
         kept, most = self.grant.get("reserve_gpu_gb"), self.asked["needs"].get("gpu_gb") or 0
         return min(x for x in (kept, self.card_settled, most) if x is not None)
+
+    def keep_card(self):
+        """What is known of its use of the card, for its supervisor and for a runner after this one."""
+        record.replace(self.at / "gpu.json", {"peak_gb": round(self.gpu_peak, 2), "used_s": round(self.gpu_s, 1), "off_s": round(self.gpu_off_s, 1),
+                                              "short": self.gpu_short})
 
     def settle_card(self):
         """Once it has run for a while, no more than its peak until then suggests; settled once, since the rest is promised to others from
@@ -179,7 +185,7 @@ class Runner:
         self.repos, self.spaces = Repos(self.base / "repos"), Workspaces(self.base / "ws")
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
-                      "reserves": self.systemd and launch.limits_memory(), "gpu_reserves": True}
+                      "reserves": self.systemd and launch.limits_memory(), "gpu_reserves": True, "gpu_room": wire.CARD_ROOM}
         self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs", "limit_s"}
         self.facts["cores"] = min(self.facts["cores"], self.part.get("cores", math.inf))
         self.facts["gb"] = min(self.facts["gb"], self.part.get("gb", math.inf) + self.facts["reserve_gb"])
@@ -627,7 +633,7 @@ class Runner:
         needs = asked["needs"]
         return {"argv": [*said["wrap"], "bash", "-c", asked["command"]], "prepare": prepare, "cwd": str(tree / cwd), "root": str(tree),
                 "env": job_environment(a.grant, mark, self.runtime(a), said["env"]), "mark": mark, "cores": needs["cores"], "gb": needs["gb"],
-                "limit_s": asked.get("limit_s"), "nice": 19 if asked.get("background") else 0, "gpu": a.grant.get("gpu") is not None,
+                "limit_s": asked.get("limit_s"), "nice": 19 if asked.get("background") else 0, "gpu": a.grant.get("gpu") is not None, "again": bool(a.grant.get("again")),
                 "unit": self.systemd, "boot": machine.boot_id(), "awake": self.awake_path(),
                 "workspace": a.workspace.id, "origin": a.origin, "outputs": said["outputs"]}
 
@@ -680,10 +686,13 @@ class Runner:
             same = [x for x in others if x.grant.get("gpu") == card]
             left = min(there["gb"] - there["used_gb"] - sum(max(0.0, x.reserve_gpu_gb - x.gpu_gb) for x in same),
                        self.card_gb(there) - sum(max(x.reserve_gpu_gb, x.gpu_gb) for x in same))
-            # Beside what is kept for each, there stays room for any one of them to reach its claim.
-            left -= max((x.asked["needs"].get("gpu_gb") or 0) - max(x.reserve_gpu_gb, x.gpu_gb) for x in (*same, a))
+            # Beside what is kept for each, there stays a part of the room that any one of them needs to reach its claim (the planner
+            # keeps all of it where one of them could not run again).
+            left -= wire.CARD_ROOM * max((x.asked["needs"].get("gpu_gb") or 0) - max(x.reserve_gpu_gb, x.gpu_gb) for x in (*same, a))
             if left < a.reserve_gpu_gb - .1:        # the planner knows it rounded
                 return Refused(f"no graphics memory: {max(left, 0):.1f} GB are left on card {card}")
+            if self.short_of_card(a, there):        # it may want its memory before the next look
+                a.keep_card()
         return None
 
     def launch(self, a):
@@ -1213,16 +1222,22 @@ class Runner:
                     past, a.gpu_seen = min(now - a.gpu_seen, 30) if a.gpu_seen else 0, now
                     a.gpu_s += past * a.gpu_use * bool(mine)
                     a.gpu_off_s += past * (not mine)
-                    record.replace(a.at / "gpu.json", {"peak_gb": round(a.gpu_peak, 2), "used_s": round(a.gpu_s, 1), "off_s": round(a.gpu_off_s, 1)})
+                    self.short_of_card(a, card)
+                    a.keep_card()
             for card in cards:
                 self.squeeze_card(card, [a for a in on if a.grant["gpu"] == card["index"]])
                 card["others"] = any(self.owner(pid) is None for pid in card["programs"])
             self.cards = cards
 
+    def short_of_card(self, a, card):
+        """Whether the card has less free than the job could still take of its claim. A program that asks for memory then may get none."""
+        a.gpu_short = a.gpu_short or card["gb"] - card["used_gb"] < (a.asked["needs"].get("gpu_gb") or 0) - a.gpu_gb
+        return a.gpu_short
+
     def squeeze_card(self, card, jobs):
         """A card that is all but full while several jobs are on it: one of them ends, before a program that asks for memory gets none. It is
         one beyond its claim, for good; else, where more than one is beyond what was kept for it, one of these, to run again with all of
-        its claim, as `room`. A single one has the room that stays free for that. Of several the latest to begin."""
+        its claim, as `room`. A single one goes on: it may need no more. Of several the latest to begin."""
         if len(jobs) < 2 or min(card["gb"] - card["used_gb"], self.card_gb(card) - sum(a.gpu_gb for a in jobs)) >= CARD_SPARE_GB or \
                 any((a.at / "stop").exists() for a in jobs):
             return
