@@ -1095,7 +1095,7 @@ class Store(fleet.Fleet):
             s = r["submission"]
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
-                    (r["report"] or {}).get("began"), r["use"] or {}, reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
+                    (r["report"] or {}).get("began"), r["use"] or {}, head=r["head"], reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
                     full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]))      # not to be started twice, or was
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
@@ -1122,6 +1122,8 @@ class Store(fleet.Fleet):
             if d.job not in queue:
                 continue
             j = queue.pop(d.job)
+            if d.head and j.head is None:
+                self._run("UPDATE jobs SET head=? WHERE id=?", now, j.id)
             row = self._row(j.id)
             if row["state"] != "queued":
                 continue

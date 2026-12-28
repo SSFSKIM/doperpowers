@@ -276,12 +276,14 @@ class Placement(unittest.TestCase):
         jobs[0].submission["needs"]["cores"] = 16       # what waits for one of them is told when that one ends
         self.assertEqual(self.decide([*jobs[:3], job(20, cores=16)], [host(cores=24, gb=40)], runs)[20].reason["until"] - NOW, 450)
 
-    def test_a_job_that_has_waited_very_long_is_kept_waiting_by_nothing_that_may_outlast_its_turn(self):
+    def test_a_job_for_which_a_machine_has_long_been_kept_free_waits_for_nothing_that_may_outlast_its_turn(self):
         history = [History("p", "known", 100, "a", 1, 1)]
-        for age, there in ((3600, "a"), (6000, None)):
-            jobs = [active(job(1, seconds=400), elapsed=100), job(2, alone=True, age=age), job(3, seconds=600, name="known"), job(4, seconds=200)]
+        for head, there in ((None, "a"), (NOW - 900, "a"), (NOW - 3000, None)):
+            jobs = [active(job(1, seconds=400), elapsed=100), job(2, alone=True, age=9000), job(3, seconds=600, name="known"), job(4, seconds=200)]
+            jobs[1].head = head
             d = self.decide(jobs, None, history)
             self.assertEqual((d[3].machine, d[4].machine), (there, "a"))
+            self.assertEqual([d[n].head for n in (2, 3, 4)], [True, False, False])
 
     def test_what_is_kept_is_what_the_runs_before_used(self):
         m = host(cores=16, gb=36)           # 32 for jobs

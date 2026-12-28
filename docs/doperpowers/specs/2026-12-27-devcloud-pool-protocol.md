@@ -235,8 +235,9 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - While a job waits for a card, a machine that has one it could use takes no job without `gpu` that another machine can take.
 - `risky` changes nothing but that a machine with a `share` takes none. (Until 28 December such a job had its card alone.)
 - Once a job has waited ten minutes, only what fits beside it starts before its turn, or what is surely over by then: by its limit, or
-  twice what is expected of it, and a minute to be prepared; once it has waited an hour and a half, by its limit alone. (Until 28 December four times. Lengths are
-  spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job: an evening's jobs planned again wait 12 minutes, not 20.)
+  what is expected of it, and a minute to be prepared; once a machine has been kept free for it that way for 45 minutes, by its limit alone. (Until 28 December four
+  times what is expected. Lengths are spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job. An evening's jobs
+  planned again wait a third less, exclusive ones a fifth longer.)
 - Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, without runs that failed within five seconds and with those that reached their limit, else the mean of the project's jobs that use a card, or of those that
@@ -362,6 +363,8 @@ is committed before the first request, a machine has at most one open, and it st
   processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
   one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping. An output that a queued job needs keeps no
   machine that is to be deleted, idle or by hand: it is sent away before the runner's yes, and the job may wait for hours for something else.
+- **Nobody pays.** When a cloud refuses a start or a creation because billing is off, no machine of that cloud is asked to go or deleted until one starts there again, or for
+  six hours after the last such refusal: what runs goes on running, what stops doesn't come back. The clouds say it nowhere else (Google's project still reads as paid).
 - **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
   `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
   the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,

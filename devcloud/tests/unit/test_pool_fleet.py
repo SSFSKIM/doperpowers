@@ -181,6 +181,26 @@ class Life(Fleet):
         self.go(1200)
         self.assertEqual((self.cloud.machines, [m["state"] for m in self.store.machines()]), ({}, ["gone", "gone"]))
 
+    def test_where_nobody_pays_none_is_let_go_since_none_would_come_back(self):
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now)
+        name, g = self.brought_up()
+        self.assertFalse(list(self.store._run("SELECT * FROM unpaid")))         # since one started
+        self.cloud.create = mock.Mock(side_effect=No("unpaid", "no billing"))
+        more = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(30, attempt(g))
+        self.assertTrue(self.cloud.create.called)
+        self.store.cancel(more)
+        self.go(10, ended(g))
+        self.go(1200)
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.now += 6 * 3600
+        self.go(100)
+        leave = self.wait(name)["leave"]
+        self.store._run("INSERT OR REPLACE INTO unpaid VALUES('p',?)", self.now)        # a refusal comes while it hands over
+        self.go(5, leaving=dict(change=leave["change"], ok=True, kept_until=None))
+        self.go(60)
+        self.assertEqual((self.machine()["power"]["is"], self.cloud.machines[name].power), ("on", "on"))
+
     def test_somebody_connected_or_work_from_outside_keeps_it(self):
         name, g = self.brought_up()
         self.go(10, ended(g))
