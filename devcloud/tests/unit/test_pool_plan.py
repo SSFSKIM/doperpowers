@@ -409,6 +409,15 @@ class Placement(unittest.TestCase):
             one.full = True
             self.assertIsNone(self.decide([run, other], [m])[2].machine)
             one.full = False
+        run.again = False       # its grant is from before, and its supervisor knows nothing of it
+        self.assertIsNone(self.decide([run, other], [m])[2].machine)
+
+    def test_a_card_too_small_for_the_claim_is_not_taken_for_what_is_kept(self):
+        m = host(cards=[12, 24])
+        m.facts.update(gpu_reserves=True, gpu_room=.5)
+        runs = [History("p", "known", 60, "a", 1, 1, .1, 1, asked_cores=1, asked_gb=1, asked_gpu_gb=20, exit=0) for _ in range(3)]
+        d = self.decide([job(1, gpu_gb=20, name="known")], [m], runs)[1]
+        self.assertEqual((d.machine, d.gpu), ("a", 1))
 
     def test_a_running_job_s_card_counts_by_what_was_kept_or_by_more_that_it_uses(self):
         m = host(cards=[20])

@@ -136,12 +136,6 @@ def check_submission(body):
         raise ValueError("expected a workspace's job number")
 
 
-def _whole(row):
-    """Whether all that a job asks for is kept for it: it is not to be started twice, or was."""
-    s = row["submission"]
-    return bool(s.get("once") or s.get("in") or s["needs"].get("alone") or row["reruns"])
-
-
 def _kept(row, what="gb"):
     """The memory kept for a job that was granted, or "gpu_gb", a card's: as its machine says, else as the grant does. None: all it asked for."""
     said = (row["use"] or {}).get("kept_" + what) if row["phase"] == "running" else None
@@ -697,6 +691,8 @@ class Store(fleet.Fleet):
                       bool(other and other["cancelled"]))
             self._run("UPDATE meta SET next_id=max(next_id,?)", job + 1)
         self._record_grant(machine, grant)
+        if grant.get("again") is False and not (s.get("once") or s.get("in") or s["needs"].get("alone")):
+            self._run("UPDATE jobs SET reruns=max(reruns,1) WHERE id=?", job)       # it had been run again already, which the backup doesn't know
         self._run("INSERT OR IGNORE INTO before_recovery VALUES(?)", job)
 
     def _attempt(self, machine, job, n):
@@ -1046,8 +1042,8 @@ class Store(fleet.Fleet):
                 return reason("gpu", "GPU unavailable.", host, ids)
             most = [n["gpu_gb"] for n in (needs, *(r["submission"]["needs"] for r in there))]
             kept = [m if g is None else g for m, g in zip(most, (d.reserve_gpu_gb, *(_kept(r, "gpu_gb") for r in there)))]
-            part = 1 if j.full or any(_whole(r) for r in there) else facts.get("gpu_room", 1)
-            if sum(kept) + part * max(m - k for m, k in zip(most, kept)) > card["gb"] + 1e-6:
+            part = 1 if j.full or not all(r["grant_body"].get("again") for r in there) else facts.get("gpu_room", 1)
+            if most[0] > card["gb"] or sum(kept) + part * max(m - k for m, k in zip(most, kept)) > card["gb"] + 1e-6:
                 return reason("gpu-memory", "GPU memory reserved.", host, ids)
 
     def _assigned(self, row):
@@ -1112,7 +1108,8 @@ class Store(fleet.Fleet):
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
                     (r["report"] or {}).get("began"), r["use"] or {}, head=r["head"], reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
-                    full=_whole(r))
+                    full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]),      # not to be started twice, or was
+                    again=bool((r["grant_body"] or {}).get("again")))       # its supervisor knows of it only if its grant said so
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
                     self._finish(j.id, "lost", why)

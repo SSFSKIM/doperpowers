@@ -686,9 +686,11 @@ class Runner:
             same = [x for x in others if x.grant.get("gpu") == card]
             left = min(there["gb"] - there["used_gb"] - sum(max(0.0, x.reserve_gpu_gb - x.gpu_gb) for x in same),
                        self.card_gb(there) - sum(max(x.reserve_gpu_gb, x.gpu_gb) for x in same))
-            # Beside what is kept for each, there stays a part of the room that any one of them needs to reach its claim (the planner
-            # keeps all of it where one of them could not run again).
-            left -= wire.CARD_ROOM * max((x.asked["needs"].get("gpu_gb") or 0) - max(x.reserve_gpu_gb, x.gpu_gb) for x in (*same, a))
+            # Beside what is kept for each, there stays a part of the room that any one of them needs to reach its claim, and all of it
+            # where one of them would not be run again.
+            left -= (wire.CARD_ROOM if all(x.grant.get("again") for x in (*same, a)) else 1) * max((x.asked["needs"].get("gpu_gb") or 0) - max(x.reserve_gpu_gb, x.gpu_gb) for x in (*same, a))
+            if (needs.get("gpu_gb") or 0) > self.card_gb(there) + .1:
+                return Refused(f"it wants {needs['gpu_gb']:g} GB of graphics memory and card {card} has {self.card_gb(there):g}")
             if left < a.reserve_gpu_gb - .1:        # the planner knows it rounded
                 return Refused(f"no graphics memory: {max(left, 0):.1f} GB are left on card {card}")
             if self.short_of_card(a, there):        # it may want its memory before the next look

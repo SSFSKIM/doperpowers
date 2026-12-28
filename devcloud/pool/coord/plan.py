@@ -151,7 +151,7 @@ class _Request:
         card = max(self.gpu_gb, j.use.get("gpu_gb") or 0) if j.state == "running" else self.gpu_gb
         share = GPU_PRIOR if gpu is None else min(1, max(LEAST_SHARE, gpu * 1.15))
         return _Demand(j.id, cores, gb, share if n.get("gpu") else 0,
-                       card, max(most, card), n.get("risky", False), n.get("alone", False), aside, j.full)
+                       card, max(most, card), n.get("risky", False), n.get("alone", False), aside, j.full or j.state != "queued" and not j.again)
 
 
 @dataclass(slots=True)
@@ -430,7 +430,7 @@ class _Calendar:
         if d.gpu and not self.machine.facts.get("gpu_reserves"):
             d = replace(d, gpu_gb=d.gpu_most, gpu=1 if d.risky else d.gpu)      # nor does it let one that is risky share a card
         best, why = None, None
-        for card in base.cards if d.gpu else (None,):
+        for card in [g["index"] for g in self.machine.facts["gpus"] if g["gb"] >= d.gpu_most] if d.gpu else (None,):
             if kind := base.blocker(d, card):
                 why = _reason(self.name, kind, f"{kind} unavailable with the current load outside the pool")
                 continue

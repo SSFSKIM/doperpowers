@@ -18,6 +18,7 @@ class Job:
     reserve_gb: float | None = None  # what was kept for it at its grant; none: its limit
     reserve_gpu_gb: float | None = None  # of a card's memory, likewise
     full: bool = False  # its whole limit is to be kept for it, whatever runs of its name used
+    again: bool = True  # of one that was granted: it is run again where its card has no memory for it
     inputs: list[dict] = field(default_factory=list)  # {machine, path, job}
     refusals: dict = field(default_factory=dict)  # machine -> reason until its next try
     head: float | None = None  # since when a machine has been kept free for it (Decision.head)

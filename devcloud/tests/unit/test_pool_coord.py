@@ -468,6 +468,20 @@ class TestRecord(Pool):
         self.report(ended(h, why="cancelled"))
         self.assertEqual(self.store.job(h["job"])["end"]["why"], "cancelled")
 
+    def test_a_restored_record_learns_that_a_job_was_run_again_already(self):
+        g = self.grant()
+        backup = self.store.backup()
+        short = ended(g, why="room")
+        short["end"].update(began=self.now - 20, ended=self.now)
+        self.report(short)
+        self.now += 130
+        self.report(short)
+        [h] = self.wait()["grants"]
+        self.assertEqual((g["again"], h["again"]), (True, False))
+        self.open("copy", backup)
+        self.report(attempt(h, "refused"), short)
+        self.assertEqual(self.store.job(g["job"])["reruns"], 1)
+
     def test_final_end_does_not_make_a_restored_log_whole(self):
         g = self.grant()
         j = g["job"]

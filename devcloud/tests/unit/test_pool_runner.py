@@ -320,8 +320,8 @@ class Jobs(standin.Case):
         self.assertEqual((end["why"], end["gpu_gb"], c.log(1)), ("gpu-fault", 5.0, "0 PCI_BUS_ID yes\n"))
         self.assertEqual((c.over(3)["end"]["why"], c.log(3)), ("exit", "fine\n"))
         # 18 GB are free. What may still take more than that and gets no memory runs again, where it may and where its own words say so.
-        for job, claims, again, says, ends in ((4, 20, True, "VK_ERROR_OUT_OF_DEVICE_MEMORY", ("room", True)), (5, 20, False, "out of memory", ("exit", True)),
-                                               (6, 20, True, "wrong picture", ("exit", True)), (7, 12, True, "out of memory", ("exit", False))):
+        for job, claims, again, says, ends in ((4, 20, True, "VK_ERROR_OUT_OF_DEVICE_MEMORY", ("room", True)), (5, 20, True, "wrong picture", ("exit", True)),
+                                               (6, 12, True, "out of memory", ("exit", False))):
             c.grant(job, f"echo {says}; exit 3", commit, gpu=0, needs={"gpu": True, "gpu_gb": claims}, reserve_gpu_gb=2, again=again)
             end = c.over(job)["end"]
             self.assertEqual((end["why"], end["gpu_short"], end["exit"]), (*ends, 3), job)
@@ -778,12 +778,16 @@ class Store(unittest.TestCase):
         self.assertEqual(why(attempt(11, False, gpu=0, gpu_gb=1.0, risky=True)), "")
         for job, claim, kept, fits in ((13, 20.0, 8.0, True), (14, 21.0, 8.0, False), (15, 6.0, 6.0, True)):      # 14 are left, and half of what it may still take stays free
             a = attempt(job, False, gpu=0, gpu_gb=claim)
-            a.grant["reserve_gpu_gb"] = kept
+            a.grant.update(reserve_gpu_gb=kept, again=True)
+            self.assertEqual(not why(a), fits and job != 13, job)       # all of it stays free beside one that is not run again
+            on_card.grant["again"] = True
             self.assertEqual(not why(a), fits, job)
-        on_card.asked["needs"]["gpu_gb"] = 18.0      # it may take 10 more, of which half stay free
+            on_card.grant["again"] = False
+        on_card.asked["needs"]["gpu_gb"] = 18.0      # it may take 10 more, which stay free
         on_card.grant["reserve_gpu_gb"] = 8.0
-        self.assertEqual(why(attempt(16, False, gpu=0, gpu_gb=9.0)), "")
-        self.assertIn("9.0 GB are left", why(attempt(17, False, gpu=0, gpu_gb=10.0)))
+        self.assertEqual(why(attempt(16, False, gpu=0, gpu_gb=4.0)), "")
+        self.assertIn("4.0 GB are left", why(attempt(17, False, gpu=0, gpu_gb=5.0)))
+        self.assertIn("card 0 has 24", why(attempt(18, False, gpu=0, gpu_gb=25.0)))
         self.assertIn("does not answer", why(attempt(12, False, gpu=1, gpu_gb=1.0)))
 
     def test_what_the_rule_said_last_holds_until_it_says_something_else(self):
