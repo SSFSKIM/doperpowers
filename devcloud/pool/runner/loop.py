@@ -558,7 +558,10 @@ class Runner:
         """Counts what the job will probably take of the disk, and refuses it where that isn't there: a disk that others fill up ends them all."""
         if (w.state["job"], w.state["attempt"]) != (a.job, a.attempt) or not a.disk:
             fresh = w.state["job"] is None
-            disk = {"start": 0.0 if fresh else round(growth.taken(w.at) or 0, 2), "fresh": fresh, "want": round(self.growth.expect(a.asked, fresh), 2)}
+            start = 0.0 if fresh else growth.taken(w.at)
+            # Nothing else starts beside a timed job, and what it takes is not looked at while it runs.
+            unknown = start is None or a.asked["needs"].get("alone")
+            disk = {"start": start, "fresh": fresh, "want": 0.0 if unknown else round(self.growth.expect(a.asked, fresh), 2)}
             wire.write_durably(a.at / "disk.json", disk)
             a.disk = disk
         if self.tight():
@@ -755,8 +758,11 @@ class Runner:
         if a.workspace:
             self.keep(a, wanted, [p for p in plan["outputs"] if p not in wanted])
             a.workspace.save(used=time.time())
-            if a.disk and self.measure(a):
-                self.growth.learn(a.asked, a.disk["fresh"], max(0.0, a.grown))
+            if self.measure(a):
+                try:
+                    self.growth.learn(a.asked, a.disk["fresh"], max(0.0, a.grown))
+                except OSError as error:        # no reason not to be over
+                    say(f"{a.key}: {error}")
         else:
             wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": dict.fromkeys(wanted, "its workspace is gone")})
         self.clear_runtime(a)           # after the outputs: one can be a link to there
@@ -1322,6 +1328,8 @@ class Runner:
 
     def make_room(self):
         with self.room_lock:
+            if not self.roomy():        # what was still to come a while ago may be there by now
+                self.look_at_disk()
             self.drop_fetched(REFETCHED_S, short=True)
             for a in sorted(list(self.attempts.values()), key=lambda a: (a.job, a.attempt)):
                 if self.roomy() and self.takes_jobs():
@@ -1352,18 +1360,38 @@ class Runner:
 
     def measure(self, a):
         """Looks how many GB more of the attempt there are than when it came, and answers whether that worked."""
-        there = growth.taken(a.workspace.at, a.at / "out") if a.workspace else None
+        there = growth.taken(a.workspace.at, a.at / "out") if a.workspace and a.disk and a.disk["start"] is not None else None
         if there is not None:
             a.grown = there - a.disk["start"]
         return there is not None
 
-    def watching_disk(self):
-        """What the jobs took so far, looked at where it can matter, and never beside a job that is timed."""
-        time.sleep(15)
+    def look_at_disk(self):
+        """What the jobs took so far. Answers with those that run."""
         running = [a for a in list(self.attempts.values()) if a.active and a.disk and a.workspace]
-        if machine.disk_free(self.base) < self.coming() + 2 * self.disk_wanted() and not any(a.asked["needs"].get("alone") for a in running):
-            for a in running:
-                self.measure(a)
+        for a in running:
+            self.measure(a)
+        return [a for a in running if a.state == "running"]
+
+    def disk_full(self):
+        """Whether the disk is so full that all who write to it will soon fail."""
+        return machine.disk_free(self.base) < max(5, self.disk_wanted() / 6)
+
+    def watching_disk(self):
+        """Ends one job before the disk is full for all, and for whoever else works there: the one that took the most."""
+        time.sleep(5)
+        if not self.disk_full():
+            return
+        self.make_room()
+        if not self.disk_full():
+            return
+        running = self.look_at_disk()
+        if not running or any((a.at / "stop").exists() for a in running):
+            return
+        last = max(running, key=lambda a: a.grown)
+        if last.grown > (wire.DISK_GB if len(running) == 1 else 1):
+            say(f"{last.key} ends with its {last.grown:.1f} GB: the disk is all but full")
+            wire.write_durably(last.at / "disk.json", {**last.disk, "took": round(last.grown, 1)})
+            record.stop(last.at, "disk" if last.grown > wire.DISK_GB else "disk-room")
 
     def roomy(self, times=1.0):
         """Whether enough is free, with what goes in a few minutes (`clear_moved`), and also for what the jobs here will still take."""

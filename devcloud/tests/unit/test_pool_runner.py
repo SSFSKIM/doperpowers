@@ -879,7 +879,7 @@ class Store(unittest.TestCase):
             for a, w in zip(jobs[:2], spaces):
                 a.workspace, w.holder = w, a.key
                 r.disk_for(a, w)
-            self.assertEqual((r.coming(), jobs[0].disk), (16.0, {"start": 0.0, "fresh": True, "want": 10}))     # its own name's, and the project's mean
+            self.assertEqual((round(r.coming(), 1), jobs[0].disk), (16.0, {"start": 0.0, "fresh": True, "want": 10}))     # its own name's, and the project's mean
             self.assertNotIn(idle.id, r.spaces.all)          # 19 less 16 is under a quarter of the 20
             with self.assertRaisesRegex(workspace.Refused, "21 GB are free, and the jobs here will probably take 22 more"):
                 r.disk_for(jobs[2], spaces[2])
@@ -888,11 +888,37 @@ class Store(unittest.TestCase):
             self.assertEqual(jobs[0].coming, 1.0)
             with mock.patch.object(loop.growth, "taken", lambda *_: None):
                 self.assertFalse(r.measure(jobs[0]))
+                r.look_at_disk()
             jobs[0].state = "ended"
             self.assertEqual((jobs[0].coming, loop.Attempt(jobs[1].at).coming), (0.0, 6.0))
         self.assertEqual(loop.growth.Growth(r.growth.path).expect({"project": "a/b", "name": "x", "needs": {}}, True), 6.0)
         (self.base / "some").write_bytes(b"x" * 3_000_000)
         self.assertAlmostEqual(loop.growth.taken(self.base / "some", self.base / "none"), .003, places=3)
+
+    def test_a_disk_that_runs_full_ends_the_job_that_took_the_most(self):
+        for sizes, ends in (((41, 3), "disk"), ((12, 3), "disk-room"), ((12,), None), ((41,), "disk"), ((.5, .4), None)):
+            with self.subTest(sizes=sizes):
+                r, jobs = self.runner(), []
+                for i, gb in enumerate(sizes, 1):
+                    r.take(self.grant(r, i))
+                    a = r.attempts[f"{i}-1"]
+                    a.workspace = r.spaces.make(self.grant(r, i), a.key, i)
+                    r.disk_for(a, a.workspace)
+                    a.state = "running"
+                    jobs.append(a)
+                size = {a.workspace.at: gb for a, gb in zip(jobs, sizes)}
+                with mock.patch.object(loop.time, "sleep"), mock.patch.object(loop.growth, "taken", lambda at, _: size[at]), \
+                        mock.patch.object(machine, "disk_wanted", lambda _: 60.0):
+                    for free in (11, 9, 9):
+                        with mock.patch.object(machine, "disk_free", lambda _: free):
+                            r.watching_disk()
+                        self.assertEqual((jobs[0].at / "stop").exists(), free == 9 and ends is not None)
+                self.assertFalse(any((a.at / "stop").exists() for a in jobs[1:]))
+                if ends:
+                    self.assertEqual(((jobs[0].at / "stop").read_text(), record.read(jobs[0].at / "disk.json")["took"]), (ends, sizes[0]))
+                r.alone.close()
+                shutil.rmtree(r.store)
+                shutil.rmtree(self.base / "ws")
 
     def test_a_tree_goes_where_what_is_still_to_go_leaves_too_little_free_for_jobs(self):
         r = self.runner()

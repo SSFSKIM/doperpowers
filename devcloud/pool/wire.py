@@ -18,10 +18,11 @@ WAIT_S = 25                 # how long a request is held open
 KEEP_ENDED_S = 7 * 86400    # a runner keeps an ended attempt's record this long after it was acknowledged
 KEEP_OUTPUT_S = 3 * 86400   # and its outputs this long
 CARD_ROOM = .5             # of a card's memory: of what one job there may still take of its claim, the part that nobody else is given
+DISK_GB = 25                # a job that has taken more than this of a disk that runs full is ended for good, a smaller one runs again
 TICKET_S = 600             # how long a leave to read an output holds
 FINAL = ("finished", "cancelled", "lost")
 STATES = ("queued", "granted", "running", *FINAL)
-ENDS = ("exit", "cancelled", "memory", "room", "machine-memory", "limit", "gpu-fault", "interrupted")
+ENDS = ("exit", "cancelled", "memory", "room", "machine-memory", "disk", "disk-room", "limit", "gpu-fault", "interrupted")
 
 
 class WireError(Exception):

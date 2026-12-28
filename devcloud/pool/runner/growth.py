@@ -16,10 +16,11 @@ def taken(*paths):
     if not there:
         return 0.0
     try:
-        ran = subprocess.run(["du", "-sk", *there], capture_output=True, text=True, timeout=120)       # what goes away meanwhile is no matter
-    except subprocess.TimeoutExpired:
+        ran = subprocess.run(["du", "-sk", *there], capture_output=True, timeout=120)       # what goes away meanwhile is no matter
+        sizes = [int(line.split()[0]) for line in ran.stdout.splitlines()]
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
         return None
-    return sum(int(line.split()[0]) for line in ran.stdout.splitlines()) * 1024 / 1e9
+    return sum(sizes) * 1024 / 1e9 if len(sizes) == len(there) else None
 
 
 class Growth:

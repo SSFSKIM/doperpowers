@@ -370,7 +370,7 @@ class Supervisor:
             "signal": os.WTERMSIG(status) if not gone and os.WIFSIGNALED(status) else None, "why": why,
             "began": self.start, "ended": time.time(), "peak_gb": round(self.peak, 3), "cpu_s": round(self.cpu, 2),
             "gpu_gb": gpu.get("peak_gb"), "gpu_s": gpu.get("used_s"), "gpu_off_s": gpu.get("off_s"), "gpu_short": short,
-            "log_bytes": os.fstat(self.log.fileno()).st_size})
+            "disk_gb": (record.read(self.at / "disk.json") or {}).get("took"), "log_bytes": os.fstat(self.log.fileno()).st_size})
 
 
 def says_no_memory(log):

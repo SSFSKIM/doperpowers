@@ -131,12 +131,13 @@ a thread of the job waited for a processor (absent where the kernel doesn't tell
 run for a while: a background one for three minutes, then half as much again as its peak until then; any other for eight, then twice
 its peak and 2 GB. A grant that keeps the whole limit is never lessened.
 
-`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
-"gpu_gb", "gpu_s", "gpu_off_s", "gpu_short", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
+`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|disk|disk-room|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
+"gpu_gb", "gpu_s", "gpu_off_s", "gpu_short", "disk_gb", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
 on the card (both null without a card, absent from an older runner). `memory` means over its own limit, `room` over a lower bound its runner drew, or that it failed after its own output said that it got no
 memory, while the card had for a time less left (`gpu_short`) than it could still take of its claim, and its grant said `again` (such a job is run again),
 `machine-memory` that the machine had none left while
-the job kept to it. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
+the job kept to it. `disk` and `disk-room` end the job that took the most of a disk that was all but full (under a sixth of `disk_wanted_gb`, at least 5 GB, with nothing left to
+delete): for good where it took more than 25 GB (`disk_gb`), else to run again. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
 `seq` rises for the life of the runner's store, across boots and restarts. A report not newer than the last one taken is
 answered and otherwise ignored. A different store id without renewal is refused (`409 machine-changed`).

@@ -722,10 +722,10 @@ class Store(fleet.Fleet):
         # Where its machine ran short of memory it would be the next to end again, for as long as others hold it there.
         delays = {}
         for machine, end in self._run("SELECT machine, end FROM attempts WHERE job=? AND state='ended' ORDER BY attempt", j.id):
-            if end["why"] in ("room", "machine-memory"):
+            if end["why"] in ("room", "machine-memory", "disk-room"):
                 delays[machine] = min(600, delays.get(machine, 60) * 2)
                 if (until := end["ended"] + delays[machine]) > now:
-                    j.refusals[machine] = dict(reason("memory", f"{machine}: it ran short of memory; waiting to retry.", machine), until=until)
+                    j.refusals[machine] = dict(reason("memory", f"{machine}: it ran short of {'disk' if end['why'] == 'disk-room' else 'memory'}; waiting to retry.", machine), until=until)
         if len(faults) >= 3:
             return faults[-1].get("why") or "Three refusals for a reason of the job's own."
 
@@ -735,7 +735,7 @@ class Store(fleet.Fleet):
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
             if why := dict(room="Its machine ran short of memory: now all that it asked for is kept for it", **{
-                    "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
+                    "disk-room": "Its machine's disk was all but full", "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
                 return self._again(row, why) if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
             if state == "lost" and rebooted:
