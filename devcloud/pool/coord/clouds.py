@@ -4,6 +4,7 @@ decisions; each step reads the record anew, so all of it may be killed at any mo
 import dataclasses
 import json
 import pathlib
+import shutil
 import threading
 import time
 import traceback
@@ -146,12 +147,19 @@ class Clouds:
                 traceback.print_exc()
             time.sleep(STEP_S)
 
+    def short(self):
+        """How many bytes the disk of the kept outputs lacks of a tenth free, below which it soon refuses what a full machine sends it."""
+        disk = shutil.disk_usage(self.store.kept)
+        return max(0, disk.total // 10 - disk.free)
+
     def decide(self):
         while True:
             try:
                 self.store.shape()
-                for job, attempt, path in self.store.expired():
-                    pathlib.Path(self.store.kept_path(job, attempt, path)).unlink(missing_ok=True)
+                for work in self.store.expired, lambda: self.store.evicted(self.short()):
+                    work()
+                    for path in self.store.gone.iterdir():
+                        path.unlink()
             except Exception:
                 traceback.print_exc()
             time.sleep(STEP_S)

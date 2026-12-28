@@ -213,7 +213,8 @@ class Store(fleet.Fleet):
                     self.db.execute("UPDATE use_history SET exit=(SELECT json_extract(a.end,'$.exit') FROM attempts a JOIN jobs j ON j.id=a.job "
                                     "AND j.attempt=a.attempt WHERE a.job=use_history.job)")
         self.kept = self.path / "kept"
-        self.kept.mkdir(exist_ok=True)
+        self.gone = self.kept / ".gone"
+        self.gone.mkdir(parents=True, exist_ok=True)
         self.url = None         # where the outputs kept here are served
         self.cache = None       # and what jobs compiled, by cache.py
         self.login_ca = None    # whose logins the machines let in (login.py)
@@ -519,6 +520,11 @@ class Store(fleet.Fleet):
                       job, s["key"], encode(s), self.clock())
             self._plan()
             return self._job(job)
+
+    def tidy_sources(self):
+        with self._tx(False):
+            needed = {r["submission"]["commit"] for r in self._run(_CURRENT + "WHERE " + _LIVE) if r["submission"].get("commit")}
+        self.sources.tidy(needed)
 
     def source(self, machine, project, commit, have, token=None):
         with self._tx(False):
