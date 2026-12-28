@@ -167,7 +167,7 @@ class Fleet:
         if row and row["facts"]:        # a card that one machine failed to find is no lack of the kind
             return dict(row["facts"], gpus=row["facts"]["gpus"] or cards)
         return dict(os="linux", arch=spec.get("arch", "x86_64"), cores=spec["cores"], gb=spec["gb"], disk_gb=spec.get("disk_gb") or 100,
-                    reserve_gb=max(2, spec["gb"] / 16), reserves=True, gpu_reserves=True,
+                    reserve_gb=max(2, spec["gb"] / 16), reserves=True, gpu_reserves=True, gpu_room=wire.CARD_ROOM,
                     gpus=cards)
 
     # --- as the planner sees them -----------------------------------------------
@@ -605,6 +605,8 @@ class Fleet:
                 return "an output that a job is fetching"
         if load.get("people"):
             return "somebody is connected"
+        if load.get("ruled"):       # a landing's gate, say, between two of its steps
+            return "its own rule keeps it for somebody"
         if any(g["use"] > .1 or g["used_gb"] - g["pool_gb"] > 1 for g in load.get("gpus") or []):
             return "work from outside the pool on its GPU"
         if load.get("load_cores", load.get("busy_cores", 0) - load.get("pool_cores", 0)) > .5:

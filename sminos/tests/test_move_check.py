@@ -130,6 +130,8 @@ class Scan(Machine):
         self.assertEqual((list(use["mcp"]), use["whole"], use["read"]), (["plan"], True, use["total"]))
         self.assertEqual(check.leaned_on(use)["hosts"], ["alpha", "gamma", "beta"])   # longago is no loss
         self.assertEqual(check.leaned_on(use)["tools"], ["ssh"], "not gh, which it never ran")
+        use["programs"]["SSH"] = (3, time.time())
+        self.assertEqual(check.leaned_on(use)["tools"], ["ssh"], "a Mac's disk finds the same file for SSH")
         self.assertEqual(use["models"], {})
         said = [{"type": "assistant", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at)), "message": {
             "model": model, "role": "assistant", "content": [{"type": "text", "text": 'it says "message":{"model":"quoted"}'}]}}

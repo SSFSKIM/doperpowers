@@ -369,6 +369,17 @@ class Placement(unittest.TestCase):
         self.assertIsNone(d[3].machine)
         self.assertEqual(self.decide([job(2, alone=True)], [m])[2].reason["kind"], "cores")
 
+    def test_no_machine_is_emptied_for_an_exclusive_job_that_somebody_s_work_there_keeps_from_starting(self):
+        m = host(cores=32)
+        m.facts["reserves"] = True
+        run = active(job(1, cores=1, seconds=100))
+        jobs = [job(2, alone=True, age=700), job(3, seconds=400)]
+        for load, reason, other in ((12, "cores", "a"), (1.5, "alone", None)):
+            m.now["load_cores"] = load
+            d = self.decide([run, *jobs], [m])
+            self.assertEqual((d[2].machine, d[2].reason["kind"], d[3].machine), (None, reason, other))
+            self.assertEqual(self.decide(jobs, [m])[2].machine, None if load == 12 else "a")
+
     def test_of_a_card_s_memory_what_the_runs_before_used_is_kept_and_room_for_one_to_reach_its_claim(self):
         m = host(cores=16, gb=40, cards=[20])
         jobs = [job(i, gpu_gb=8, name="known") for i in (1, 2, 3, 4)]
@@ -381,6 +392,32 @@ class Placement(unittest.TestCase):
         self.assertEqual(self.decide([*jobs, job(5, gpu_gb=1)], [m], runs)[5].reason["kind"], "gpu-memory")
         jobs[1].full = True
         self.assertEqual(self.decide(jobs, [m], runs)[4].reason["kind"], "gpu-memory")
+
+    def test_a_runner_that_runs_a_job_again_wants_less_of_a_card_kept_free(self):
+        m = host(cards=[20])
+        m.facts.update(gpu_reserves=True, gpu_room=.5)
+        run = active(job(1, gpu_gb=12), card=0, gpu=.1, gpu_gb=1)
+        run.reserve_gpu_gb = 3
+        m.now["gpus"][0].update(used_gb=1, pool_gb=1)
+        other = job(2, gpu_gb=12.5)
+        self.assertEqual(self.decide([run, other], [m])[2].machine, "a")            # 3 kept, and half of the 9 that the first may still take
+        other.submission["needs"]["gpu_gb"] = 13
+        self.assertIsNone(self.decide([run, other], [m])[2].machine)
+        other.submission["needs"]["gpu_gb"] = 9
+        for one in (run, other):        # all of the 9 where one of the two could not run again
+            self.assertEqual(self.decide([run, other], [m])[2].machine, "a")
+            one.full = True
+            self.assertIsNone(self.decide([run, other], [m])[2].machine)
+            one.full = False
+        run.again = False       # its grant is from before, and its supervisor knows nothing of it
+        self.assertIsNone(self.decide([run, other], [m])[2].machine)
+
+    def test_a_card_too_small_for_the_claim_is_not_taken_for_what_is_kept(self):
+        m = host(cards=[12, 24])
+        m.facts.update(gpu_reserves=True, gpu_room=.5)
+        runs = [History("p", "known", 60, "a", 1, 1, .1, 1, asked_cores=1, asked_gb=1, asked_gpu_gb=20, exit=0) for _ in range(3)]
+        d = self.decide([job(1, gpu_gb=20, name="known")], [m], runs)[1]
+        self.assertEqual((d.machine, d.gpu), ("a", 1))
 
     def test_a_running_job_s_card_counts_by_what_was_kept_or_by_more_that_it_uses(self):
         m = host(cards=[20])

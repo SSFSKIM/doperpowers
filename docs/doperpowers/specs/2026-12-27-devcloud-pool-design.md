@@ -186,9 +186,12 @@ never with a guess.
   machine.) What is left even then lets a job go beyond its claim, up to three times: ending it helps nobody while
   memory is free (eight ended so in two hours, each to be found and sent again by its session). Such a job is the first to end when the
   machine runs short, and for good. A foreground job within its share is never touched. A job that may not be started twice has its whole claim kept from the start.
-  A card's memory is kept the same way, with room beside it for any one job there to reach its claim. Half of that room was tried on an evening
-  replayed (28 December): GPU jobs waited 5.6 minutes at the mean instead of 8.4. It stays whole, since a program whose allocation fails within
-  its claim ends like a failed test, which the runner can't tell from one; more cards shorten that wait without this.
+  A card's memory is kept the same way, with room beside it for half of what any one job there may still take until its claim. With room for all
+  of it (until 28 December) two cards had 3 to 7 of their 22 GB in use at the median while sixty jobs waited up to three hours; that day's jobs planned again
+  waited 10 minutes at the mean with half and 18 with all, and the cards were overfull no longer. A program whose allocation fails within its claim ends
+  like a failed test. So the runner notes when a card had less left than a job's claim, and such a job is run again, once and with all of its claim kept,
+  if its output says that it got no memory; if it says nothing of the kind, the job's last line says how short the card was. Beside a job that may not run
+  twice the room stays whole.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; short jobs go
   first within a bounded share; one machine is emptied for an exclusive job, and jobs short enough to end before it is empty

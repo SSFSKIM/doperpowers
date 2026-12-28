@@ -109,29 +109,30 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "again": <whether it may be started once more>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
 "cache": {"url", "token"} where there is a store of compiled files}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "gpu_room": 0.5, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
-             "disk_wanted_gb": 30, "people": 1, "aside_cores": 3.5},
+             "disk_wanted_gb": 30, "people": 1, "ruled": false, "aside_cores": 3.5},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
                    "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5, "kept_gpu_gb": 3.0}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398, "copied_gb": 1.2}, "grant": Grant (full reports only)}]}
 
-`pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
+`ruled`: it is closed by its own `rule` or queue lock, and not for want of disk. `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
 a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less, settled once, for a job that had
 run for a while: a background one for three minutes, then half as much again as its peak until then; any other for eight, then twice
 its peak and 2 GB. A grant that keeps the whole limit is never lessened.
 
 `End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
-"gpu_gb", "gpu_s", "gpu_off_s", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
-on the card (both null without a card, absent from an older runner). `memory` means over its own limit, `room` over a lower bound its runner drew (such a job is run again),
+"gpu_gb", "gpu_s", "gpu_off_s", "gpu_short", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
+on the card (both null without a card, absent from an older runner). `memory` means over its own limit, `room` over a lower bound its runner drew, or that it failed after its own output said that it got no
+memory, while the card had for a time less left (`gpu_short`) than it could still take of its claim, and its grant said `again` (such a job is run again),
 `machine-memory` that the machine had none left while
 the job kept to it. `interrupted` means the machine restarted or the supervisor died: the command is over and its status is not known.
 
@@ -228,8 +229,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   From what is left then a job may take up to three times what it asked for; such a one is the first to end, as `memory`.
 - Of a card's memory likewise, on a machine whose facts say `"gpu_reserves": true` (`reserve_gpu_gb` in the grant): from three runs of its name that went
   well, the highest peak of the last ten and a quarter more; from twenty of its project that stated a claim, the part of it that half of them stayed
-  below, and a tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there always stays room for any one job there to
-  reach its claim. A job may go beyond its claim while the card has room. When less than 1 GB
+  below, and a tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there stays, of what any one job there may still
+  take until its claim, the part that the machine's facts give as `gpu_room` (absent: all of it), and all of it where one of them would not be run again. A job may go beyond its claim while the card has room. When less than 1 GB
   is left with several jobs on it, one ends, the latest to begin: of those beyond their claim, as `memory`; else, where more than one is beyond what was
   kept for it, of these, as `room`.
   After two minutes a running job keeps (`use.kept_gpu_gb`) no more than twice its peak until then and 1 GB, settled once, unless its whole claim is kept.
@@ -240,6 +241,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   times what is expected. Lengths are spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job. An evening's jobs
   planned again wait a third less, exclusive ones a fifth longer.)
 - Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
+  One starts where less than a twentieth of the processors is in use from outside the pool, and where an eighth is, beside running jobs, no machine is emptied for it: others would only
+  take the room again before it could start.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, without runs that failed within five seconds and with those that reached their limit, else the mean of the project's jobs that use a card, or of those that
   don't, but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
@@ -375,8 +378,8 @@ is committed before the first request, a machine has at most one open, and it st
   `"leaving": {"change": <id>, "ok": true, "kept_until": <unix or null>}` or `{"change", "ok": false, "why"}`; null while it is busy with it. It says yes only when it has no attempt that is not over, nothing the
   coordinator lacks, nobody connected, and has sent its kept outputs away (below); that yes is on its disk first, and from then on it refuses grants until a `wait` without `leave` or the next boot. Before the cloud is asked, the coordinator looks once more whether anything needs the machine. For `delete`, an output that could not be sent makes it a no. For `stop`, one over 256 MB stays, and
   `kept_until` is when the last of those left behind runs out, and the machine is not deleted before.
-- **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, less than half a
-  processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
+- **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, not closed by its
+  own rule (`ruled`: its owner's work may be between two steps), less than half a processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
   one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping. An output that a queued job needs keeps no
   machine that is to be deleted, idle or by hand: it is sent away before the runner's yes, and the job may wait for hours for something else.
 - **Nobody pays.** When a cloud refuses a start or a creation because billing is off, no machine of that cloud is asked to go or deleted until one starts there again, or for

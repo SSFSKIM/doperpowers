@@ -13,6 +13,11 @@ The Macs are the profile's `macs.toml`:
     names = ["laptop", "book"]       # what `ssh <name>` is said with; the Macs reach each other by the first
     address = "100.64.0.7"           # on the tailnet
     host_key = "ssh-ed25519 AAAA…"   # its /etc/ssh/ssh_host_ed25519_key.pub
+    port = 2222                      # optional: where sshd answers, unless it is 22
+
+`port` is for a Mac whose application firewall holds up connections that come
+from elsewhere: `tailscale serve --bg --tcp 2222 tcp://localhost:22` there hands
+them on from the Mac itself, past it.
 
 Read by both ends, so it is in the library they share. Python 3.11+."""
 
@@ -40,6 +45,7 @@ class Mac:
     names: tuple
     address: str
     host_key: str      # without its comment
+    port: int = 22
 
     @property
     def name(self):
@@ -61,9 +67,9 @@ def read(profile_dir):
         raise ValueError(f"{FILE} holds [[mac]] entries and nothing else")
     for index, entry in enumerate(entries):
         where = f"{FILE}: [[mac]] #{index + 1}"
-        if set(entry) != {"names", "address", "host_key"}:
-            raise ValueError(f"{where} has names, address and host_key, and nothing else")
-        names, address, key = entry["names"], entry["address"], entry["host_key"]
+        if set(entry) - {"port"} != {"names", "address", "host_key"}:
+            raise ValueError(f"{where} has names, address and host_key, maybe a port, and nothing else")
+        names, address, key, port = entry["names"], entry["address"], entry["host_key"], entry.get("port", 22)
         if not isinstance(names, list) or not names or not all(isinstance(n, str) and _NAME.match(n) for n in names):
             raise ValueError(f"{where}: names is a list of ssh host names")
         if not isinstance(address, str) or not _ADDRESS.match(address):
@@ -71,10 +77,12 @@ def read(profile_dir):
         match = _HOST_KEY.match(key.strip()) if isinstance(key, str) else None
         if not match:
             raise ValueError(f"{where}: host_key is not a public key's line")
+        if type(port) is not int or not 0 < port < 65536:
+            raise ValueError(f"{where}: port is not one")
         if taken & {*names, address}:
             raise ValueError(f"{where}: {', '.join(sorted(taken & {*names, address}))} is another Mac's")
         taken |= {*names, address}
-        found.append(Mac(tuple(names), address, match[1]))
+        found.append(Mac(tuple(names), address, match[1], port))
     return tuple(found)
 
 
@@ -83,7 +91,7 @@ def ssh_config(macs, known=KNOWN):
     blocks = ["# Written by devcloud (boot step 8) from the profile's macs.toml; edits here are lost at the next reconcile.\n"]
     for mac in macs:
         patterns = dict.fromkeys([*mac.names, mac.address])
-        blocks.append(f"Host {' '.join(patterns)}\n  HostName {mac.address}\n  HostKeyAlias {_alias(mac)}\n"
+        blocks.append(f"Host {' '.join(patterns)}\n  HostName {mac.address}\n  Port {mac.port}\n  HostKeyAlias {_alias(mac)}\n"
                       f"  GlobalKnownHostsFile {known}\n  IdentityFile ~/{KEY}\n  IdentitiesOnly yes\n")
     return "\n".join(blocks)
 

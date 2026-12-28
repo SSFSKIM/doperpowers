@@ -7,6 +7,7 @@ attempt has a systemd unit; elsewhere it is watched, and an overrun is ended whe
 import ctypes
 import os
 import pathlib
+import re
 import select
 import signal
 import subprocess
@@ -18,6 +19,9 @@ from . import procs, record
 
 GRACE_S = 5           # from being asked to end to being killed
 PREPARE_S = 3600      # the longest a repository's prepare command may take
+LOOK_BACK = 32 << 20  # bytes of a log's end
+# As Vulkan, CUDA, OpenGL, PyTorch and people write it.
+NO_MEMORY = re.compile(rb"out[ _]of[ _](?:[a-z]+[ _])?memory|OutOf[A-Za-z]*Memory", re.I)
 
 
 class Group:
@@ -358,11 +362,22 @@ class Supervisor:
         os.fsync(self.log.fileno())       # the end says how long the log is
         gone = status is None
         gpu = record.read(self.at / "gpu.json") or {}
+        short = bool(status and gpu.get("short"))
+        if short and why == "exit" and self.plan.get("again") and says_no_memory(self.at / "log"):
+            why = "room"
         wire.write_durably(self.at / "end.json", {
             "exit": None if gone or os.WIFSIGNALED(status) else os.WEXITSTATUS(status),
             "signal": os.WTERMSIG(status) if not gone and os.WIFSIGNALED(status) else None, "why": why,
             "began": self.start, "ended": time.time(), "peak_gb": round(self.peak, 3), "cpu_s": round(self.cpu, 2),
-            "gpu_gb": gpu.get("peak_gb"), "gpu_s": gpu.get("used_s"), "gpu_off_s": gpu.get("off_s"), "log_bytes": os.fstat(self.log.fileno()).st_size})
+            "gpu_gb": gpu.get("peak_gb"), "gpu_s": gpu.get("used_s"), "gpu_off_s": gpu.get("off_s"), "gpu_short": short,
+            "log_bytes": os.fstat(self.log.fileno()).st_size})
+
+
+def says_no_memory(log):
+    """Whether a program said that it got no memory. Nothing but its own words tells a failed allocation from a failed test."""
+    with open(log, "rb") as file:
+        file.seek(max(0, os.fstat(file.fileno()).st_size - LOOK_BACK))
+        return bool(NO_MEMORY.search(file.read()))
 
 
 def interrupted(at, now):

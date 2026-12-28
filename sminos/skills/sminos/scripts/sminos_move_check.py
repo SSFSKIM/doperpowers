@@ -501,6 +501,14 @@ def stamp(text):
         return 0.0
 
 
+def written_so(path):
+    """Whether that file's name stands on the disk as it is written here: a Mac's disk finds `head` for the HEAD of a git command."""
+    try:
+        return os.path.basename(path) in os.listdir(os.path.dirname(path))
+    except OSError:
+        return True
+
+
 def leaned_on(use, now=None):
     """What of `used` is worth asking the other machine for: used in the last
     week, programs found here and used twice or more, git and gh at the first use.
@@ -512,7 +520,7 @@ def leaned_on(use, now=None):
     tools, own, first = [], [], [n for n in ("git", "gh") if n in recent["programs"]]
     for n in first + [n for n in recent["programs"] if n not in first and use["programs"][n][0] > 1]:
         at = shutil.which(n, path=path)
-        if at and "/plugins/" not in at:
+        if at and "/plugins/" not in at and written_so(at):
             tools.append(n)
             if sys.platform == "darwin" and at.startswith(SYSTEMS_OWN):   # on Linux what a person installs is there too
                 own.append(n)

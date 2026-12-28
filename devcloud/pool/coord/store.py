@@ -691,6 +691,8 @@ class Store(fleet.Fleet):
                       bool(other and other["cancelled"]))
             self._run("UPDATE meta SET next_id=max(next_id,?)", job + 1)
         self._record_grant(machine, grant)
+        if grant.get("again") is False and not (s.get("once") or s.get("in") or s["needs"].get("alone")):
+            self._run("UPDATE jobs SET reruns=max(reruns,1) WHERE id=?", job)       # it had been run again already, which the backup doesn't know
         self._run("INSERT OR IGNORE INTO before_recovery VALUES(?)", job)
 
     def _attempt(self, machine, job, n):
@@ -732,7 +734,7 @@ class Store(fleet.Fleet):
         if end["why"] not in wire.ENDS or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
-            if why := dict(room="Its machine ran short of memory, of which less than it asked for was kept for it: now all of it is", **{
+            if why := dict(room="Its machine ran short of memory: now all that it asked for is kept for it", **{
                     "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
                 return self._again(row, why) if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
@@ -1040,7 +1042,8 @@ class Store(fleet.Fleet):
                 return reason("gpu", "GPU unavailable.", host, ids)
             most = [n["gpu_gb"] for n in (needs, *(r["submission"]["needs"] for r in there))]
             kept = [m if g is None else g for m, g in zip(most, (d.reserve_gpu_gb, *(_kept(r, "gpu_gb") for r in there)))]
-            if sum(kept) + max(m - k for m, k in zip(most, kept)) > card["gb"] + 1e-6:
+            part = 1 if j.full or not all(r["grant_body"].get("again") for r in there) else facts.get("gpu_room", 1)
+            if most[0] > card["gb"] or sum(kept) + part * max(m - k for m, k in zip(most, kept)) > card["gb"] + 1e-6:
                 return reason("gpu-memory", "GPU memory reserved.", host, ids)
 
     def _assigned(self, row):
@@ -1105,7 +1108,8 @@ class Store(fleet.Fleet):
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
                     (r["report"] or {}).get("began"), r["use"] or {}, head=r["head"], reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
-                    full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]))      # not to be started twice, or was
+                    full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]),      # not to be started twice, or was
+                    again=bool((r["grant_body"] or {}).get("again")))       # its supervisor knows of it only if its grant said so
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
                     self._finish(j.id, "lost", why)
@@ -1150,7 +1154,7 @@ class Store(fleet.Fleet):
                 inputs = [self._ticket(self._row(i["job"]), i["path"]) for i in j.inputs]
                 grant = dict(job=j.id, attempt=row["attempt"] + 1, generation=self._meta()["generation"],
                              incarnation=m["incarnation"], submission=row["submission"], inputs=inputs,
-                             workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, reserve_gpu_gb=d.reserve_gpu_gb, submitted=row["submitted"], granted=now)
+                             workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, reserve_gpu_gb=d.reserve_gpu_gb, again=not j.full, submitted=row["submitted"], granted=now)
                 if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
                     grant["pool_toml"] = known["pool_toml"]
                 if self.cache:

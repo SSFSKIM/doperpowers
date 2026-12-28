@@ -57,7 +57,7 @@ class LinesTest(Home):
         self.assertNotEqual(self.file.stat().st_ino, written, "the file was written into, not replaced")
         self.assertEqual(self.run_("add", "dc-b-0002@gce.77", KEY2), (0, ["dc-a-0001@gce.77", "dc-b-0002@gce.77"]))
         self.assertEqual(self.file.read_bytes(), THEIRS + b"\n" + b"".join(
-            f'from="100.64.0.0/10,fd7a:115c:a1e0::/48" ssh-ed25519 {key} devcloud-host:{name}\n'.encode()
+            f'from="100.64.0.0/10,fd7a:115c:a1e0::/48,127.0.0.1,::1" ssh-ed25519 {key} devcloud-host:{name}\n'.encode()
             for name, key in (("dc-a-0001@gce.77", KEY), ("dc-b-0002@gce.77", KEY2))))
         self.assertEqual(self.run_("drop", "dc-a-0001@gce.77", "dc-unknown@gce.77"), (0, ["dc-b-0002@gce.77"]))
         self.assertEqual(self.run_("drop", "dc-b-0002@gce.77"), (0, []))
