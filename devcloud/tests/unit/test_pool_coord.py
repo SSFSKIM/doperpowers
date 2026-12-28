@@ -155,7 +155,7 @@ class TestRecord(Pool):
         self.assertEqual(tuple(self.store._one("SELECT gpu,gpu_gb,asked_gpu_gb FROM use_history WHERE job=?", jobs[0])), (.25, 2, 9))
 
     def test_a_job_that_filled_a_disk_is_over_and_one_that_was_in_the_way_runs_again(self):
-        for why, state in (("disk", "finished"), ("disk-room", "queued")):
+        for why, state in (("disk", "finished"), ("disk-room", "queued"), ("still", "granted")):
             g = self.grant()
             over = ended(g, why=why)
             over["end"].update(began=self.now - 20, ended=self.now)

@@ -153,9 +153,10 @@ class Leaves(Case):
         self.assertGreater(len(c.reports), reports)
         c.leave = None
         c.change()
-        time.sleep(2)
-        reached = c.sending
-        time.sleep(1)
+        reached, until = None, time.monotonic() + 30          # what the two sockets hold already arrives yet
+        while reached != c.sending and time.monotonic() < until:
+            reached = c.sending
+            time.sleep(1)
         self.assertEqual((c.sending, c.outputs), (reached, {}))
         c.slowly = 0
         self.assertTrue(c.ask(2)["ok"])

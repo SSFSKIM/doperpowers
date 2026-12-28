@@ -731,11 +731,11 @@ class Store(fleet.Fleet):
 
     def _ended(self, row, item, attempt, rebooted):
         end = item["end"]
-        if end["why"] not in wire.ENDS or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
+        if not re.fullmatch("[a-z-]{1,40}", str(end["why"])) or not isinstance(end["log_bytes"], int) or end["log_bytes"] < 0:
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
             if why := dict(room="Its machine ran short of memory: now all that it asked for is kept for it", **{
-                    "disk-room": "Its machine's disk was all but full", "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
+                    "disk-room": "Its machine's disk was all but full", "still": "It stood still for ten minutes while its machine's owner needed the processors", "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
                 return self._again(row, why) if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
             if state == "lost" and rebooted:
@@ -1154,7 +1154,7 @@ class Store(fleet.Fleet):
                 inputs = [self._ticket(self._row(i["job"]), i["path"]) for i in j.inputs]
                 grant = dict(job=j.id, attempt=row["attempt"] + 1, generation=self._meta()["generation"],
                              incarnation=m["incarnation"], submission=row["submission"], inputs=inputs,
-                             workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, reserve_gpu_gb=d.reserve_gpu_gb, again=not j.full, submitted=row["submitted"], granted=now)
+                             workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, reserve_gpu_gb=d.reserve_gpu_gb, again=not j.full, elsewhere=bool(d.alternatives) and not j.full, submitted=row["submitted"], granted=now)
                 if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
                     grant["pool_toml"] = known["pool_toml"]
                 if self.cache:

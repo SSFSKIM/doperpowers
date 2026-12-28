@@ -73,6 +73,16 @@ class ShowTest(ClientBase):
         self.assertEqual((code, out), (0, ""))
         self.assertIn("--all", err)
 
+    def test_a_job_that_stands_still_says_so(self):
+        self.three()
+        self.pool.change(412, doing="stands still since 12:31 UTC: a landing's gate has the processors")
+        said = "stands still since 12:31 UTC: a landing's gate has the processors"
+        out = self.client("ps")[1]
+        self.assertIn("412  stands still  blue", out)
+        self.assertIn(f"job 412 on blue {said}. It goes on from there by itself", out)
+        self.assertIn(said, self.client("top")[1])
+        self.assertEqual(self.client("ps", "412")[1].count(said), 1)
+
     def test_jobs_whose_fate_is_not_known(self):
         self.three()
         self.pool.change(412, state="unknown", unknown=True)

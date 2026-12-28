@@ -336,7 +336,14 @@ def standing(job):
         return f"{name}: {outcome(job)}"
     if job.get("unknown") or state == "unknown":      # a stream says it by the state alone
         return f"{name} is on {machine}, which has not been heard from; what it did is known when {machine} is back"
+    if stands(job):
+        return f"{name} on {machine} {job['doing']}. It goes on from there by itself"
     return f"{name} goes to {machine}" if state == "granted" else f"{name} runs on {machine}"
+
+
+def stands(job):
+    """Whether its machine's owner needs the processors just now, so that nothing of it runs."""
+    return job["state"] == "running" and (job.get("doing") or "").startswith("stands still")
 
 
 class Follow:
@@ -354,8 +361,8 @@ class Follow:
         if state in OVER or state != "queued" and not job.get("machine"):
             return
         news = (state, job.get("machine"), [reason.get(name) for name in ("kind", "machine", "holders")]
-                if state == "queued" else None)
-        if self.told and state == "running" and self.told[0][:2] == ("granted", job["machine"]) and now - self.told[1] < SOON_S:
+                if state == "queued" else stands(job) and job["doing"])
+        if self.told and state == "running" and not stands(job) and self.told[0][:2] == ("granted", job["machine"]) and now - self.told[1] < SOON_S:
             return              # it went there a moment ago: that it runs is what was to be expected
         if not self.told or self.told[0] != news or state == "queued" and now - self.told[1] > REASON_S:
             self.told = news, now
@@ -371,7 +378,7 @@ class Follow:
         self.at = int(headers.get("X-Next") or self.at + len(data))
         self.state = headers.get("X-State") or self.state
         self.machine = headers.get("X-Machine") or self.machine
-        self.tell({"id": self.job, "state": self.state, "machine": headers.get("X-Machine"),
+        self.tell({"id": self.job, "state": self.state, "machine": headers.get("X-Machine"), "doing": json.loads(headers.get("X-Doing") or "null"),
                    "reason": json.loads(headers.get("X-Reason") or "null")})
         if self.state not in OVER:
             return False
@@ -484,6 +491,8 @@ def outcome(job):
     if kind == "disk":
         return f"ended with {number(end.get('disk_gb'))} GB of files when its machine's disk was all but full: have it delete what it no longer needs, " \
                "such as a second build or an archive, and run it again"
+    if kind == "still":
+        return "ended because its machine's owner needed the processors for long"
     if kind == "disk-room":
         return "ended because its machine's disk was all but full"
     if kind == "limit":

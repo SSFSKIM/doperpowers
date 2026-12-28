@@ -7,7 +7,7 @@ import time
 from .. import wire
 from .common import REFUSED, ClientError, clock, money, number, seconds, session, short, span, table
 from .link import refusal, unreachable
-from .run import OVER, Follow, account, follow, outcome, say, standing, why
+from .run import OVER, Follow, account, follow, outcome, say, standing, stands, why
 
 WIDTH = 60          # of a command in a list
 POWER = {"starting": "starting", "leaving": "going", "stopping": "going", "deleting": "going", "off": "off"}
@@ -33,10 +33,10 @@ def _took(job, now):
 def _state(job):
     if job["state"] in OVER:
         end = job.get("end") or {}
-        return outcome(job) if end.get("why") == "exit" else {"memory": "over memory", "machine-memory": "no memory", "disk": "disk full", "disk-room": "disk full", "limit": "over limit"}.get(
+        return outcome(job) if end.get("why") == "exit" else {"memory": "over memory", "machine-memory": "no memory", "disk": "disk full", "disk-room": "disk full", "still": "stood still", "limit": "over limit"}.get(
             end.get("why"), "cancelled" if job["state"] == "cancelled" else "lost")
     return "unknown" if job.get("unknown") else "waits" if job["state"] == "queued" else "starts" \
-        if job["state"] == "granted" else "runs"
+        if job["state"] == "granted" else "stands still" if stands(job) else "runs"
 
 
 def jobs(link, args, project):
@@ -61,7 +61,7 @@ def jobs(link, args, project):
     for job in found:
         rows.append((str(job["id"]), _state(job), job.get("machine") or "-", _took(job, now), _what(job), job.get("by") or ""))
     print(table(rows), end="")
-    waits = [job for job in found if job["state"] == "queued"]
+    waits = [job for job in found if job["state"] == "queued" or stands(job)]
     for job in waits:
         print(standing(job))
     return None
@@ -76,7 +76,7 @@ def _whole(job):
     if job["state"] in OVER:
         lines = [account(job)]
     else:
-        doing = f", {job['doing']}" if job.get("doing") else ""
+        doing = f", {job['doing']}" if job.get("doing") and not stands(job) else ""
         lines = [f"{standing(job)}{doing}" + (f", for {_took(job, now)}" if job["state"] != "queued" else "")]
     rows = [("command", job.get("command") or ""),
             ("source", f"{job.get('project')} {job.get('worktree')} {(job.get('commit') or '')[:12]}"
@@ -163,7 +163,7 @@ def top(link, args):
 def _uses(job):
     """What a job uses of what it may."""
     use, needs = job.get("use") or {}, job.get("needs") or {}
-    if job["state"] == "granted" or not use:
+    if job["state"] == "granted" or stands(job) or not use:
         return job.get("doing") or f"{number(needs.get('cores'))} cores, {number(needs.get('gb'))} GB"
     gpu = f", GPU {use.get('gpu') or 0:.0%}" if needs.get("gpu") else ""
     return f"{number(use.get('cores'))}/{number(needs.get('cores'))} cores, {number(use.get('gb'))}/" \

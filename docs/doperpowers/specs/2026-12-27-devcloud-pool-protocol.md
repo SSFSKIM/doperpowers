@@ -59,8 +59,8 @@ What a submission and a stream may count on:
 
 - `POST /v1/jobs` answers the whole `Job`. An empty pack is a question, not an error: `need-source` with `have`, `[]` for a new project. A key known
   already is answered with its job before the source is looked at; `key-reused` carries its `id`.
-- `X-Reason` is the `Reason` as one line of ASCII JSON, and `X-Machine` names the machine once granted. `GET …/log` takes `state=<the X-State last seen>`
-  too, and an answer held open is sent at once when the state, the reason or the machine is another one.
+- `X-Reason` is the `Reason` as one line of ASCII JSON, and `X-Machine` names the machine once granted, `X-Doing` is the attempt's `doing` as a JSON string. `GET …/log` takes `state=<the X-State last seen>`
+  too, and an answer held open is sent at once when the state, the reason, the machine or `doing` is another one.
 - With `in`, the workspace stays as its job left it and the submission's source state is not applied. An input of `after` lands at the same
   path below the checkout's root; `cwd` and `out` count from there too.
 - Connections are kept alive. A body is read to its end, or the connection closed, before an error is answered.
@@ -109,7 +109,7 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "again": <whether it may be started once more>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "again": <whether it may be started once more>, "elsewhere": <likewise, and another machine could have taken it>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
 "cache": {"url", "token"} where there is a store of compiled files}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
@@ -131,7 +131,7 @@ a thread of the job waited for a processor (absent where the kernel doesn't tell
 run for a while: a background one for three minutes, then half as much again as its peak until then; any other for eight, then twice
 its peak and 2 GB. A grant that keeps the whole limit is never lessened.
 
-`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|disk|disk-room|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
+`End`: `{"exit": 0 | null, "signal": null, "why": "exit|cancelled|memory|room|machine-memory|disk|disk-room|still|limit|gpu-fault|interrupted", "began", "ended", "peak_gb", "cpu_s",
 "gpu_gb", "gpu_s", "gpu_off_s", "gpu_short", "disk_gb", "log_bytes"}`. `gpu_s` is how much of the card's time the job used, `gpu_off_s` how long it ran with none of its programs
 on the card (both null without a card, absent from an older runner). `memory` means over its own limit, `room` over a lower bound its runner drew, or that it failed after its own output said that it got no
 memory, while the card had for a time less left (`gpu_short`) than it could still take of its claim, and its grant said `again` (such a job is run again),
@@ -274,7 +274,8 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   or reserved one. The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output. With status 75 the jobs that
-  run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them.
+  run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them, and their `doing` begins with
+  "stands still". One that has stood for ten minutes and had run for less than five before ends as `still`, to run again elsewhere, where its grant said `elsewhere`.
 - `share`: `{"cores", "gb", "gpu_gb", "jobs", "limit_s"}`, each optional: the part of the machine that is the pool's. It is all that the reports tell of it (`facts.share`: `{"jobs", "limit_s"}`), and
   nothing runs `--alone` or `--risky` there. With `limit_s` only jobs whose `--limit` is no longer go there, so that the machine's owner never waits longer than that for it.
   All the pool's jobs together get `cores` processors at most: the runner says so to their slice when it starts.
