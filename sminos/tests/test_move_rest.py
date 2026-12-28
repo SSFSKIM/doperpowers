@@ -598,6 +598,41 @@ class Look(unittest.TestCase):
             R.look("5e551011-0000-4000-8000-000000000000")
 
 
+class Unseen(unittest.TestCase):
+    """A module loaded again while main waits for its agents has seen nothing of it, and there is nothing to see."""
+    TOLD = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "waiting"}], "stop_reason": "end_turn"}},
+            {"type": "system", "subtype": "stop_hook_summary"}, {"type": "system", "subtype": "turn_duration"}]
+    RELOAD = [{"type": "user", "isMeta": True, "message": {"content": "(no content)"}}, {"type": "user", "message": {"content": "(no content)"}},
+              {"type": "system", "subtype": "local_command", "content": ""}, {"type": "queue-operation"}]
+    TYPED = [{"type": "user", "message": {"content": "<command-name>/model</command-name>"}}, {"type": "user", "message": {"content": "<local-command-stdout>ok"}}]
+    PROMPT = [{"type": "user", "message": {"content": "go on"}}]
+
+    def path(self, rows):
+        f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        self.addCleanup(os.unlink, f.name)
+        with f:
+            f.writelines(json.dumps({"uuid": str(uuid.uuid4()), **r}) + "\n" for r in rows)
+        return f.name
+
+    def test_whether_mains_turn_is_over_by_its_record(self):
+        result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}
+        for over, rows in ((True, self.TOLD), (True, self.TOLD + self.RELOAD * 2), (True, self.TOLD + self.TYPED), (False, self.TOLD + self.PROMPT),
+                           (False, self.TOLD + self.PROMPT + self.RELOAD), (False, self.TOLD + self.RELOAD[:2]), (False, self.TOLD[:2]),
+                           (False, [*self.TOLD, result]), (False, [])):
+            with self.subTest(rows=[r["type"] for r in rows]):
+                self.assertIs(R._is_over(self.path(rows)), over)
+
+    def test_the_module_is_told_so_and_only_then(self):
+        def said(session, op, body, wait_ms):
+            asked.append(body)
+            return {"loops": [{"id": "a1", "state": "unknown"}, {"id": "main", "state": "idle" if body.get("mainOver") else "unknown"}]}
+        for rows, state, times in ((self.TOLD + self.RELOAD, "idle", 2), (self.TOLD + self.PROMPT, "unknown", 1)):
+            asked, path = [], self.path(rows)
+            with self.subTest(state), mock.patch.object(R, "ask", said), mock.patch.object(R, "_transcript", lambda s: path):
+                self.assertEqual([v["state"] for v in R._asked("s", "move-state", {"move": "op"})["loops"]], ["unknown", state])
+                self.assertEqual(asked, [{"move": "op"}, {"move": "op", "mainOver": True}][:times])
+
+
 class AnothersPid(unittest.TestCase):
     def test_a_pid_given_to_another_is_no_helper(self):
         """A helper that ended between the two looks, its pid now a process of a command that runs on."""

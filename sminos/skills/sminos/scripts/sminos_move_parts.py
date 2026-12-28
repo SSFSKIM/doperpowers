@@ -23,6 +23,7 @@ Tests put a module of their own in this one's place (SMINOS_MOVE_PARTS).
 import contextlib
 import importlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -111,8 +112,11 @@ class rest(metaclass=_Part):
 
     @staticmethod
     def longest(session):
-        """How long the oldest call under way has run, in seconds."""
+        """How long the oldest call under way has run, in seconds; without end where a loop's work cannot be told (a module loaded
+        again in the middle of it)."""
         loops = ((_module("sminos_move_rest").facts(session).get("who") or {}).get("loops")) or []
+        if any(lo.get("state") == "unknown" for lo in loops):
+            return math.inf
         since = [c["since"] for lo in loops for c in lo.get("calls") or () if c.get("begun") and c.get("since")]
         return time.time() - min(since) / 1000.0 if since else 0.0
 

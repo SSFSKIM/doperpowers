@@ -577,6 +577,10 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
   }
   const released = releases.get(command.move)
   await known($)
+  if (command.mainOver === true && state.mainTurn === undefined) {
+    // By its own record (sminos_move_rest._asked): since this module was loaded it began no turn, or it were known here.
+    state.isTurnUnknown = false
+  }
   switch (command.op) {
     case 'move-rest': {
       if (!isText(command.move) || !isText(command.to)) {

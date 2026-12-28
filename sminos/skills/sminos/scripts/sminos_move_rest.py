@@ -82,11 +82,41 @@ def ask(session, op, body, wait_ms=20000):
     raise Refused("the session's bridge refused %s: %s" % (op, error or "status %s" % status))
 
 
+def _asked(session, op, body):
+    """An answer that says how each loop stands. A module loaded again in a session has seen nothing of main until its next
+    step, and there is none for as long as it waits for its agents: main's own record says then that its turn is over."""
+    got = ask(session, op, body, wait_ms=int(LOOK_S * 1000))
+    main = next((v for v in got.get("loops") or () if v["id"] == MAIN), {})
+    if main.get("state") == "unknown" and _is_over(_transcript(session)):
+        got = ask(session, op, {**body, "mainOver": True}, wait_ms=int(LOOK_S * 1000))
+    return got
+
+
+def _is_over(transcript):
+    """Whether the last turn of a transcript is over: nothing after the row that the engine ends each with but what commands of
+    its own left (2.1.358), which start none."""
+    mm, ran = A._open_map(transcript), False
+    if mm is None:
+        return False
+    with contextlib.closing(mm):
+        for row, _ in A._rows_back(mm):
+            kind = _kind(row)
+            if kind == "turn_duration":
+                return True
+            ran = ran or kind == "local_command"
+            if kind not in MODEL_ROWS:
+                continue
+            text = (row.get("message") or {}).get("content") if kind == "user" else None
+            if not isinstance(text, str) or not (text.lstrip().startswith(S.COMMAND_ROW_TAGS) or ran and text.strip() in ("", "(no content)")):
+                return False
+    return False
+
+
 def look(session):
     """How the session stands (move-who), which changes nothing there: so one that is late is waited for longer, and asked again."""
     for n in (2, 1, 0):
         try:
-            return ask(session, "move-who", {}, wait_ms=int(LOOK_S * 1000))
+            return _asked(session, "move-who", {})
         except Late:
             if not n:
                 raise
@@ -365,7 +395,7 @@ def state(session, op, lease_s=None, seal_s=None):
         body["leaseMs"] = int(lease_s * 1000)
     if seal_s is not None:
         body["sealMs"] = int(seal_s * 1000)
-    out = _shown(session, op, ask(session, "move-state", body, wait_ms=LOOK_S * 1000))
+    out = _shown(session, op, _asked(session, "move-state", body))
     main = next((x for x in out["loops"] if x["id"] == MAIN), None)
     if main is None or main["on_disk"] or main["state"] not in ("held", "idle"):
         return out

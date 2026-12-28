@@ -10,6 +10,7 @@ changed, `told` what the asker heard, `sins` what no part may ever be asked. `sc
 import contextlib
 import fcntl
 import json
+import math
 import os
 import sys
 import time
@@ -311,7 +312,8 @@ class home:
 class rest:
     @staticmethod
     def longest(session):
-        return 0
+        with world() as w:
+            return math.inf if goes_wrong(w, "unseen") else 0
 
     @staticmethod
     def options(session):
@@ -335,6 +337,8 @@ class rest:
             hold = w["a"]["hold"]
             if goes_wrong(w, "late_state"):
                 raise Late("the session is too busy to answer")
+            if goes_wrong(w, "blind"):
+                return {"at_rest": False, "waits_for": [{"id": "main", "state": "unknown"}]}
             if goes_wrong(w, "unread"):
                 return {"cannot": "a message was not read"}
             if hold and w["scenario"].get("unwritten"):   # held, and its last row not on the disk until it goes on
