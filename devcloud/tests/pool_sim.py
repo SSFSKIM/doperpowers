@@ -274,6 +274,8 @@ def replay(tasks, machines, policy):
             for d in actions:
                 if not d.machine:
                     t = waiting[d.job]
+                    if d.head and t.job.head is None:
+                        t.job.head = now
                     if t.estimate is None:
                         t.estimate = d.reason["until"]
                     continue
