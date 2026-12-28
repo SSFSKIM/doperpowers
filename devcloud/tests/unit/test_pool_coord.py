@@ -109,7 +109,7 @@ class TestRecord(Pool):
             self.store.submit(body | {"command": "other"}, b"")
         self.assertEqual(error.exception.code, "key-reused")
         self.assertEqual(len(self.store.jobs()), 1)
-        self.assertTrue(self.store.source("one", "test", self.sha, []).startswith(b"PACK"))
+        self.assertTrue(self.store.source("one", "test", self.sha, []).read().startswith(b"PACK"))
         with self.assertRaises(wire.WireError):
             self.store.source("two", "test", self.sha, [])
 

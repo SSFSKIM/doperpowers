@@ -97,10 +97,13 @@ def install(path, listen, cache=None):
         config.unlink(missing_ok=True)
     if shutil.which("systemctl") and subprocess.run(
             ["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0:
-        units = {"devcloud-coord.service": ("devcloud pool coordinator", args, "")}
+        # Hundreds of threads that wait, each with some of the memory it once used: malloc's many heaps came to 1.3 GB in two hours, most of
+        # it swapped out, and answers that needed it back took longer than those who asked would wait.
+        heaps = "Environment=MALLOC_ARENA_MAX=2\n"
+        units = {"devcloud-coord.service": ("devcloud pool coordinator", args, heaps)}
         if config.exists():
             units["devcloud-cache.service"] = ("devcloud pool: what its machines compiled", [sys.executable, "-m", "pool.coord.cache", "--dir", str(path)],
-                                               "Nice=5\nMemoryMax=700M\n")
+                                               heaps + "Nice=5\nMemoryMax=700M\n")
         subprocess.run(["loginctl", "enable-linger"], check=True)
         for name, (what, argv, more) in units.items():
             unit = pathlib.Path.home() / ".config/systemd/user" / name

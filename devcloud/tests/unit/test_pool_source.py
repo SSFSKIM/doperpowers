@@ -51,7 +51,7 @@ class SourceTest(unittest.TestCase):
         return sum(path.stat().st_size for path in (self.sources.repo("p") / "objects/pack").glob("*.pack"))
 
     def whole(self, commit):
-        return self.sources.pack("p", commit, []).startswith(b"PACK")
+        return self.sources.pack("p", commit, []).read().startswith(b"PACK")
 
     def test_a_day_of_submissions(self):
         self.base = self.state(0)
