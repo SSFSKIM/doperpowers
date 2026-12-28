@@ -16,6 +16,7 @@ from .workspace import Stopped, below
 
 DELIVER_S = 120        # how long the coordinator may take to get what it lacks before the answer is no
 FAILING_S = 120        # and an output may fail to arrive
+SMALL = 64 << 20       # the same where a cloud bills for what leaves it
 LARGE = 256 << 20      # an output beyond this stays on a disk that stays: sending it costs time and the cloud's price for traffic
 SENT_S = 300           # how long the coordinator may take to bring a sent output to its disk
 NAMED_S = 86400        # an output past its days that a waiting job names is sent to be kept this long
@@ -134,7 +135,7 @@ class Leaving:
                 time.sleep(0.3)
                 continue
             a, path, until = owed[0]
-            why = self.send(a, path, until, lambda: self.still(asked), LARGE if asked["how"] == "stop" else None)
+            why = self.send(a, path, until, lambda: self.still(asked), None if asked["how"] != "stop" else SMALL if self.runner.facts.get("cloud") else LARGE)
             if why and asked["how"] != "stop":
                 raise No(f"the output {path} of job {a.job} could not be sent away: {why}")
             if why:

@@ -454,6 +454,21 @@ class Told(Record):
         self.assertIn("copied: 13 GB of outputs went from machine to machine", text)
         self.assertIn("    films (s1): 12.5 GB in 2 runs", text)
 
+    def test_what_left_the_clouds_machines(self):
+        for name, zone in (("one", "us-west4-a"), ("two", "asia-east1-a")):
+            self.machine(name, on=[(0, 4 * H)])
+            self.store.db.execute("UPDATE machines SET facts=json_set(facts,'$.cloud',json(?)) WHERE name=?",
+                                  (json.dumps({"name": "google", "network": "n", "zone": zone}), name))
+        job = self.job("two", H, 2 * H, name="films")
+        self.store.db.execute("UPDATE attempts SET report=json(?)",
+                              (json.dumps({"workspace": {"copied_gb": 25, "copied_from": {"one": 20, "": 5}}}),))
+        for k, gb in enumerate((100, 130, 140, 5, 15)):        # it started again before the fourth
+            self.store.db.execute("UPDATE samples SET sample=json_set(sample,'$.sent_gb',?) WHERE machine='one' AND minute=?", (gb, (T0 + k * H // 2) // 60))
+        found = self.report()
+        self.assertEqual((found["copied"]["usd"], found["sent"]["gb"], found["sent"]["most"][0]["machine"]), (1.6, 55, "one"), job)
+        self.assertIn("network, not in that sum: 55 GB left the clouds' machines, $6.60 at the most; 20 GB of it, about $1.60, outputs that jobs elsewhere "
+                      "read. Most left one (55 GB)", " ".join(self.text("--since", "1d", "--brief").split()))
+
     def test_starts_that_all_failed_are_told_without_any_machine(self):
         self.machine("big-1", kind="big", power="gone")
         self.put("changes", id=9, machine="big-1", what="create", made=T0, ended=T0 + M, state="failed", error="quota: none", step={}, why="")

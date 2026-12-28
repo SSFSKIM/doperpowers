@@ -23,7 +23,7 @@ import traceback
 
 from .. import wire
 from . import gpu, growth, hold, launch, login, machine, outputs, procs, record, supervise
-from .leave import Leaving
+from .leave import SMALL, Leaving
 from .workspace import (Refused, Repos, Stopped, Workspaces, below, bring, held_open, job_environment, login_environment,
                         pool_toml, preparation)
 
@@ -34,6 +34,10 @@ FORGOTTEN = f"what is left of a job is kept for {wire.KEEP_ENDED_S // 86400} day
 # processors idle.
 SETTLED = {True: (180, 1.5, .5), False: (480, 2, 2)}
 REFETCHED_S = 1200        # and how long at least before build trees go for it: it may have come from another continent
+# What leaves a cloud costs there, a GB about as much as an hour of 8 processors: on 28 December the outputs sent away were a third of the bill.
+LONG_OUTPUT_S = 12 * 3600       # So all but small ones stay here, for so long at least while build trees can go instead (19 in 20 inputs are younger)
+WANTS_S = 120                   # so old may the coordinator's last word be on which are wanted
+LEAST_OUTPUT_S = 3 * 3600       # and for so long in any case; making one again costs less than sending it away
 OLD_OUTPUT_S = 6 * 3600   # when an output is seldom asked for any more: of 1700 that jobs asked for, 9 in 10 were under 5 hours old
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
@@ -67,6 +71,7 @@ class Attempt:
         self.placed = False                     # past the final check: its limits count
         self.workspace = self.origin = self.end = None
         self.outputs, self.not_kept, self.kept_at = [], {}, threading.Lock()
+        self.outputs_gb = {}                        # of those there are
         card = record.read(at / "gpu.json") or {}
         self.gpu_use, self.gpu_gb, self.gpu_peak = 0.0, 0.0, card.get("peak_gb") or 0.0
         # Of the time it runs: how much of a card's its programs used, and how long none of them was on the card.
@@ -156,6 +161,7 @@ class Attempt:
     def entry(self, full):
         said = {"job": self.job, "attempt": self.attempt, "state": self.state, "doing": self.doing, "began": None, "use": None,
                 "why": self.why, "job_fault": self.job_fault, "end": self.end, "outputs": self.outputs, "not_kept": dict(self.not_kept),
+                "outputs_gb": {p: gb for p, gb in list(self.outputs_gb.items()) if p in self.outputs},
                 "log_bytes": 0, "workspace": self.origin}
         if self.state in ("running", "ended"):
             said["began"] = (record.read(self.at / "began") or {}).get("at")
@@ -196,8 +202,9 @@ class Runner:
         self.growth = growth.Growth(self.store / "growth.json")
         self.repos, self.spaces = Repos(self.base / "repos"), Workspaces(self.base / "ws")
         self.wanting(record.read(self.store / "wants.json") or {"reserved": [], "keep": []})     # as last heard
+        self.wants_at = -math.inf
         self.facts = {**machine.facts(self.base, self.config.get("reserve_gb")), "serve": None, "leaves": True,
-                      "reserves": self.systemd and launch.limits_memory(), "gpu_reserves": True, "gpu_room": wire.CARD_ROOM}
+                      "reserves": self.systemd and launch.limits_memory(), "gpu_reserves": True, "gpu_room": wire.CARD_ROOM, "cloud": machine.cloud()}
         self.part = self.config.get("share") or {}        # of a machine that is somebody else's for the rest: {"cores", "gb", "gpu_gb", "jobs", "limit_s"}
         self.facts["cores"] = min(self.facts["cores"], self.part.get("cores", math.inf))
         self.facts["gb"] = min(self.facts["gb"], self.part.get("gb", math.inf) + self.facts["reserve_gb"])
@@ -260,6 +267,7 @@ class Runner:
             a.origin = plan.get("origin")
             if kept:
                 a.end, a.outputs, a.not_kept, a.state = record.read(at / "end.json"), kept["outputs"], kept["not_kept"], "ended"
+                a.outputs_gb = kept.get("gb") or {}
                 self.clear_runtime(a)
                 self.ship(a)
             elif a.state == "refused":
@@ -310,6 +318,7 @@ class Runner:
             if wants != self.wants:
                 record.replace(self.store / "wants.json", wants)
                 self.wanting(wants)
+            self.wants_at = time.monotonic()
         self.leaving.hear(answer.get("leave"))
         self.admit(answer.get("login_ca"))
         for grant in answer.get("grants", []):
@@ -633,7 +642,9 @@ class Runner:
         while True:
             try:
                 came = outputs.fetch(given["url"], given["ticket"], root, path, a.stopped)
-                a.origin = {**a.origin, "copied_gb": round(a.origin.get("copied_gb", 0) + came / 1e9, 3)}
+                each, there = a.origin.get("copied_from") or {}, given.get("machine") or ""        # none: the coordinator
+                a.origin = {**a.origin, "copied_gb": round(a.origin.get("copied_gb", 0) + came / 1e9, 3),
+                            "copied_from": {**each, there: round(each.get(there, 0) + came / 1e9, 3)}}
                 return
             except Refused as error:
                 raise Refused(f"the input {name} cannot be had: {error.why}", error.job_fault) from None
@@ -801,10 +812,11 @@ class Runner:
                 try:
                     outputs.copy(source, a.at / "out", clean, threading.Event(), durably=True)
                     a.not_kept.pop(path, None)
+                    a.outputs_gb[path] = round(outputs.size(a.at / "out" / clean) / 1e9, 3)
                     a.outputs = sorted({*a.outputs, path})
                 except (OSError, subprocess.CalledProcessError, Refused) as error:
                     a.not_kept[path] = f"it could not be copied: {outputs.why_failed(error)}"
-        wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept})
+        wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept, "gb": a.outputs_gb})
 
     def wanted(self, a):
         return [p for p in self.keeping.get(a.key, ()) if p not in a.outputs and p not in a.not_kept]
@@ -828,7 +840,7 @@ class Runner:
                         w.holder = None
             else:
                 a.not_kept.update(dict.fromkeys(paths, "it was not named before the job ended, and its workspace has been used since"))
-                wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept})
+                wire.write_durably(a.at / "kept.json", {"outputs": a.outputs, "not_kept": a.not_kept, "gb": a.outputs_gb})
             self.changed(a, "")
 
     # --- logs --------------------------------------------------------------------------------
@@ -941,7 +953,8 @@ class Runner:
             return {"incarnation": self.incarnation, "seq": self.next_seq(), "full": full, "generation": self.generation, "facts": facts,
                     "now": {**self.now, "pool_cores": round(pool_cores, 2), "aside_cores": round(aside_cores, 2), "free_gb": round(free_gb, 1),
                             "disk_free_gb": round(machine.disk_free(self.base), 1),
-                            "disk_wanted_gb": round(self.disk_wanted(), 1), "disk_coming_gb": round(self.coming(), 1), "gpus": cards},
+                            "disk_wanted_gb": round(self.disk_wanted(), 1), "disk_coming_gb": round(self.coming(), 1), "gpus": cards,
+                            **({"sent_gb": sent} if self.facts.get("cloud") and (sent := machine.sent_gb()) is not None else {})},
                     "workspaces": self.spaces.listing(), "attempts": entries, "leaving": self.leaving.answer}, told
 
     def card_gb(self, c):
@@ -1438,8 +1451,8 @@ class Runner:
 
     def send_off(self):
         """Outputs that are seldom asked for any more go to the coordinator's disk, from where whoever wants one gets it: the old
-        ones before it comes to build trees, younger ones when those were not enough."""
-        for old, times in (OLD_OUTPUT_S, 1.5), (OLD_OUTPUT_S / 6, 1.0):
+        ones before it comes to build trees, younger ones when those were not enough. Large ones that a cloud would bill for go for good."""
+        for old, times, large in (OLD_OUTPUT_S, 1.5, LONG_OUTPUT_S), (OLD_OUTPUT_S / 6, 1.0, LEAST_OUTPUT_S):
             for a in sorted((a for a in list(self.attempts.values()) if a.state == "ended" and a.outputs), key=lambda a: a.end["ended"] or 0):
                 if not self.roomy():
                     self.make_room()        # sending takes long, and a tree may have become free
@@ -1448,25 +1461,31 @@ class Runner:
                 ended = a.end["ended"] or 0
                 if not old < time.time() - ended < wire.KEEP_OUTPUT_S or a.key in self.keeping:
                     continue
+                if self.facts.get("cloud") and outputs.bytes_in(a.at / "out") > SMALL:
+                    # Only while it is known what is wanted. The coordinator is told first, and who was sent here before still gets it.
+                    if time.time() - ended > large and time.monotonic() - self.wants_at < WANTS_S:
+                        say(f"{a.key}: its outputs go to make room")
+                        self.expire(a, why=f"a large one, kept for {(time.time() - ended) / 3600:.0f} hours, until its machine needed the room; make it again")
+                    continue
                 if why := self.leaving.send_off(a):
                     say(f"{a.key}: its outputs stay here: {why}")
                     return
                 self.expire(a, ended + wire.KEEP_OUTPUT_S)
 
-    def expire(self, a, there_until=None):
-        """The attempt's outputs go, and whoever asks for one is told so, or has it from the coordinator until then: if that has
+    def expire(self, a, there_until=None, why=None):
+        """The attempt's outputs go, and whoever asks for one is told so (or `why`), or has it from the coordinator until then: if that has
         all of them, which may have changed since they were sent."""
         with a.kept_at:
-            size = outputs.bytes_in(a.at / "out") if there_until else 0
+            size = outputs.bytes_in(a.at / "out") if there_until or why else 0
             with self.lock:
                 if not a.outputs or a.key in self.keeping or there_until and not {*map(below, a.outputs)} <= {*self.leaving.sent(a)}:
                     return
                 until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(there_until))
-                a.not_kept = {**a.not_kept, **dict.fromkeys(a.outputs, f"kept until {until}")}
+                a.not_kept = {**a.not_kept, **dict.fromkeys(a.outputs, why or f"kept until {until}")}
                 a.outputs, a.moved, a.to_go = [], None, size
                 wire.write_durably(a.at / "kept.json", {"outputs": [], "not_kept": a.not_kept})
                 self.changed(a)
-            if not there_until:
+            if not there_until and not why:
                 self.take_away(a)
 
     def take_away(self, a):
@@ -1477,12 +1496,12 @@ class Runner:
             outputs.delete(gone)
 
     def clear_moved(self):
-        """What the coordinator has now goes from here once nobody can still hold a ticket for it."""
+        """What the coordinator has now, or need not have, goes from here once nobody can still hold a ticket for it."""
         for a in list(self.attempts.values()):
             if a.state != "ended" or a.outputs or not a.acked or a.told != a.version or not (a.at / "out").exists():
                 continue
             a.moved = a.moved or time.monotonic()
-            if time.monotonic() - a.moved > wire.TICKET_S + 60:
+            if time.monotonic() - a.moved > wire.TICKET_S + 60 and not outputs.READERS[a.key]:
                 with a.kept_at:
                     if not a.outputs:
                         self.take_away(a)

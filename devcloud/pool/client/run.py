@@ -536,6 +536,11 @@ def account(job):
         parts.append(f"nothing of it was on the card for {span(off)} of its {span(ran)}, which kept {'the whole machine' if whole else 'it'} from others: "
                      f"do what {'is not timed' if whole else 'needs none'}, such as a build, in a job of its own without {'--alone' if whole else '--gpu'}, "
                      "and bring the result with --after")
+    left = job.get("outputs_gb") or {}
+    if (gb := sum(left.values())) >= 1:
+        most = max(left, key=left.get)
+        parts.append(f"its outputs have {number(round(gb, 1))} GB{f', {most} most of them' if len(left) > 1 else ''}: a GB that goes to another machine costs up to "
+                     "$0.12, so name in --after only the files that are read there, and leave debug symbols and object files out of --out")
     times = []
     if job.get("submitted") and job.get("granted"):
         times.append(f"waited {span(job['granted'] - job['submitted'])}")

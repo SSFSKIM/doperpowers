@@ -76,7 +76,11 @@ machine, there is none for you to use; run the work as you did before.
   ends: for good where it holds more than 25 GB, else to run again. Two whole builds and
   their archives in one checkout come to that.
 - What a job leaves outside its outputs may be gone: name what you need with
-  `--out <path>` and fetch it with `devcloud get <id>`.
+  `--out <path>` and fetch it with `devcloud get <id>`. Outputs stay three days,
+  those over 64 MB until their machine needs the room: mostly half a day, at least
+  three hours. Every GB that another machine reads of them is on the bill, about
+  as much as an hour of eight processors, so the next job goes where they lie
+  unless that ends much later.
 
 **Timings** compare only on a machine with nothing beside them: `--alone --on
 <machine or kind>` for one command, or `devcloud hold <machine>`, which returns

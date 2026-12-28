@@ -156,7 +156,7 @@ def check_report(body):
     if not facts["cores"] or not facts.get("os") or not isinstance(live.get("open"), bool):
         raise ValueError("missing machine capabilities")
     figures(live, "busy_cores", "pool_cores", "free_gb", "disk_free_gb")
-    for key in ("load_cores", "aside_cores", "disk_wanted_gb", "disk_coming_gb"):
+    for key in ("load_cores", "aside_cores", "disk_wanted_gb", "disk_coming_gb", "sent_gb"):
         if key in live:
             figures(live, key)
     if {g["index"] for g in facts["gpus"]} != {g["index"] for g in live["gpus"]}:
@@ -176,6 +176,8 @@ def check_report(body):
             figures(a, "began")
         if a.get("workspace") and not isinstance(a["workspace"]["id"], str):
             raise ValueError("invalid workspace")
+        if gb := a.get("outputs_gb"):
+            figures(gb, *gb)
         for key in ("cores", "gb", "gpu", "gpu_gb", "kept_gb", "kept_gpu_gb", "short"):
             if (a.get("use") or {}).get(key) is not None:
                 figures(a["use"], key)
@@ -416,7 +418,7 @@ class Store(fleet.Fleet):
         if unknown:
             job["state"] = "unknown"
         job.update(first=s["project"] in windows or bool(self._one("SELECT 1 FROM first_jobs WHERE job=?", row["id"])), began=r.get("began"), doing=r.get("doing", ""),
-                   use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []) + self._held_here(row, r, now),
+                   use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []) + self._held_here(row, r, now), outputs_gb=r.get("outputs_gb") or {},
                    rerun_of_unknown_end=bool(row["reruns"]), reruns=row["reruns"], unknown=unknown)
         return job
 
@@ -801,7 +803,7 @@ class Store(fleet.Fleet):
             return
         if old["state"] == "ended":
             if phase == "ended":  # outputs may change, the end cannot
-                report = dict(old["report"], outputs=item.get("outputs", []), not_kept=item.get("not_kept", {}))
+                report = dict(old["report"], outputs=item.get("outputs", []), not_kept=item.get("not_kept", {}), outputs_gb=item.get("outputs_gb") or {})
                 self._run("UPDATE attempts SET report=? WHERE job=? AND attempt=?", encode(report), job, n)
             return
         report = {k: v for k, v in item.items() if k not in ("grant", "refused_at")}
@@ -981,7 +983,9 @@ class Store(fleet.Fleet):
                             f"Starting {prev['machine']}, which has {dep['path']}.")
                     waiting = waiting or reason("input", text, prev["machine"], [prev["id"]])
                     continue
-                j.inputs.append(dict(machine=ticket["machine"], job=prev["id"], path=dep["path"]))
+                there = ticket["machine"] and self._machine(ticket["machine"])
+                j.inputs.append(dict(machine=ticket["machine"], job=prev["id"], path=dep["path"], **({"from": there["facts"] or {}} if there else {}),
+                                     gb=((prev["report"] or {}).get("outputs_gb") or {}).get(dep["path"])))
         return waiting
 
     def _holds(self):

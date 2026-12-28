@@ -172,6 +172,9 @@ never with a guess.
 
 - **The aim is the earliest useful result, not the earliest start.** Waiting 20 s for a machine that has the build beats a
   four-minute rebuild elsewhere.
+- **What an input costs to bring counts as waiting** **[P: 20 minutes for a dollar]**: a job goes where its inputs lie, or near, unless it would end so much
+  later there. Google bills $0.02 to $0.12 a GB; six GB from one of its networks to another cost as much as an hour of a machine with 48 processors. Until 28 December only the time to
+  copy counted, and copies and outputs sent away were half of the bill.
 - Placement and the runner's final check count the load a machine really has, whoever makes it: other projects' work, a
   session's ssh, a gate run. Declared figures bound what a job may take; for processors and a GPU's time
   they are not taken for what it uses once it runs **[P]** (half of Palladion's GPU jobs last under half a minute and the card is a quarter busy; a predecessor that went from

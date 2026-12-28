@@ -6,7 +6,7 @@ import random
 import unittest
 
 import _path  # noqa: F401
-from pool.coord.plan import plan
+from pool.coord.plan import copy_price, plan
 from pool.coord.plan_api import History, Job, Machine
 
 NOW = 10_000
@@ -538,6 +538,21 @@ class Placement(unittest.TestCase):
         b.heard = None
         reason = self.decide([j], [a, b])[2].reason
         self.assertEqual((reason["kind"], reason["holders"]), ("input", [1]))
+
+    def test_what_an_input_costs_to_bring_is_worth_some_waiting(self):
+        def cloud(zone, network="n"):
+            return dict(name="google", network=network, zone=zone)
+        a, b = host(), host("b")
+        a.facts["cloud"], b.facts["cloud"] = cloud("asia-east1-a"), cloud("us-west4-a")
+        for gb, busy, expected in ((6, 300, None), (6, 1800, "a"), (.1, 300, "a"), (None, 300, "a")):
+            j = job(2, cores=4, seconds=60)
+            j.inputs = [dict(machine="b", job=1, path="f", gb=gb, **{"from": b.facts})]
+            self.assertEqual(self.decide([active(job(1, cores=8, seconds=busy), machine="b"), j], [a, b])[2].machine, expected, (gb, busy))
+        prices = [copy_price(dict(cloud=here), dict(cloud=there)) for here, there in (
+            (None, cloud("us-west4-a")), (cloud("us-west4-a"), cloud("us-west4-a")), (cloud("us-west4-a"), cloud("us-west4-b")),
+            (cloud("us-west4-a"), cloud("northamerica-northeast1-b")), (cloud("us-west4-a"), cloud("europe-west1-b")), (cloud("us-west4-a"), cloud("asia-east1-a")),
+            (cloud("asia-east1-a"), cloud("asia-south1-b")), (cloud("us-west4-a"), cloud("us-west4-a", "other")), (cloud("us-west4-a"), None), (cloud("", ""), cloud("", "")))]
+        self.assertEqual(prices, [0, 0, .01, .02, .05, .08, .08, .12, .12, .12])
 
     def test_workspace_is_not_granted_twice_or_while_reserved(self):
         m = host()

@@ -119,16 +119,17 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
 `Report`:
 
     {"incarnation": "<boot id>/<store id>", "seq": 1041, "full": true, "generation": 7,
-     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "gpu_room": 0.5, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
+     "facts": {"os": "linux", "arch": "x86_64", "cores": 16, "gb": 62.7, "reserve_gb": 4, "disk_gb": 300, "leaves": true, "reserves": true, "gpu_reserves": true, "gpu_room": 0.5, "serve": "http://<address>:<port>", "login": {"user", "host_key"} or null, "cloud": {"name": "google", "network": "…", "zone": "…"} or null, "gpus": [{"index": 0, "name": "…", "gb": 24}]},
      "now": {"open": true, "why": "", "busy_cores": 9.1, "pool_cores": 6.0, "free_gb": 31.0, "disk_free_gb": 54, "gpus": [{"index": 0, "use": 0.2, "used_gb": 5.1, "pool_gb": 4.0}],
-             "disk_wanted_gb": 30, "disk_coming_gb": 12.5, "people": 1, "ruled": false, "aside_cores": 3.5},
+             "disk_wanted_gb": 30, "disk_coming_gb": 12.5, "people": 1, "ruled": false, "aside_cores": 3.5, "sent_gb": 812.4},
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
-                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5, "kept_gpu_gb": 3.0}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
+                   "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5, "kept_gpu_gb": 3.0}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"}, "outputs_gb": {"build/report": 0.2},
                    "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398, "copied_gb": 1.2}, "grant": Grant (full reports only)}]}
 
 `disk_coming_gb`: what the jobs there will probably still take of the disk, by what the last of their names took there, else their project's
 (a new checkout apart from a used one). No job is sent where less than half of `disk_wanted_gb` is free, or less than a quarter beyond that.
+`cloud`: where the machine is in a cloud that bills for each GB that leaves it, by its own metadata; `sent_gb` is what has left it since it started.
 `ruled`: it is closed by its own `rule` or queue lock, and not for want of disk. `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
 a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less, settled once, for a job that had
 run for a while: a background one for three minutes, then half as much again as its peak until then; any other for eight, then twice
@@ -280,7 +281,9 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - A workspace whose last job's files were not yet synced when the machine went down is emptied before its next use: such files can be there at their
   full size and hold zeros, which a build tool takes for finished work. A continuation there is refused.
 - Room is made when less than a tenth of the disk or 30 GB, whichever is less, is free: outputs past retention first, then workspaces least recently used, never a busy
-  or reserved one. The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
+  or reserved one. Already with half as much again free, outputs older than six hours go to the coordinator's disk, and those older than one hour when the workspaces were not enough. Where the
+  machine's cloud bills for what leaves it (`facts.cloud`), an attempt's outputs of more than 64 MB are not sent: they go for good, after twelve hours in the first case and three in the second, and never
+  while a job names them. (Until 28 December all were sent, uncompressed: 1.9 TB in two days, a third of what the machines cost.) The machine is short of disk below half its reported threshold (`now.disk_wanted_gb`), below 10 GB when absent.
 - `lock`: a file of the predecessor's queue that a unit of its own keeps locked while the machine is in the pool, also while the
   runner restarts. `rule`: a command that says by its exit status whether a job may start now, and why not on its output. With status 75 the jobs that
   run stand still as well until it says otherwise, for work of the machine's owner that must have the processors; their time limits wait with them, and their `doing` begins with
@@ -389,7 +392,7 @@ is committed before the first request, a machine has at most one open, and it st
   A stopped machine whose zone has no room is tried every minute for half an hour, then every ten: on 28 December a GPU machine that was taken back came up at the tenth request, seven minutes later.
 - **Leaving.** `wait` carries `"leave": {"change": <id>, "how": "stop"|"delete"}` to a runner whose facts say `"leaves": true`. The runner answers in its reports with
   `"leaving": {"change": <id>, "ok": true, "kept_until": <unix or null>}` or `{"change", "ok": false, "why"}`; null while it is busy with it. It says yes only when it has no attempt that is not over, nothing the
-  coordinator lacks, nobody connected, and has sent its kept outputs away (below); that yes is on its disk first, and from then on it refuses grants until a `wait` without `leave` or the next boot. Before the cloud is asked, the coordinator looks once more whether anything needs the machine. For `delete`, an output that could not be sent makes it a no. For `stop`, one over 256 MB stays, and
+  coordinator lacks, nobody connected, and has sent its kept outputs away (below); that yes is on its disk first, and from then on it refuses grants until a `wait` without `leave` or the next boot. Before the cloud is asked, the coordinator looks once more whether anything needs the machine. For `delete`, an output that could not be sent makes it a no. For `stop`, one over 256 MB (64 where the cloud bills for it) stays, and
   `kept_until` is when the last of those left behind runs out, and the machine is not deleted before.
 - **Idle.** On, open or draining, heard, no job open there, no queued job that needs its workspace or an output there, nobody connected, not closed by its
   own rule (`ruled`: its owner's work may be between two steps), less than half a processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of

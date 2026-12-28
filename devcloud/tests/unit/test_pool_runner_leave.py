@@ -301,6 +301,7 @@ class Store(unittest.TestCase):
         self.addCleanup(standin.shutil.rmtree, self.base, ignore_errors=True)
         (self.base / "config.json").write_text(json.dumps({"coordinator": "http://127.0.0.1:9", "name": "m", "token": "t", "systemd": False}))
         self.people = self.patched(machine, "people", return_value=0)
+        self.patched(machine, "cloud", return_value=None)       # wherever the tests run
         self.sent = self.patched(wire, "request")
         self.last = None
 
@@ -361,6 +362,33 @@ class Store(unittest.TestCase):
                 with mock.patch.object(loop.time, "monotonic", lambda t=time.monotonic() + later: t):
                     r.clear_moved()
                 self.assertEqual(there(), left)
+
+    def test_where_the_cloud_bills_what_leaves_it_large_outputs_stay_until_their_room_is_needed_and_small_ones_are_sent(self):
+        r = self.runner()
+        r.config["disk_wanted_gb"], r.facts["cloud"] = 60, {"name": "google", "network": "n", "zone": "us-west4-a"}
+        for job, ago in ((1, 20), (2, 15), (3, 9), (4, 4), (5, 2)):
+            self.ended(r, job, f"of {job}", ago=ago * 3600)
+        r.keeping = {"1-1": {"of 1"}}
+        size = {"3-1": 1000}
+        left = lambda: [a.job for a in r.attempts.values() if a.outputs]
+        with mock.patch.object(outputs, "bytes_in", lambda at: size.get(at.parent.name, 1 << 30)):
+            for free, after in ((85, [1, 2, 4, 5]), (85, [1, 4, 5]), (20, [1, 5])):       # what is wanted isn't known yet; trees could still go; and then not
+                with mock.patch.object(loop.machine, "disk_free", lambda _: free):
+                    r.send_off()
+                self.assertEqual((left(), self.paths()), (after, ["of 3"]))
+                r.wants_at = time.monotonic()
+        a = r.attempts["2-1"]
+        self.assertRegex(a.not_kept["of 2"], "kept for 15 hours, until its machine needed the room")
+        a.told = a.version
+        r.clear_moved()
+        outputs.READERS[a.key] += 1         # somebody began to read while that was still allowed
+        self.addCleanup(outputs.READERS.clear)
+        for later, there in ((0, True), (700, True), (700, False)):
+            with mock.patch.object(loop.time, "monotonic", lambda t=time.monotonic() + later: t):
+                r.clear_moved()
+            self.assertEqual((a.at / "out").exists(), there)
+            if later:
+                outputs.READERS[a.key] = 0
 
     def test_outputs_that_changed_while_they_were_sent_stay(self):
         r = self.runner()

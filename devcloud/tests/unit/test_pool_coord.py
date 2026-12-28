@@ -442,6 +442,10 @@ class TestRecord(Pool):
         self.assertIn("/out/1-1/build/a%20b", ticket["url"])
         self.assertTrue(wire.ticket_holds(wire.digest(self.runner), "1-1/" + path, ticket["ticket"], self.now))
         self.assertFalse(wire.ticket_holds(wire.digest(self.runner), "2-1/" + path, ticket["ticket"], self.now))
+        for _ in range(3):          # its reader may be long on its way, or run again
+            self.now += 250
+            self.store.expired()
+        self.assertEqual(self.wait()["keep"], [dict(job=g["job"], attempt=1, path=path)])
 
     def test_no_source_acceptance_for_commit_whose_tree_is_absent(self):
         with tempfile.TemporaryDirectory() as folder:

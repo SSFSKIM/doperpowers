@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.request
 
 from . import procs
 
@@ -95,6 +96,35 @@ def facts(base, reserve_gb):
     return {"os": "linux" if LINUX else "macos", "arch": {"arm64": "arm64", "aarch64": "arm64"}.get(platform.machine(), platform.machine()),
             "cores": cores(), "gb": round(total, 1), "disk_gb": round(shutil.disk_usage(base).total / 1e9),
             "reserve_gb": reserve_gb if reserve_gb is not None else round(max(2.0, total / 16), 1)}
+
+
+MAKER = pathlib.Path("/sys/class/dmi/id/product_name")
+
+
+def cloud():
+    """Where in a cloud that bills every GB that leaves a machine this one is: {"name", "network", "zone"}; None elsewhere."""
+    try:
+        if not LINUX or not MAKER.read_text().startswith("Google"):
+            return None
+    except OSError:
+        return None
+    said = {}
+    for key, path in (("network", "network-interfaces/0/network"), ("zone", "zone")):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://169.254.169.254/computeMetadata/v1/instance/{path}",
+                                                               headers={"Metadata-Flavor": "Google"}), timeout=5) as answer:
+                said[key] = answer.read().decode()
+        except (OSError, ValueError):       # it is billed all the same
+            said[key] = ""
+    return {"name": "google", "network": said["network"], "zone": said["zone"].rpartition("/")[2]}
+
+
+def sent_gb(at=pathlib.Path("/sys/class/net")):
+    """What has left the machine since it started, by the kernel's count; None where that is not told."""
+    try:
+        return round(sum(int((one / "statistics/tx_bytes").read_text()) for one in at.iterdir() if (one / "device").exists()) / 1e9, 3)
+    except (OSError, ValueError):
+        return None
 
 
 class Load:

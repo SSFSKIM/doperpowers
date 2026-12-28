@@ -28,6 +28,27 @@ LAST = 10       # and of how many
 COMMON = 20     # runs of a project, for what is usual there
 
 
+# What a cloud that names itself in a machine's facts bills for a GB that goes to another machine, in dollars (Google, December 2026).
+WITHIN, NEAR, FAR, OUT = .01, .02, .08, .12     # a region, a continent, the world, all of them in one network; and whatever else
+COPY_S = 8                  # seconds that a GB takes
+DOLLAR_S = 1200             # so much sooner has a job to end for each dollar that its inputs cost more to bring
+
+
+def copy_price(facts, to):
+    """Dollars for a GB from the machine of these facts to the other's."""
+    here, there = facts.get("cloud"), to.get("cloud") or {}
+    if not here:
+        return 0
+    if not here["network"] or here["name"] != there.get("name") or here["network"] != there["network"]:
+        return OUT
+    if here["zone"] == there["zone"]:
+        return 0
+    if here["zone"][:-2] == there["zone"][:-2]:
+        return WITHIN
+    land = {z.partition("-")[0].replace("northamerica", "us") for z in (here["zone"], there["zone"])}
+    return NEAR if len(land) == 1 and land <= {"us", "europe"} else .05 if land == {"us", "europe"} else FAR
+
+
 class _Forecast:
     def __init__(self, history):
         lengths, shares, wholes = defaultdict(list), defaultdict(list), set()
@@ -249,6 +270,7 @@ class _Place:
     stretch: float
     demand: "_Demand"
     most: float         # it is over by then, if it keeps to its limit or its estimate
+    toll: float = 0     # what bringing its inputs there costs, as seconds that it would have to end sooner for that
 
     def reason(self, d, now):
         if not self.block:
@@ -447,7 +469,8 @@ class _Calendar:
                 seconds += min(240, seconds)
             elif not ws or self.pinned[ws]["worktree"] != s["worktree"]:
                 seconds += 14
-        seconds += 10 * sum(item["machine"] != self.name for item in q.job.inputs)
+        away = [item for item in q.job.inputs if item["machine"] != self.name]
+        seconds += sum(10 + COPY_S * (item.get("gb") or 0) for item in away)
         if not self.machine.facts.get("reserves"):      # its runner holds jobs to their limits alone
             d = replace(d, gb=q.needs["gb"])
         if d.gpu and not self.machine.facts.get("gpu_reserves"):
@@ -460,6 +483,8 @@ class _Calendar:
             p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, math.inf if self.strict else seconds))
             if not best or p.finish < best.finish:
                 best = p
+        if best:
+            best.toll = DOLLAR_S * sum(item["gb"] * copy_price(item["from"], self.machine.facts) for item in away if item.get("gb") and item.get("from"))
         return best, why
 
     def first_gap(self, d, card, seconds, ws, most):
@@ -510,16 +535,17 @@ def _choose(places, demand, scarce, now):
     # cards for GPU jobs even when none happens to be waiting right now.
     # Then what costs anyway, and of the machines that go when they are
     # idle the fullest: so the emptiest runs dry.
-    best = min(p.finish for p in places)
+    # What an input costs to bring counts as time.
+    best = min(p.finish + p.toll for p in places)
     cutoff = best + max((best - now) * .1, 5)
 
     def tie(p):
         f = p.host.machine.facts
         return (p.start > now, scarce[p.host.name], bool(f["gpus"]) and not demand.gpu,
                 p.host.machine.goes, p.host.spans[0].cores if p.host.machine.goes else 0,
-                p.finish, f["gb"], f["cores"], p.host.name)
+                p.finish + p.toll, f["gb"], f["cores"], p.host.name)
 
-    return min((p for p in places if p.finish <= cutoff), key=tie)
+    return min((p for p in places if p.finish + p.toll <= cutoff), key=tie)
 
 
 def plan(now, jobs, machines, history):

@@ -876,6 +876,9 @@ class Fleet:
         """Lets go of the outputs past their time."""
         with self._tx():
             for job, path in self._inputs():
+                # Also at its machine, while whoever reads it is still on its way or may run again.
+                self._run("INSERT INTO keeps VALUES(?,?,?) ON CONFLICT(job,path) DO UPDATE SET until=excluded.until WHERE until<excluded.until-?",
+                          job, path, int(self.clock()) + wire.TICKET_S, wire.TICKET_S // 2)
                 self._run("UPDATE kept SET until=max(until,?) WHERE job=? AND path=?", self.clock() + 3600, job, path)
             old = self._forget_kept(list(self._run("SELECT * FROM kept WHERE until<=?", self.clock())))
             # In the order they were made: this reads no more than it deletes.
