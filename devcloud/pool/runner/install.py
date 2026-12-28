@@ -4,13 +4,14 @@ import getpass
 import json
 import os
 import pathlib
+import plistlib
 import shutil
 import signal
 import subprocess
 import sys
 import time
 
-from . import gpu, hold, launch, login, record
+from . import gpu, hold, launch, login, procs, record
 
 RUNNER, LOCK = "devcloud-pool-runner.service", hold.UNIT
 WHERE = pathlib.Path.home() / ".config/systemd/user"
@@ -19,6 +20,9 @@ DELEGATION = ("/etc/systemd/system/user@.service.d/devcloud-pool.conf",
 WINDOWS = ("/etc/sysctl.d/91-devcloud-pool-tcp.conf",
            "# devcloud pool: machines of other continents are 140 ms and more away, where Linux's usual 6 MB are 20 MB/s\n"
            "net.ipv4.tcp_rmem = 4096 131072 67108864\nnet.ipv4.tcp_wmem = 4096 65536 67108864\n")
+
+AGENT = "com.doperpowers.devcloud-pool-runner"           # macOS's name for the service
+AGENTS = pathlib.Path.home() / "Library/LaunchAgents"
 
 DELIVER_S = 60
 
@@ -71,6 +75,8 @@ def install(config_path):
     config_path = pathlib.Path(config_path).resolve()
     config = json.loads(config_path.read_bytes())
     os.chmod(config_path, 0o600)
+    if not procs.LINUX and config.get("systemd") is not False:
+        return agent(config_path)
     if config.get("systemd") is False or not launch.has_systemd():
         return plain(config_path)
     user, notes = getpass.getuser(), []
@@ -121,6 +127,9 @@ def uninstall(config_path):
         if time.monotonic() > until:
             return 1, f"the runner stays: the coordinator does not have everything yet of {', '.join(left)}. Run it again in a while"
         time.sleep(0.5)
+    if runs_as_agent(config_path):
+        quit_agent()
+        (AGENTS / f"{AGENT}.plist").unlink()
     if launch.has_systemd():
         for name in (RUNNER, LOCK):
             if (WHERE / name).exists():
@@ -188,6 +197,60 @@ def stop_plain(config_path):
             os.kill(int(lock.read_text()), signal.SIGTERM)
         except (ValueError, ProcessLookupError):
             pass
+
+
+def agent(config_path):
+    """macOS: launchd keeps it, from this user's login on. (A Mac that nobody is to log in to by hand needs automatic login.)"""
+    path = AGENTS / f"{AGENT}.plist"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log = str(config_path.parent / "runner.log")
+    path.write_bytes(plistlib.dumps({
+        "Label": AGENT, "ProgramArguments": [sys.executable, "-m", "pool.runner", "--config", str(config_path)], "WorkingDirectory": str(launch.APP),
+        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 2, "StandardOutPath": log, "StandardErrorPath": log,
+        "ProcessType": "Interactive",           # else its jobs, which inherit it, get slow processors and disks
+        "AbandonProcessGroup": True,            # jobs outlive the runner
+        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}}))
+    quit_agent()
+    stop_plain(config_path)
+    until = time.monotonic() + 20
+    while record.locked(lock := config_path.parent / "store/lock"):
+        if time.monotonic() > until:
+            return 1, "the runner that is there does not end"
+        time.sleep(.1)
+    said = ""
+    for domain in DOMAINS:
+        for _ in range(10):         # one that was just taken out is still there for a moment
+            ran = tell(["launchctl", "bootstrap", f"{domain}/{os.getuid()}", str(path)])
+            if not ran.returncode:
+                break
+            time.sleep(.5)
+        said = ran.stderr.strip()
+        if not ran.returncode:
+            break
+    else:
+        return 1, f"launchd does not take the runner: {said}"
+    until = time.monotonic() + 10
+    while not record.locked(lock):
+        if time.monotonic() > until:
+            last = (pathlib.Path(log).read_text(errors="replace").strip().splitlines() or [""])[-1]
+            return 1, f"the runner does not stay up: {last}"
+        time.sleep(.2)
+    return 0, f"the runner of {json.loads(config_path.read_bytes()).get('name')} runs as {AGENT}"
+
+
+DOMAINS = ("gui", "user")        # somebody's session at the screen, or without one
+
+
+def runs_as_agent(config_path):
+    try:
+        return str(config_path) in plistlib.loads((AGENTS / f"{AGENT}.plist").read_bytes())["ProgramArguments"]
+    except (OSError, plistlib.InvalidFileException):
+        return False
+
+
+def quit_agent():
+    for domain in DOMAINS:
+        tell(["launchctl", "bootout", f"{domain}/{os.getuid()}/{AGENT}"])
 
 
 def plain(config_path):

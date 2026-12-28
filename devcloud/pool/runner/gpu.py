@@ -1,5 +1,7 @@
-"""NVIDIA cards as nvidia-smi shows them, and their faults (Xid) as the kernel's log tells them."""
+"""NVIDIA cards as nvidia-smi shows them, and their faults (Xid) as the kernel's log tells them; on a Mac the processor's own graphics part, as
+the registry of its drivers shows it."""
 
+import plistlib
 import re
 import shutil
 import subprocess
@@ -7,8 +9,16 @@ import threading
 import time
 import xml.etree.ElementTree
 
+from . import procs
+
 XID = re.compile(r"\bXid \((?:PCI:)?([0-9a-fA-F:.]+)\): (\d+)(?:, (.*))?")
 PID = re.compile(r"\bpid='?(\d+)")
+CREATOR = re.compile(r"pid (\d+),")
+
+
+def metal():
+    """Whether the card here is a Mac's own."""
+    return not procs.LINUX and not shutil.which("nvidia-smi")
 
 
 def _number(text):
@@ -19,6 +29,9 @@ def _number(text):
 def cards():
     """[{"index", "name", "gb", "use" (0 to 1), "used_gb", "programs": {pid: GB}}], or [] where there is no card.
     Raises OSError when nvidia-smi is there and does not answer."""
+    if metal():
+        registry = _registry()
+        return parse_registry(registry, procs.each(procs.gb, _users(registry)), _mac_gb())
     if not shutil.which("nvidia-smi"):
         return []
     try:
@@ -48,6 +61,8 @@ def parse_cards(text):
 
 def shares():
     """{pid: the part of a card's time it uses}, as far as this nvidia-smi can say."""
+    if metal():
+        return _since(_registry())
     try:
         ran = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
@@ -66,6 +81,64 @@ def parse_shares(text):
             if pid.isdigit() and use.isdigit():
                 found[int(pid)] = found.get(int(pid), 0.0) + int(use) / 100
     return found
+
+
+# --- a Mac ---
+#
+# Its graphics part works in the machine's own memory: what a program has there is in the program's own figure already. So the "card" has
+# the memory of the machine, and a program on it takes all it has.
+
+def _registry():
+    try:
+        ran = subprocess.run(["ioreg", "-r", "-l", "-a", "-c", "IOAccelerator"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        return plistlib.loads(ran.stdout) if ran.stdout.strip() else []
+    except subprocess.TimeoutExpired:
+        raise OSError("ioreg does not answer") from None
+    except plistlib.InvalidFileException as error:
+        raise OSError(f"ioreg: {error}") from None
+
+
+def _mac_gb():
+    from . import machine
+    return machine.total_gb()
+
+
+def _clients(card):
+    """(pid, seconds of the card's time so far, whether it ever gave it work) of each program's connections to it."""
+    for client in card.get("IORegistryEntryChildren") or []:
+        if pid := CREATOR.match(str(client.get("IOUserClientCreator"))):
+            apps = client.get("AppUsage") or []
+            yield int(pid[1]), sum(app.get("accumulatedGPUTime", 0) for app in apps) / 1e9, bool(apps)
+
+
+def _users(registry):
+    """Who works on it; many programs only have it open."""
+    return {pid for card in registry for pid, _, worked in _clients(card) if worked}
+
+
+def parse_registry(registry, sizes, gb):
+    found = []
+    for index, card in enumerate(registry):
+        programs = {pid: sizes.get(pid, 0.0) for pid, _, worked in _clients(card) if worked}
+        said = card.get("PerformanceStatistics") or {}
+        found.append({"index": index, "name": card.get("model") or "Apple", "gb": round(gb, 1), "used_gb": round(sum(programs.values()), 2),
+                      "use": said.get("Device Utilization %", 0) / 100, "programs": programs})
+    return found
+
+
+_last = (0.0, {})
+
+
+def _since(registry, now=time.monotonic):
+    """What each program had of the card's time since the last look. One that is new is not known yet."""
+    global _last
+    spent = {}
+    for card in registry:
+        for pid, seconds, _ in _clients(card):
+            spent[pid] = spent.get(pid, 0.0) + seconds
+    (at, before), _last = _last, (now(), spent)
+    past = max(_last[0] - at, .1)
+    return {pid: min(1.0, max(0.0, seconds - before[pid]) / past) for pid, seconds in spent.items() if pid in before}
 
 
 def fault(line):

@@ -17,6 +17,11 @@ def out(*command):
     except (OSError, subprocess.TimeoutExpired):
         return ""
 def busy():
+    if sys.platform == "darwin":
+        import ctypes
+        t, count, lib = (ctypes.c_uint32 * 4)(), ctypes.c_uint32(4), ctypes.CDLL(None)
+        lib.host_statistics(lib.mach_host_self(), 3, t, ctypes.byref(count))
+        return (t[0] + t[1] + t[3]) / 100
     with open("/proc/stat") as f:
         t = list(map(int, f.readline().split()[1:9]))
     return (sum(t) - t[3] - t[4]) / os.sysconf("SC_CLK_TCK")
