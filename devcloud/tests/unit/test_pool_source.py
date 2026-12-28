@@ -93,6 +93,27 @@ class SourceTest(unittest.TestCase):
             self.sources.tidy(set(), now=week + 2 * 86400)
         self.assertNotIn(made[0], self.sources.have("p"))
 
+    def test_submissions_go_on_while_old_ones_go(self):
+        self.base = self.state(0)
+        self.send(self.base)
+        made = [self.state(n) for n in range(1, 8)]
+        for commit in made[:-1]:
+            self.send(commit, [self.base])
+        closure = self.sources.closure
+
+        def meanwhile(repo, commits, beside, aside=False):
+            packed = closure(repo, commits, beside, aside)
+            if aside:
+                self.sources.receive("p", made[0], b"")         # an old one again, which was not to stay
+                self.send(made[-1], [self.base])
+            return packed
+        with mock.patch.object(self.sources, "closure", meanwhile):
+            self.sources.tidy(set(), now=time.time() + 8 * 86400)
+        kept = self.sources.have("p")
+        self.assertIn(made[0], kept)
+        self.assertEqual(kept[0], made[-1])
+        self.assertTrue(all(map(self.whole, kept)))
+
     def test_an_edit_left_as_it_was(self):
         """The client names the trees of what is held too, so a file that two states share and no commit has does not come again."""
         (self.clone / "small").write_bytes(b"0")

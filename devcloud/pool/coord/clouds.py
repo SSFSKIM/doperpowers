@@ -156,8 +156,9 @@ class Clouds:
         while True:
             try:
                 self.store.shape()
-                for job, attempt, path in self.store.expired(self.short()):
-                    pathlib.Path(self.store.kept_path(job, attempt, path)).unlink(missing_ok=True)
+                for work in self.store.expired, lambda: self.store.evicted(self.short()):
+                    for path in work():
+                        path.unlink(missing_ok=True)
             except Exception:
                 traceback.print_exc()
             time.sleep(STEP_S)

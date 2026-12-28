@@ -661,16 +661,16 @@ class Outputs(Fleet):
         status, headers, data = self.ask("GET", parts.path, **{"X-Ticket": ticket["ticket"]})
         self.assertEqual((status, headers["X-Mode"], len(data)), (200, "755", 3_000_000))
         if shutil.which("zstd"):
-            self.assertLess(self.store.kept_path(g["job"], 1, "build/a b").stat().st_size, 3000)
+            self.assertLess(self.store.kept_path(g["job"], 1, "build/a b", shutil.which("zstd")).stat().st_size, 3000)
             status, headers, data = self.ask("GET", parts.path, **{"X-Ticket": ticket["ticket"], "Accept-Encoding": "zstd"})
             self.assertEqual((headers["Content-Encoding"], int(headers["Content-Length"])), ("zstd", len(data)))
             self.assertEqual(subprocess.run(["zstd", "-dqc"], input=data, capture_output=True).stdout, b"x" * 3_000_000)
         self.assertEqual(self.ask("GET", parts.path, **{"X-Ticket": "1.2"})[0], 403)
         self.assertEqual(self.ask("GET", parts.path.replace("a%20b", "..%2F..%2Frecord.sqlite"), **{"X-Ticket": ticket["ticket"]})[0], 403)
         # a consumer takes it from there too, so it waits for no machine but its own
-        self.store.kept_path(g["job"], 1, "build/a b").rename(self.root / "aside")       # as after a restore
+        self.store.kept_path(g["job"], 1, "build/a b", shutil.which("zstd")).rename(self.root / "aside")       # as after a restore
         self.assertEqual(self.store.ticket(g["job"], "build/a b"), "starting")
-        (self.root / "aside").rename(self.store.kept_path(g["job"], 1, "build/a b"))
+        (self.root / "aside").rename(self.store.kept_path(g["job"], 1, "build/a b", shutil.which("zstd")))
         later = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
 
@@ -691,12 +691,19 @@ class Outputs(Fleet):
         with self.store._tx():
             self.store._run("UPDATE kept SET until=?", self.now + 9e5)
             self.store._run("INSERT INTO keeps VALUES(?,?,?)", g["job"], "tree", self.now + 14 * 3600)
-        self.assertEqual(self.store.expired(1), [])             # too young
+        def files(path):
+            return [self.store.kept_path(g["job"], 1, path, zipped) for zipped in (False, True)]
+        self.assertEqual(self.store.evicted(1), [])             # too young
         self.now += 13 * 3600
-        self.assertEqual(self.store.expired(), [])
-        self.assertEqual(self.store.expired(1 << 40), [(g["job"], 1, "build/a b")])     # somebody asked for the other
+        self.assertEqual((self.store.expired(), self.store.evicted(0)), ([], []))
+        needs = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
+        with self.store._tx():
+            self.store._run("DELETE FROM keeps WHERE path!='tree'")
+        self.assertEqual(self.store.evicted(1 << 40), [])       # one is a job's that may run again, somebody asked for the other
+        self.store.cancel(needs)
+        self.assertEqual(self.store.evicted(1 << 40), files("build/a b"))
         self.now += 2 * 3600
-        self.assertEqual(self.store.expired(1 << 40), [(g["job"], 1, "tree")])
+        self.assertEqual(self.store.evicted(1 << 40), files("tree"))
 
     def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):
         name, g, token, end = self.sent()

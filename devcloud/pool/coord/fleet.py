@@ -34,6 +34,7 @@ COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"
            ("use_history", "asked_cores", "REAL"), ("use_history", "asked_gb", "REAL"), ("use_history", "exit", "INTEGER"),
            ("use_history", "asked_gpu_gb", "REAL"), ("jobs", "head", "REAL"))
 
+ZIPPED = 2              # beside the 1 of a directory in the `tar` of an output kept here: its bytes are compressed
 POOL, KIND, CHANGE = "devcloud-pool", "devcloud-kind", "devcloud-change"
 UP_S = {"create": 240, "start": 90}     # until a kind or a machine has shown its own
 OVERDUE_S = 900         # never up after this, or three times the usual
@@ -814,15 +815,16 @@ class Fleet:
             self._power(m, price=price, ask_price=self.clock() + 3600, **(
                 dict(priced=[c.get("type"), c["place"], c.get("spot")]) if known else {}))
 
-    def kept_path(self, job, attempt, path):
-        return self.kept / f"{job}-{attempt}" / wire.digest(path)[:32]
+    def kept_path(self, job, attempt, path, zipped=False):
+        """The two forms of an output have names of their own: the record says which one there is, and changes after the file."""
+        return self.kept / f"{job}-{attempt}" / (wire.digest(path)[:32] + ".zst" * bool(zipped))
 
     # --- outputs that outlive their machine ------------------------------------------------
 
     def _kept(self, job, path):
         row = self._row(job)
         there = self._one("SELECT * FROM kept WHERE job=? AND attempt=? AND path=? AND until>?", row["id"], row["attempt"], path, self.clock())
-        return there if there and self.kept_path(row["id"], row["attempt"], path).exists() else None       # a restored record has no files
+        return there if there and self.kept_path(row["id"], row["attempt"], path, there["tar"] & ZIPPED).exists() else None       # a restored record has no files
 
     def keep(self, machine, job, attempt, path, until, size, mode, tar, token=None):
         """An output's bytes are on this disk."""
@@ -840,28 +842,49 @@ class Fleet:
                                                               int(job), int(n), path, self.clock())
             if not wire.ticket_holds(wire.digest(self._meta()["signing_key"]), output, ticket, self.clock()):
                 fail(403, "ticket", "No leave to read that, or no longer.")
-            return row or fail(410, "gone", "It is not kept any more."), self.kept_path(job, n, path)
+            if not row:
+                fail(410, "gone", "It is not kept any more.")
+            return row, self.kept_path(job, n, path, row["tar"] & ZIPPED)
 
-    def expired(self, short=0):
-        """What is to be deleted here: outputs past their time, and with `short` bytes lacking the oldest others that nobody has asked for, though not
-        those of the last twelve hours, in which 19 of 20 of those are asked for that ever are."""
+    def _inputs(self):
+        """(job, path) of every output that a job names which has not ended: it may run again."""
+        named = {(dep["job"], dep["path"]) for r in self._run("SELECT submission FROM jobs WHERE state IN ('queued','granted','running')")
+                 for dep in r["submission"].get("after") or [] if dep.get("path") is not None}
+        other = dict(tuple(r) for r in self._run("SELECT id,job FROM aliases"))
+        return {(other.get(job, job), path) for job, path in named}
+
+    def _forget_kept(self, rows):
+        for r in rows:
+            self._run("DELETE FROM kept WHERE job=? AND attempt=? AND path=?", r["job"], r["attempt"], r["path"])
+        return [self.kept_path(r["job"], r["attempt"], r["path"], zipped) for r in rows for zipped in (False, True)]
+
+    def expired(self):
+        """The files of the outputs past their time."""
         with self._tx():
-            for r in list(self._run("SELECT submission FROM jobs WHERE state='queued'")):       # not while a job waits for it
-                for dep in r["submission"].get("after") or []:
-                    self._run("UPDATE kept SET until=max(until,?) WHERE job=? AND path=?", self.clock() + 3600, dep["job"], dep.get("path"))
-            for r in list(self._run("SELECT k.* FROM kept k JOIN jobs j ON j.id=k.job WHERE j.ended<? AND k.until>? AND NOT EXISTS("
-                                    "SELECT 1 FROM keeps w WHERE w.job=k.job AND w.path=k.path AND w.until>?) ORDER BY j.ended",
-                                    self.clock() - 12 * 3600, self.clock(), self.clock())) if short else ():
-                if short <= 0:
-                    break
-                if not any(dep["job"] == r["job"] for w in self._run("SELECT submission FROM jobs WHERE state='queued'") for dep in w["submission"].get("after") or []):
-                    self._run("UPDATE kept SET until=0 WHERE job=? AND attempt=? AND path=?", r["job"], r["attempt"], r["path"])
-                    short -= r["bytes"] // 2        # about what it takes here
-            old = [tuple(r) for r in self._run("SELECT job,attempt,path FROM kept WHERE until<=?", self.clock())]
-            self._run("DELETE FROM kept WHERE until<=?", self.clock())
+            for job, path in self._inputs():
+                self._run("UPDATE kept SET until=max(until,?) WHERE job=? AND path=?", self.clock() + 3600, job, path)
+            old = self._forget_kept(list(self._run("SELECT * FROM kept WHERE until<=?", self.clock())))
             # In the order they were made: this reads no more than it deletes.
             self._run("DELETE FROM decisions WHERE rowid<coalesce((SELECT rowid FROM decisions WHERE made>=? ORDER BY rowid LIMIT 1),1<<62)", self.clock() - self.DECISIONS_S)
         return old
+
+    def evicted(self, short):
+        """And of the oldest others that nobody has asked for, while the disk is `short` of that many bytes; none of the last twelve hours, in which 19 of
+        20 of those are asked for that ever are."""
+        if short <= 0:
+            return []
+        gone = []
+        with self._tx():
+            wanted = self._inputs()
+            for r in list(self._run("SELECT k.* FROM kept k JOIN jobs j ON j.id=k.job WHERE j.ended<? AND NOT EXISTS("
+                                    "SELECT 1 FROM keeps w WHERE w.job=k.job AND w.path=k.path AND w.until>?) ORDER BY j.ended", self.clock() - 12 * 3600, self.clock())):
+                if short <= 0:
+                    break
+                file = self.kept_path(r["job"], r["attempt"], r["path"], r["tar"] & ZIPPED)
+                if (r["job"], r["path"]) not in wanted:
+                    short -= file.stat().st_blocks * 512 if file.exists() else 0
+                    gone.append(r)
+            return self._forget_kept(gone)
 
 
 def account_there(m, accounts):

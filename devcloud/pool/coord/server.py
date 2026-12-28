@@ -21,9 +21,9 @@ import urllib.parse
 from .. import wire
 from .login import Logins
 from .report import report
+from .fleet import ZIPPED
 from .store import encode, fail
 
-ZIPPED = 2     # beside the 1 of a directory in the record's `tar`: its bytes are compressed here
 ROOM_GB = 5     # stays free on the coordinator's disk, whatever outputs it is given
 
 
@@ -221,7 +221,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def keep(self, machine, query, size, token):
         """An output of a machine that is about to go, onto this disk."""
         store = self.server.store
-        target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"])
+        zipped = bool(shutil.which("zstd"))
+        target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"], zipped)
         aside = target.with_name(f"{target.name}.{secrets.token_hex(4)}.part")      # another request may bring the same
         until, tar, mode = float(query["until"]), int(query["tar"]), int(query["mode"], 8)
         server = self.server
@@ -230,7 +231,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.close_connection = True
                 fail(507, "no-room", "The coordinator has no room for it.")
             server.promised += size         # counted twice while its bytes arrive, which errs on the safe side
-        zipped = bool(shutil.which("zstd"))
         try:
             target.parent.mkdir(exist_ok=True)
             with aside.open("wb") as f, zstd("-1", f, zipped) as sink:       # builds take half the room so
@@ -252,7 +252,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with server.room:
                 server.promised -= size
         wire.sync_dir(target.parent)
-        store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar | ZIPPED * zipped, token)
+        store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar | ZIPPED * zipped, token)      # which says what is read
         return 200, {}, {}
 
     def kept(self, output):

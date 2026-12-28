@@ -292,6 +292,13 @@ job when one of `prepare_on`'s files changed), `outputs` (kept from every job). 
 since a tool that counts the machine's processors instead starts too much, and `SCCACHE_SERVER_UDS`, so that each job's compiles run in
 its own sccache server, inside its limits.
 
+## On the coordinator's disk
+
+Every ten minutes a project's repository with more than 64 packs has them rolled up. Source states of more than a week (a day where less than 15 % of the disk
+is free) go, except the newest hundred and those of jobs that have not ended; a Mac that packs against one that went is told what there is (`need-source`).
+Outputs kept there lie compressed (`tar` in the record has 2 added). Where less than a tenth of their disk is free, the oldest go before their time: none of a job
+that ended within twelve hours, none that somebody asked for or that a job names which has not ended.
+
 # Phase 2: machines that come and go, reruns, cost
 
 `coord/` gains `clouds.py` (carries out changes and looks at the clouds), `grow.py` (a pure function), `report.py`, and `cloud/` (one module per

@@ -116,10 +116,13 @@ class Sources:
         disk, now = shutil.disk_usage(self.root), now or time.time()
         kept, every = (KEPT_S, WHOLE_S) if disk.free > SPARE * disk.total else (KEPT_SHORT_S, 86400)
         for repo in sorted(self.root.glob("*.git")):
+            for path in (repo / "objects/pack").glob("*tmp*"):        # of a coordinator that was stopped at it
+                if now - path.stat().st_mtime > 86400:
+                    path.unlink()
             try:
                 if len(list((repo / "objects/pack").glob("*.pack"))) > PACKS:
                     git(repo, "repack", "-d", "-q", "--geometric=2", aside=True)        # it lets go of no object, so it needs nobody to wait
-                last = repo / "let-go"
+                last = repo / "let-go"              # as old as the last time it was done to the end
                 if not last.exists() or now - last.stat().st_mtime > every:
                     self.let_go(repo, needed, now - kept)
                     last.touch()
@@ -128,11 +131,36 @@ class Sources:
                 print(f"{repo.name}: {error}: {error.stderr.decode(errors='replace').strip()[-300:]}", file=sys.stderr, flush=True)
 
     def let_go(self, repo, needed, before):
-        """Source states from before that time, the newest and the needed ones excepted."""
+        """Source states from before that time, the newest and the needed ones excepted, and every object that then belongs to none. The minutes
+        this takes go into one new pack of what stays, beside which submissions go on; the lock is held while what came meanwhile is packed too and
+        the packs from before are deleted."""
+        at, begun = repo / "objects/pack", repo / "letting-go"      # there from before the refs go until the objects have
         with self.alone(repo):
-            refs = [line.split() for line in git(repo, "for-each-ref", "--sort=-refname", "--format=%(refname) %(objectname)", "refs/pool").decode().splitlines()]
-            old = [ref for ref, sha in refs[STATES:] if int(ref.split("/")[2].split("-")[0]) < before * 1e9 and sha not in needed]
+            before_packs, (stay, old) = {path.stem for path in at.glob("*.pack")}, self.staying(repo, needed, before)
+        if not old and not begun.exists():
+            return
+        new = {self.closure(repo, stay, [], aside=True)}
+        with self.alone(repo):
+            now, old = self.staying(repo, needed, before)
+            if came := [sha for sha in now if sha not in set(stay)]:        # renewed ones among them
+                new.add(self.closure(repo, came, stay))
+            begun.touch()
+            wire.sync_dir(at)
             if old:
                 git(repo, "update-ref", "--stdin", data="".join(f"delete {ref}\n" for ref in old).encode())
-                git(repo, "repack", "-a", "-d", "-q", aside=True)
             git(repo, "pack-refs", "--all")
+            for name in before_packs - new:
+                for path in sorted(at.glob(f"{name}.*"), key=lambda path: path.suffix != ".idx"):       # git looks for the index first
+                    path.unlink()
+            begun.unlink()
+
+    def staying(self, repo, needed, before):
+        """(the commits of the states that stay, the refs of those that go)"""
+        refs = [line.split() for line in git(repo, "for-each-ref", "--sort=-refname", "--format=%(refname) %(objectname)", "refs/pool").decode().splitlines()]
+        old = {ref for ref, sha in refs[STATES:] if int(ref.split("/")[2].split("-")[0]) < before * 1e9 and sha not in needed}
+        return [sha for ref, sha in refs if ref not in old], sorted(old)
+
+    def closure(self, repo, commits, beside, aside=False):
+        """Everything of these commits that is not in those `beside` them, as a pack; its name."""
+        asked = "".join([*(f"{sha}\n" for sha in commits), *(f"^{sha}\n" for sha in beside)])
+        return "pack-" + git(repo, "pack-objects", "--revs", "--delta-base-offset", "-q", "objects/pack/pack", data=asked.encode(), aside=aside).decode().split()[-1]
