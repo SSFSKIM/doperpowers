@@ -21,6 +21,7 @@ them on from the Mac itself, past it.
 
 Read by both ends, so it is in the library they share. Python 3.11+."""
 
+import contextlib
 import dataclasses
 import os
 import pathlib
@@ -34,6 +35,7 @@ KEY = ".ssh/devcloud_macs"          # under the user's home
 SSH_CONFIG = pathlib.Path("/etc/ssh/ssh_config.d/10-devcloud-macs.conf")
 KNOWN = pathlib.Path("/etc/devcloud/known_macs")
 PRIVATE_TMP = pathlib.Path("/private/tmp")
+SYSCTL = pathlib.Path("/etc/sysctl.d/60-devcloud-macs.conf")
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}\Z")
 _ADDRESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}\Z")
@@ -104,7 +106,8 @@ def _alias(mac):
     return f"devcloud-mac-{mac.name}"
 
 
-def seat(user, name, macs, config=SSH_CONFIG, known=KNOWN, private_tmp=PRIVATE_TMP, ledger_path=None):
+def seat(user, name, macs, config=SSH_CONFIG, known=KNOWN, private_tmp=PRIVATE_TMP, ledger_path=None,
+         sysctl=SYSCTL):
     """Makes the host one that sessions move to and from: the Macs' ssh configuration, this host's key for them, and the
     name macOS has for /tmp, which a session's files and transcript use. Run at every boot and reconcile."""
     key = user.home / KEY
@@ -115,8 +118,17 @@ def seat(user, name, macs, config=SSH_CONFIG, known=KNOWN, private_tmp=PRIVATE_T
     if not os.path.lexists(private_tmp):
         private_tmp.parent.mkdir(mode=0o755, exist_ok=True)
         private_tmp.symlink_to("/tmp")
+    _send_through_loss(sysctl)
     return ("the Macs " + ", ".join(mac.name for mac in macs) + " by ssh with this host's own key") if macs else \
         f"no Mac to reach by ssh (the profile has no {FILE})"
+
+
+def _send_through_loss(path):
+    """What the host sends a Mac crosses an ocean and the home's Wi-Fi, where packets get lost, and TCP's usual sender takes
+    every loss for a full line: 6 MB took 49 s and more, and 7 to 9 s with BBR. A container cannot set it, and goes without."""
+    proc.write_file(path, "net.ipv4.tcp_congestion_control = bbr\n", mode=0o644, dir_mode=0o755)
+    with contextlib.suppress(proc.StepError):
+        proc.run(["sysctl", "-q", "-p", str(path)], timeout=20)
 
 
 def _own_key(user, name, key):

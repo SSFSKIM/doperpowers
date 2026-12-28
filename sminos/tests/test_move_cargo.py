@@ -436,6 +436,29 @@ class Conversation(Case):
             self.depart()
         self.assertEqual({"late": None, "late/work": b"theirs"}, snapshot(self.rig.there(scratch)))
 
+    def test_a_folder_nobody_named_stays_when_another_took_its_place_meanwhile(self):
+        call = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ls ~/.local/share/mine"}}]}}, separators=(",", ":")) + "\n"
+        self.rig.session(self.A.home, extra=call * 4)
+        path = os.path.join(self.A.home, ".local/share/mine")
+        write(os.path.join(path, "log"), "from here")
+        self.copy()
+        write(self.rig.there(os.path.join(path, "log")), "of another session that arrived meanwhile")
+        final = self.depart()
+        self.arrive()
+        self.assertEqual([(path, "%s/log is there with other content" % path)], [tuple(d) for d in final["dropped"]])
+        self.assertEqual({"log": b"of another session that arrived meanwhile"}, snapshot(self.rig.there(path)))
+
+    def test_a_named_folder_inside_one_that_would_stay_refuses_then(self):
+        call = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ls ~/.local/share/mine"}}]}}, separators=(",", ":")) + "\n"
+        self.rig.session(self.A.home, extra=call * 4)
+        path = os.path.join(self.A.home, ".local/share/mine")
+        write(os.path.join(path, "log"), "from here")
+        write(os.path.join(path, "part", "file"), "wanted there")
+        self.copy(options={"with": [os.path.join(path, "part")]})
+        write(self.rig.there(os.path.join(path, "log")), "of another session that arrived meanwhile")
+        with self.assertRaisesRegex(cargo.Refused, "mine/part lies inside a folder that stays behind"):
+            self.depart()
+
     def test_a_unit_inside_one_dropped_stays_with_it(self):
         self.rig.session(self.A.home)
         root, part = self.A.at("scratch"), self.A.at("scratch/part")

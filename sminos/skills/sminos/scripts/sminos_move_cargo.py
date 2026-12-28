@@ -880,7 +880,8 @@ def ask_look(source, far, found, only=None):
         reserved, own, _ = branches_of(w)
         states.append({"key": w["path"], "path": w["path"], "repo": w["repo"], "branches": gitside.refs(w["repo"], *own),
                        "reserved": reserved, "tips": sorted(gitside.named(w["repo"]))})
-    said, unsure = far.call({"do": "look", "typed": True, "session": source.session, "units": units, "worktrees": states, "checkouts": found["checkouts"]}), {}
+    said, unsure = far.call({"do": "look", "typed": True, "session": source.session, "units": units, "worktrees": states,
+                              "checkouts": found["checkouts"] if only is None else []}), {}   # git reads each whole, for the plan alone
     if "system" not in said:
         raise Refused("the other machine's sminos is older than this one: update it there first")
     for u in units:
@@ -1240,11 +1241,15 @@ def let_be(found, paths):
 
 def look_again(source, far, found):
     """Only a unit selected on the preceding pass can skip its look. In particular, a folder
-    left behind then may be clear now, or a launch option may have begun to name it."""
-    new = {u["key"] for u in found["units"]} - set(source.kept["looked"])
+    left behind then may be clear now, or a launch option may have begun to name it. A folder
+    outside the session's own that nobody named is looked at every time: another session may
+    have put something in its way since, and that folder then stays behind, not the session."""
+    looked, named = set(source.kept["looked"]), set(map(real, (source.kept["options"] or {}).get("with", ())))
+    new = {u["key"] for u in found["units"] if u["key"] not in looked or optional(u) and u["path"] not in named}
     if new:
         said = ask_look(source, far, found, new)
         refused, dropped = weigh(source, found, said, new)
+        refused += [{"path": u["path"], "why": why} for u, why in dropped if u["key"] in looked and u["path"] in named]
         if refused:
             raise Refused("%s %s%s" % (refused[0]["path"], refused[0]["why"],
                                        " (and %d more like it)" % (len(refused) - 1) if len(refused) > 1 else ""))
