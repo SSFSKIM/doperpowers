@@ -14,7 +14,7 @@ import threading
 
 from devcloudlib import status
 
-from . import caps, compare, compose, hostctl, hostfile, images, names, reaper
+from . import caps, compare, compose, hostctl, hostfile, images, macs, names, reaper
 from .errors import CAP, FAILED, REFUSED, USAGE, DriverError
 from .profile import duration, format_duration
 
@@ -148,6 +148,10 @@ def asked(ctx, opts):
         if short != expected:
             raise DriverError(FAILED, f"--expect-creator: the caller expects @{expected} as this host's creator, and "
                                       f"devcloud read @{short}: nothing was made")
+    if opts.enroll:
+        ctx.say("macs      " + (f"{', '.join(mac.name for mac in ctx.macs)}: the host gets a key that opens a shell there, "
+                                "until it is deleted" if ctx.macs else
+                                "none: the profile has no macs.toml, so a session could not move back from this host"))
     return projects
 
 
@@ -190,7 +194,7 @@ def run(ctx, opts):
                               creator=tag, spot=r.spot, seed="gce-metadata" if metadata_seed else "file",
                               created=int(started), hourly_price=r.type.get("hourly_price"),
                               currency=r.type.get("currency"), creator_project=ctx.creator_project(),
-                              timezone=ctx.timezone())
+                              timezone=ctx.timezone(), moves=opts.enroll and bool(ctx.macs))
     enroll = "key" if provisions else None
     recipe = compose.recipe_hash(ctx.plugin)
     labels = compose.labels(kind="vm", lifetime=r.lifetime, expires=expires, by=ctx.machine, creator=short,
@@ -238,6 +242,12 @@ def run(ctx, opts):
         state = f"maws {maws['state']}: {maws['detail']}" if maws is not None else "no maws step"
         raise DriverError(FAILED, f"--enroll: the boot of {name} skipped the provisioning it enrolls with ({state}), "
                                   f"so it will not join the org; {kept(name, leased)}")
+    if opts.enroll and ctx.macs:
+        # Last of all that can fail: a creation that stops before this leaves nothing on the Macs.
+        try:
+            macs.let_in(ctx, host)
+        except DriverError as error:
+            raise DriverError(error.code, f"--enroll: {error}; {kept(name, leased)}") from None
     elapsed = int(ctx.clock() - begun)
     ctx.say(f"{name}  ready in {elapsed // 60}m{elapsed % 60:02d}s")
     ctx.say(f"  provider  {r.client.name}  location {r.location}  type {r.type['type']}")

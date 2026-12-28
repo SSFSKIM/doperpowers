@@ -14,6 +14,9 @@ import pathlib
 import re
 import shlex
 
+from devcloudlib import macs
+
+from . import authorized
 from .compose import SEED_PATH, SRC, STAGE, recipe_tar
 from .errors import FAILED, DriverError
 
@@ -159,6 +162,25 @@ def idle(ctx, host, timeout=10):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         return None
     return data
+
+
+def macs_key(ctx, host):
+    """The base64 word of the public key the host made for the person's Macs (devcloudlib/macs.py), read from the machine
+    that says it is this host."""
+    result = ctx.remote.run(host.name, host.alias, f"hostname && cat ~/{macs.KEY}.pub", user=ctx.user(), timeout=60)
+    name, _, line = result.out.strip().partition("\n")
+    words = line.split()
+    if result.code != 0 or name != host.name or words[:1] != ["ssh-ed25519"] or not re.fullmatch(authorized.KEY, words[1]):
+        raise DriverError(FAILED, f"{host.name} gave no key of its own for the Macs (exit {result.code}), so none was put on "
+                                  "them and a session could not move back from it")
+    return words[1]
+
+
+def no_way_to(ctx, host, name):
+    """Why `ssh <name>`, as a session on the host says it, does not get there; "" when it does."""
+    command = f"ssh -o BatchMode=yes -o ConnectTimeout=10 {shlex.quote(name)} true"
+    result = ctx.remote.run(host.name, host.alias, command, user=ctx.user(), timeout=60)
+    return "" if result.code == 0 else ((result.err or result.out).strip().splitlines() or [f"exit {result.code}"])[-1]
 
 
 def reachable(ctx, host, timeout=10):

@@ -17,13 +17,14 @@ import json
 import os
 import pathlib
 import pwd
+import shutil
 import socket
 import time
 import urllib.error
 import urllib.request
 import uuid
 
-from . import descriptor, envfile, inbound, lease, ledger, maws_host, nodekind, plugins, proc, \
+from . import descriptor, envfile, inbound, lease, ledger, macs, maws_host, nodekind, plugins, proc, \
     profile as profile_mod, projects as projects_mod, secrets, services, sminos_host, status, tsapi
 from .descriptor import DescriptorError
 from .proc import StepError, User, as_user, run, write_file
@@ -617,6 +618,11 @@ def home(r):
     else:
         parts.append("gh not configured (no ~/.config/gh/hosts.yml)")
     parts.append(authorized_keys(r))
+    if r.desc.moves:
+        try:
+            parts.append(macs.seat(u, r.desc.name, macs.read(r.profile.dir)))
+        except ValueError as error:
+            raise StepError(f"the profile's {error}") from None
     return "; ".join(parts)
 
 
@@ -674,11 +680,37 @@ def host_env(identity, profile_env, secret_env):
     return pairs, sorted(ignored)
 
 
+SHELL = "CLAUDE_CODE_SHELL"
+
+
+def shell_here(settings, managed, which=shutil.which):
+    """{SHELL: path} for a host that sessions move to, where the settings (the
+    synced ones, the profile's managed ones over them) name a shell by a path
+    only the Macs have: this host's program of that name. Without it the
+    engine falls back to the login shell, another than the one the session's
+    commands were written in. {} where nothing has to be said."""
+    named = next((env[SHELL] for env in (managed.get("env"), settings.get("env"))
+                  if isinstance(env, dict) and isinstance(env.get(SHELL), str)), None)
+    if not named or which(named):
+        return {}
+    found = which(os.path.basename(named), path=proc.SYSTEM_PATH)
+    return {SHELL: found} if found else {}
+
+
+def _shell(r):
+    try:
+        settings = json.loads((r.claude_dir / "settings.json").read_text())
+    except (OSError, ValueError):
+        settings = {}
+    return shell_here(settings if isinstance(settings, dict) else {}, json.loads(r.profile.managed_settings))
+
+
 def settings_and_env(r):
     p = r.profile
     copy, state, seating = _marketplace(r)
+    own = _shell(r) if r.desc.moves else None
     ledger.add(MANAGED_SETTINGS)
-    settings_changed = write_file(MANAGED_SETTINGS, p.host_settings(copy), mode=0o644, dir_mode=0o755)
+    settings_changed = write_file(MANAGED_SETTINGS, p.host_settings(copy, own), mode=0o644, dir_mode=0o755)
     pairs, ignored = host_env(_read_env(IDENTITY_ENV), p.env, r.secret_env)
     tz = r.desc.timezone or p.env.get("TZ")
     if tz:
@@ -694,7 +726,7 @@ def settings_and_env(r):
             # A managed declaration the user's record does not match loads none
             # of the marketplace's plugins, the guard among them: back to the
             # user tier, which keeps the guard and turns the bridge off.
-            write_file(MANAGED_SETTINGS, p.host_settings(None), mode=0o644, dir_mode=0o755)
+            write_file(MANAGED_SETTINGS, p.host_settings(None, own), mode=0o644, dir_mode=0o755)
             state, seating = "missing", f"plugins in the user tier: the marketplace's record failed ({error})"
     if tz:
         zone = pathlib.Path("/usr/share/zoneinfo") / tz
