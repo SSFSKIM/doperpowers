@@ -357,6 +357,17 @@ class Life(Fleet):
         self.assertEqual(self.machine()["power"]["is"], "off")
         return name, g
 
+    def test_a_machine_taken_back_is_known_to_be_off_soon(self):
+        """Google says "stopping" for a minute. The next look came five minutes later, with GPU jobs waiting for the machine."""
+        name, g = self.brought_up()
+        self.go(30, dict(job=g["job"], attempt=1, state="running"))
+        self.cloud.machines[name].power = "stopping"
+        self.go(80, up=False)
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.cloud.machines[name].power = "off"
+        self.go(45, up=False)
+        self.assertNotEqual(self.machine()["power"]["is"], "on")
+
     def test_a_disk_nobody_has_answered_for_is_started_and_not_deleted(self):
         name, g = self.brought_up()
         self.go(10, ended(g))
