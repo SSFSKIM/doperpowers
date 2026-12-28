@@ -184,7 +184,7 @@ def check_report(body):
 LOG_PIECE = 1 << 20
 CACHE_S = 14 * 86400         # how long a job may read and write what jobs compiled: longer than one runs
 SAID_S = 300                 # a wait whose kind stays the same is written down so often, however its holders change
-DECISIONS_S = 14 * 86400     # how long what was decided is known
+DECISIONS_S = 7 * 86400      # how long what was decided is known
 AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
 
 
@@ -1080,7 +1080,10 @@ class Store(fleet.Fleet):
         return workspace["id"] if workspace else (row["grant_body"] or {}).get("workspace")
 
     def _decision(self, d):
-        self._run("INSERT INTO decisions VALUES(?,?,?)", self.clock(), d.job, encode(dataclasses.asdict(d)))
+        said = dataclasses.asdict(d)
+        if not d.machine:       # of one that waits, only where it could have gone: with all of it these were four fifths of the record
+            said["alternatives"] = [{"machine": a["machine"]} for a in d.alternatives]
+        self._run("INSERT INTO decisions VALUES(?,?,?)", self.clock(), d.job, encode(said))
         self.said[d.job] = self.clock()
         if d.machine:
             self.said.pop(d.job)

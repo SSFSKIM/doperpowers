@@ -6,8 +6,11 @@ import io
 import json
 import os
 import plistlib
+import sqlite3
+import stat
 import threading
 import time
+import zlib
 from unittest import mock
 
 import _path  # noqa: F401
@@ -137,12 +140,36 @@ class CoordinatorTest(ClientBase):
             self.assertEqual(self.client("pool", "backup")[0], 0)
             names = sorted(path.name for path in at.iterdir())
             self.assertEqual((len(names), names[0]), (8, "record-2020-01-03.sqlite"))
+            whole, fetch = (at / "record.sqlite").read_bytes(), Link.fetch
+
+            def older(link, path, method="GET", body=b"", timeout=0):       # a coordinator that sends only the whole record
+                if method == "POST":
+                    raise ClientError(240, "No such request.")
+                headers, data = fetch(link, path)
+                return headers, data[:cut]
+
+            about = {"X-Copy": "x", "X-Size": len(whole), "X-Whole": "0"}
+            cut = 5000
+            for answer in (dict(side_effect=older, autospec=True), dict(return_value=(about, b"x")), dict(return_value=(about, zlib.compress(b"")))):
+                with mock.patch.object(Link, "fetch", **answer):
+                    code, _, err = self.client("pool", "backup")
+                self.assertEqual((code, (at / "record.sqlite").read_bytes()), (241, whole))
+                self.assertIn("not a whole record", err)
+                self.assertEqual(sorted(path.name for path in at.iterdir()), names)
+            cut = None
+            with mock.patch.object(Link, "fetch", side_effect=older, autospec=True):
+                self.assertEqual(self.client("pool", "backup")[0], 0)
+            # Of a record that grew only what changed comes.
+            with self.store._tx():
+                self.store._run("CREATE TABLE more(x)")
+                self.store._run("INSERT INTO more VALUES(randomblob(3000000))")
+            for least, most in ((3000000, 3200000), (0, 100000)):
+                came = int(self.client("pool", "backup")[1].split()[-2])
+                self.assertTrue(least <= came < most, came)
+            with contextlib.closing(sqlite3.connect(at / "record.sqlite")) as record:
+                self.assertEqual(record.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(stat.S_IMODE((at / "record.sqlite").stat().st_mode), 0o600)
             whole = (at / "record.sqlite").read_bytes()
-            with mock.patch.object(Link, "fetch", return_value=({}, whole[:5000])):
-                code, _, err = self.client("pool", "backup")
-            self.assertEqual((code, (at / "record.sqlite").read_bytes()), (241, whole))
-            self.assertIn("not a whole record", err)
-            self.assertEqual(sorted(path.name for path in at.iterdir()), names)
             # The copy serves as the record of a coordinator elsewhere, which first waits for the machine.
             other = self.tmp / "other"
             other.mkdir()

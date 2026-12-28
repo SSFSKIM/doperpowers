@@ -96,10 +96,10 @@ class Link:
         if self._connection.sock is None:
             self._connection.connect()
 
-    def fetch(self, path, timeout=60.0):
+    def fetch(self, path, method="GET", body=b"", timeout=60.0):
         """(headers, bytes) at `path`, for a command that asks once."""
         try:
-            return self.ask("GET", path, timeout=timeout)
+            return self.ask(method, path, body, timeout=timeout)
         except wire.WireError as error:
             raise refusal(error) from None
         except wire.Unreachable as error:

@@ -4,6 +4,7 @@ import contextlib
 import functools
 import http.server
 import io
+import hashlib
 import json
 import os
 import pathlib
@@ -17,6 +18,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+import zlib
 
 from .. import wire
 from . import hosts
@@ -83,6 +85,18 @@ def number(value):
     if not 0 <= n < 2 ** 63:
         raise ValueError("not a nonnegative integer")
     return n
+
+
+def _changes(path, had):
+    """(a file with the blocks of `path` that `had`, the digests of an older copy, lacks; what puts the copy together from them)."""
+    out, press, whole = path.with_name("changes"), zlib.compressobj(3), hashlib.blake2b()
+    with path.open("rb") as source, out.open("wb") as f:
+        for i, block in enumerate(iter(lambda: source.read(wire.BLOCK), b"")):
+            whole.update(block)
+            if hashlib.blake2b(block, digest_size=16).digest() != had[16 * i:16 * i + 16]:
+                f.write(press.compress(i.to_bytes(4, "big") + len(block).to_bytes(4, "big") + block))
+        f.write(press.flush())
+    return out, {"X-Size": path.stat().st_size, "X-Whole": whole.hexdigest()}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -161,6 +175,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if len(data) != size:
             self.close_connection = True
             fail(400, "length", "Request body incomplete.")
+        if path == "/v1/backup/changes" and not get:
+            return self.backup(data)
         if get:
             if path == "/v1/top":
                 return 200, store.top(), {}
@@ -281,17 +297,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ConnectionError, TimeoutError):
             self.close_connection = True
 
-    def backup(self):
+    def backup(self, had=None):
+        """The record; or, to one who tells the digests of the copy it has, the blocks that are others now: (number, bytes) each, compressed."""
         try:
-            with self.server.store.backup_file() as (path, copy), path.open("rb") as source:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(path.stat().st_size))
-                self.send_header("X-Copy", copy)
-                self.end_headers()
-                shutil.copyfileobj(source, self.wfile)
+            with self.server.store.backup_file() as (path, copy):
+                extra = {}
+                if had is not None:
+                    path, extra = _changes(path, had)
+                self._send_copy(path, copy, extra)
         except (ConnectionError, TimeoutError):
             self.close_connection = True
+
+    def _send_copy(self, path, copy, extra):
+        with path.open("rb") as source:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(path.stat().st_size))
+            self.send_header("X-Copy", copy)
+            for name, value in extra.items():
+                self.send_header(name, str(value))
+            self.end_headers()
+            shutil.copyfileobj(source, self.wfile)
 
     def wait(self, name, body, token):
         store = self.server.store

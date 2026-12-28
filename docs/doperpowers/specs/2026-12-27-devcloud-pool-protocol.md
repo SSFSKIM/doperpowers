@@ -43,6 +43,7 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 | `POST /v1/first` `{"jobs": [<job>…], "why", "by"}` | the same with `jobs` as they will go: each right after what it still waits for (`after`, `in`); one put first earlier keeps its turn. `409` if all have ended |
 | `POST /v1/projects` `{"project", "pool_toml": <text or null>}` | what stands in for `devenv/pool.toml` in that project's checkouts that have none; a `Grant` carries it as `pool_toml` |
 | `GET /v1/backup` | the record as one SQLite file, its name in `X-Copy` |
+| `POST /v1/backup/changes`, body: the 16-byte BLAKE2b digests of the 64 KB blocks of the copy one has | zlib-compressed, for each block that is another now: its number and length (4 bytes each, big-endian) and its bytes; `X-Copy`, the size of the whole in `X-Size` and its BLAKE2b digest in `X-Whole` |
 | `POST /v1/backup` `{"copy": <X-Copy>}` | that copy is safe on the asker's disk |
 
 `Submission`:
@@ -185,7 +186,7 @@ A different incarnation whose record has the attempt with `began` and no `end.js
 One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
 (one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `first_jobs`, `use_history` (project, job name or
 command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind
-changes, and at most every five minutes when its machine or holders do; two weeks of them), `samples` (per machine per minute). Ids are never used twice, across
+changes, and at most every five minutes when its machine or holders do; a week of them; of a wait only the names of the other machines it could have), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
 
 The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
