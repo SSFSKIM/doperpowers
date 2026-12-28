@@ -856,34 +856,23 @@ class Store(unittest.TestCase):
         self.assertEqual((sorted(r.spaces.all), sorted(p.name for p in (self.base / "ws").glob("ws*"))), (["ws3", "ws4"],) * 2)
         self.assertEqual(r.spaces.make(self.grant(r, 9), None, now).id, "ws5")
 
-    def test_what_was_sent_away_goes_while_others_are_still_being_sent(self):
-        r = self.runner()
-        old = time.time() - 7 * 3600
-        for job in (1, 2, 3):
-            a = self.ended(r, job, ["x"])
-            a.end, a.acked = {**a.end, "ended": old + job}, True
-        there, clock = [], [time.monotonic()]
-
-        def send(a):
-            there.append([(b.at / "out/x").exists() for b in r.attempts.values()])
-            a.sent = {"generation": r.generation, "paths": ["x"]}
-            for b in r.attempts.values():
-                b.told = b.version
-            clock[0] += wire.TICKET_S + 61
-        with mock.patch.object(r.leaving, "send_off", send), mock.patch.object(machine, "disk_wanted", lambda _: 100.0), \
-                mock.patch.object(machine, "disk_free", lambda _: 60), mock.patch.object(time, "monotonic", lambda: clock[0]), \
-                mock.patch.object(r, "changed", lambda a: None):
-            r.send_off()
-            r.send_off()
-        self.assertEqual(there, [[True] * 3, [True] * 3, [False, True, True]])
-
-    def test_what_is_still_to_go_is_not_counted_on_where_too_little_is_free(self):
+    def test_a_tree_goes_where_what_is_still_to_go_leaves_too_little_free_for_jobs(self):
         r = self.runner()
         r.take(self.grant(r, 1))
         r.attempts["1-1"].to_go = 500 * 10**9
-        for free, roomy in ((60, True), (40, False)):
+        r.spaces.make(self.grant(r, 2), None, 1)
+        for free, left in ((60, ["ws1"]), (40, [])):
             with mock.patch.object(machine, "disk_wanted", lambda _: 100.0), mock.patch.object(machine, "disk_free", lambda _: free):
-                self.assertEqual(r.roomy(), roomy)
+                r.make_room()
+            self.assertEqual(sorted(r.spaces.all), left)
+
+    def test_what_was_sent_away_goes_without_waiting_for_the_housekeeping(self):
+        r = self.runner()
+        a = self.ended(r, 1, ["x"])
+        a.acked, a.outputs, a.moved = True, [], time.monotonic() - wire.TICKET_S - 61
+        with mock.patch.object(loop.time, "sleep", side_effect=SystemExit), self.assertRaises(SystemExit):
+            r.clearing()        # in a thread of its own
+        self.assertFalse((a.at / "out").exists())
 
     def ended(self, r, job, outputs=(), log=b""):
         r.take(self.grant(r, job))
