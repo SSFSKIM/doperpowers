@@ -240,7 +240,7 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   times what is expected. Lengths are spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job. An evening's jobs
   planned again wait a third less, exclusive ones a fifth longer.)
 - Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
-  One starts where a twentieth of the processors at most is in use from outside the pool, and where an eighth is, beside running jobs, no machine is emptied for it: others would only
+  One starts where less than a twentieth of the processors is in use from outside the pool, and where an eighth is, beside running jobs, no machine is emptied for it: others would only
   take the room again before it could start.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, without runs that failed within five seconds and with those that reached their limit, else the mean of the project's jobs that use a card, or of those that

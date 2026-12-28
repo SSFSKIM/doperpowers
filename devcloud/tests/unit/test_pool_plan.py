@@ -371,6 +371,7 @@ class Placement(unittest.TestCase):
 
     def test_no_machine_is_emptied_for_an_exclusive_job_that_somebody_s_work_there_keeps_from_starting(self):
         m = host(cores=32)
+        m.facts["reserves"] = True
         run = active(job(1, cores=1, seconds=100))
         jobs = [job(2, alone=True, age=700), job(3, seconds=400)]
         for load, reason, other in ((12, "cores", "a"), (1.5, "alone", None)):
