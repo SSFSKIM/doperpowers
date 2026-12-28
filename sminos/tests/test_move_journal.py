@@ -198,18 +198,23 @@ class Journal(Home):
         j.hear("undone")
         j.undo("no", "failure")
         j.to("dropped")
+        j.close()
         cargo = os.path.join(J.path(OP)[:-len(".json")], "cargo")
         os.makedirs(cargo)
-        with open(os.path.join(cargo, "meta.json"), "w") as f:
-            json.dump({"state": "back", "units": {}}, f)
-        for days, stays in ((0.9, True), (1.1, False)):
+        import sminos_move_landing as landing
+        fails = mock.patch.object(landing, "clear_stage", side_effect=OSError("not now"))
+        for days, stays, how in ((0.9, True, contextlib.nullcontext()), (8, True, fails), (1.1, False, contextlib.nullcontext())):
+            with open(os.path.join(cargo, "meta.json"), "w") as f:
+                json.dump({"state": "back", "units": {"u": {"stage": os.path.join(cargo, "stage", "0")}}}, f)
+            j = self.held()
             j.save("park", at={k: time.time() - days * 86400 for k in j.rec["at"]}, wait_until=None)
+            j.close()
             W._OVER.clear()
             W.duty()
-            W.tidy()
+            with how:
+                W.tidy()
             self.assertEqual(os.path.isdir(cargo), stays)
-        self.assertIsNotNone(J.read(OP))
-        j.close()
+            self.assertIsNotNone(J.read(OP), "it is forgotten when its copy is gone")
 
     def test_a_move_that_is_over_costs_a_nudge_nothing(self):
         W._OVER.clear()

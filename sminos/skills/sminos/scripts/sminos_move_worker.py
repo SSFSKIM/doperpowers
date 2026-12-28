@@ -1476,6 +1476,7 @@ def tidy(say=None):
             except (Exception, SystemExit) as e:  # noqa: BLE001 — looked at again at the next pass
                 if say:
                     say("move %s: what it had copied could not be removed: %s" % (op, words_of(e)))
+                continue
         if since > TIMES["keep"]:
             fd = J.lock(op)
             if fd is not None:

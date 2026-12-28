@@ -1251,6 +1251,7 @@ class Failures(Case):
         self.assertLess(said["sent"], 80000)
 
     def test_next_try_goes_on_from_the_last(self):
+        first = sum(self.plan()["need"].values())
         self.copy()
         self.depart()
         self.arrive()
@@ -1258,6 +1259,7 @@ class Failures(Case):
             self.assertEqual("", parts.cargo.take_back(OP))   # as a worker calls it
         with self.A.here():
             cargo.unfence(SESSION, OP)
+        self.assertLess(sum(self.plan()["need"].values()), first / 10, "the room it has already is not asked for again")
         self.assertLess(self.copy(OP2)["sent"], 120000)
         self.depart(OP2)
         self.arrive(OP2)
@@ -1900,6 +1902,24 @@ class Shared(Case):
             held = {u["key"]: sorted(again.load(u["key"])) for u in units}
         self.assertEqual(["c"], held.pop("t199"))
         self.assertEqual([["a", "b"]], list(map(list, {tuple(v) for v in held.values()})))
+
+    def test_what_a_next_try_took_over_is_not_cleared_with_the_last(self):
+        """The daemon's clearing read that the first try's copy is there; before it gets the lock, the next try has it."""
+        unit = {"key": "t", "kind": "outside", "shape": "tree", "path": self.B.at("t"), "rule": "own"}
+        with self.B.here():
+            there = landing.Landing(OP, SESSION, create=True)
+            there.units([unit])
+            there.put({"key": "t", "files": [["a", 0o600, 1, 1, wire.blob_id(b"x")]]}, b"x")
+            there.end()
+            lock = landing.held
+
+            def late(op):
+                landing.Landing(OP2, SESSION, create=True).end()
+                return lock(op)
+            with mock.patch.object(landing, "held", late):
+                self.assertEqual({"cleaned": False}, cargo.clean(OP))
+            there = landing.Landing(OP2)
+            self.assertEqual(b"x", read(there.staged(there.meta["units"]["t"], "a")))
 
     def test_a_folders_permissions_come_back_and_go_again(self):
         deep = os.path.join(self.job, "tmp/deep")

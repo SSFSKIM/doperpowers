@@ -351,6 +351,30 @@ def judge(unit, incoming, here):
 
 # ----------------------------------------------------------------- the stage
 
+def earlier(session):
+    """[(move, its cargo folder)] of the session's tries whose copy is here and not in place: a next one goes on from it."""
+    root, out = os.path.join(state_root(), "moves"), []
+    for op in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        d = os.path.join(root, op, "cargo")
+        meta = told(os.path.join(d, "meta.json"))
+        if meta and meta.get("session") == session and meta["state"] in OPEN:
+            out.append((op, d))
+    return out
+
+
+def copied_of(session):
+    """{device: bytes} of those copies: what the next try need not find room for."""
+    out = {}
+    for op, _ in earlier(session):
+        with contextlib.suppress(OSError, Refused):   # one that goes this moment
+            l = Landing(op)
+            for key, u in l.meta["units"].items():
+                if lexists(u["stage"]):
+                    device = str(os.lstat(u["stage"]).st_dev)
+                    out[device] = out.get(device, 0) + sum(e[2] for e, where in l.load(key).values() if e[0] == "f" and where == "s")
+    return out
+
+
 class Landing:
     def __init__(self, op, session=None, create=False):
         self.op, self.dir = op, cargo_dir(op)
@@ -368,14 +392,14 @@ class Landing:
 
     def adopt(self, session):
         """An earlier try of the same session's move left its cargo here: this one goes on from it."""
-        root = os.path.join(state_root(), "moves")
-        for other in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-            d = os.path.join(root, other, "cargo")
-            meta = told(os.path.join(d, "meta.json"))
-            if not meta or meta.get("session") != session or meta["state"] not in OPEN or other == self.op:
+        for other, d in earlier(session):
+            if other == self.op:
                 continue
             try:
                 with Lock(os.path.join(d, "lock"), wait=0):
+                    meta = told(os.path.join(d, "meta.json"))   # as it is now that nobody else is at it
+                    if meta.get("state") not in OPEN:
+                        continue
                     write_json(os.path.join(d, "meta.json"), dict(meta, op=self.op, state="receiving"))
                     for name in ("expect.json", "place.json"):
                         remove(os.path.join(d, name))
@@ -1761,14 +1785,18 @@ def add_remotes(repos, remote):
 def clean(op):
     """The cargo of a move that is over, gone from this machine."""
     d = cargo_dir(op)
-    meta = read_json(os.path.join(d, "meta.json"))
-    if meta is None:
+    name = os.path.join(d, "meta.json")
+    if read_json(name) is None:
         return {"cleaned": False}
     with held(op):
+        meta = read_json(name)
+        if meta is None:   # a next try took it over meanwhile
+            return {"cleaned": False}
         if meta["state"] in ("placing", "placed"):
             raise Refused("the move is not over: its cargo is %s" % meta["state"])
         for unit in meta["units"].values():
             clear_stage(unit)
+        remove(name)   # so that none takes over what is going
     remove(d)
     return {"cleaned": True}
 
@@ -1826,6 +1854,7 @@ def look(head):
         spot = gitside.locate(mapped(path)) if os.path.isdir(mapped(path)) else None
         if spot:
             out.setdefault("checkouts", {})[path] = main_state(spot["top"])
+    out["held"] = copied_of(head["session"])
     return out
 
 

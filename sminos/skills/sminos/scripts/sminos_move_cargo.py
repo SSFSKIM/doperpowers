@@ -1148,6 +1148,9 @@ def plan(session, link, config=None, options=None):
         worktrees.append(row)
     for repo, (device, wants, haves) in needed.items():   # once for all its worktrees
         need[device] = need.get(device, 0) + (gitside.lacking(repo, wants, haves) if wants else 0)
+    for device, n in (said.get("held") or {}).items():
+        if device in need:   # an earlier try's copy is there still, and this one goes on from it
+            need[device] = max(0, need[device] - n)
     for device, n in need.items():
         if n + landing.FREE_KEEP > said["free"][device]:
             refused.append({"key": "disk", "path": "", "why": "needs %.1f GB there and %.1f GB are free, of which %d GB stay free"
