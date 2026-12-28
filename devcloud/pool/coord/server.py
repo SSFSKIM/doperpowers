@@ -313,7 +313,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             while True:
                 view, data, after, total = store.log(job, start)
                 state = view["state"]
-                news = state, view["reason"], view["machine"]
+                news = state, view["reason"], view["machine"], view["doing"]
                 left = deadline - time.monotonic()
                 if (left <= 0 or data or state in wire.FINAL or state != query.get("state")
                         or previous and previous != news):
@@ -325,6 +325,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             headers["X-Reason"] = encode(view["reason"])
         if view["machine"]:
             headers["X-Machine"] = view["machine"]
+        if view["doing"]:
+            headers["X-Doing"] = encode(view["doing"])
         if state in wire.FINAL:
             headers["X-End"] = encode(view["end"] and dict(view["end"], log_bytes=total))
         return 200, data, headers

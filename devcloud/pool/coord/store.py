@@ -735,7 +735,7 @@ class Store(fleet.Fleet):
             raise ValueError("invalid end")
         if row["state"] not in wire.FINAL:
             if why := dict(room="Its machine ran short of memory: now all that it asked for is kept for it", **{
-                    "disk-room": "Its machine's disk was all but full", "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
+                    "disk-room": "Its machine's disk was all but full", "still": "It stood still for ten minutes while its machine's owner needed the processors", "machine-memory": "Others on its machine took the memory that was kept for it"}).get(end["why"]):
                 return self._again(row, why) if row["state"] != "queued" else None
             state = {"interrupted": "lost", "cancelled": "cancelled"}.get(end["why"], "finished")
             if state == "lost" and rebooted:

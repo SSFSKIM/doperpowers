@@ -649,7 +649,9 @@ class JobsInUnits(Jobs):
         time.sleep(8)
         self.assertEqual((ticks.stat().st_size, c.now["open"]), (there, False))
         self.assertLess(there, 100)
+        self.assertRegex(c.attempts[(1, 1)]["doing"], r"^stands still since \d\d:\d\d UTC: a landing runs$")
         at.unlink()
+        c.until(lambda: not c.attempts[(1, 1)]["doing"], "that it goes on")
         end = c.over(1)["end"]
         self.assertEqual((end["why"], ticks.stat().st_size), ("exit", 100))
         # One that is cancelled meanwhile ends, and a runner that has no answer yet lets nothing go on.
@@ -660,6 +662,20 @@ class JobsInUnits(Jobs):
         time.sleep(1)
         c.stop(2)
         self.assertEqual(c.over(2)["end"]["why"], "cancelled")
+
+    def test_what_has_hardly_begun_when_the_owner_needs_the_machine_for_long_runs_elsewhere(self):
+        c, at = self.c, self.base / "closed"
+        m = self.machine(rule=f"test ! -e {at} || {{ echo a landing runs; exit 75; }}")
+        commit = c.state({"a": "1"})
+        for job, again in ((1, True), (2, False)):
+            c.grant(job, f"touch {self.base}/{job}; sleep 60", commit, again=again)
+            c.until((self.base / str(job)).exists, "the job")
+        at.touch()
+        c.until(lambda: c.attempts[(1, 1)]["doing"] and c.attempts[(2, 1)]["doing"], "that they stand still")
+        long_ago = time.time() - loop.STOOD_S
+        os.utime(next(m.home.rglob("store/still")), (long_ago, long_ago))
+        self.assertEqual(c.over(1)["end"]["why"], "still")
+        self.assertEqual(c.attempts[(2, 1)]["state"], "running")
 
 
 def begin(at, now):

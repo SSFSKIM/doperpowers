@@ -38,7 +38,9 @@ OLD_OUTPUT_S = 6 * 3600   # when an output is seldom asked for any more: of 1700
 FETCHED_S = 3600       # how long an output of another machine stays here unused
 INPUT_S = 120          # how long another worker may be out of reach before an input counts as not to be had
 SEQ_ROOM = 1 << 20
+STOOD_S, HARDLY_S = 600, 300    # a job that has stood still so long begins again elsewhere, if it had run for no longer than that before
 STILL = 75             # with this status the machine's own rule asks that what runs stands still too, until it says otherwise
+STANDS = "stands still"
 CARD_SETTLED = 120, 2, 1        # (seconds, times its peak, GB beside that)
 CARD_SPARE_GB = 1.0    # with less than this free on a card, a job that has more of it than was kept for it makes room
 LEAST_DISK_GB = 2.0    # with less than this nothing is started
@@ -1031,6 +1033,20 @@ class Runner:
                 return f"the machine's own rule gave no answer: {error}"
         return None
 
+    def standing(self):
+        """Tells of each job that stands still since when and for what. One that had hardly begun gives up its place: it is over sooner elsewhere."""
+        try:
+            since = (self.store / "still").stat().st_mtime if self.still else None
+        except FileNotFoundError:
+            since = None
+        for a in [a for a in list(self.attempts.values()) if a.state == "running" and not a.end]:
+            said = f"{STANDS} since {time.strftime('%H:%M', time.gmtime(since))} UTC: {self.now['why']}" if since else ""
+            if a.doing != said and (said or a.doing.startswith(STANDS)):
+                self.changed(a, said)
+            began = (record.read(a.at / "began") or {}).get("at")
+            if since and began and time.time() - since > STOOD_S and since - began < HARDLY_S and a.grant.get("again"):
+                record.stop(a.at, "still")
+
     def stand_still(self, still):
         """The jobs' supervisors have them stop where they are, or go on (supervise.py), by a file that also outlives this runner: what
         the rule said last holds until it says something else."""
@@ -1138,6 +1154,7 @@ class Runner:
                 if (now["open"], now["why"]) != (self.now["open"], self.now["why"]):
                     self.news.set()
                 self.now = now
+                self.standing()
             self.ballast()
             looks += 1
             time.sleep(wire.REPORT_S / 3)
