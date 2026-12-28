@@ -142,12 +142,24 @@ def remove(link, args):
     """Nothing of the pool stays on the machine, its jobs' kept outputs included; their record stays with the coordinator."""
     until, name = time.monotonic() + (seconds(args.wait) if args.wait else 0), args.machine
     machine = one(listed(link), name)
+    if machine.get("kind") and (machine.get("permissions") or {}).get("delete"):       # it is the pool's own to delete, with what is on its disk
+        link.call("POST", f"/v1/machines/{name}", {"state": "draining"})
+        return print(f"{name} takes nothing new now. The pool made it, and deletes it once nothing needs what is on it")
     if not machine.get("ssh"):
         raise ClientError(REFUSED, f"the pool has no ssh address for {name} to clear it. If it is not there any more: devcloud "
                                    f"machines {name} --state gone")
 
     def wait(state, also=""):
-        while needed := _needed(link, name, state):
+        while True:
+            try:
+                needed = _needed(link, name, state)
+            except ClientError as error:        # a coordinator that starts again ends no wait of hours
+                if error.code != UNREACHABLE or time.monotonic() > until:
+                    raise
+                time.sleep(3)
+                continue
+            if not needed:
+                return
             if time.monotonic() > until:
                 raise ClientError(REFUSED, f"{name} is needed for job{'s' * (len(needed) > 1)} {', '.join(map(str, needed))}{also}. "
                                            "Run this again when that is over, or with --wait 1h")

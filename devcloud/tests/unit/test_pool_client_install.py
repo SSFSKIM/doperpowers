@@ -1,6 +1,8 @@
 """Setting machines up over ssh (pool/client/install.py, remote.py), against an ssh that runs the command in a home of
 its own and a package whose programs only say what they were told."""
 
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -12,6 +14,7 @@ from unittest import mock
 import _path  # noqa: F401
 from pool_standin import TOKEN, ClientBase
 from pool.client import install, login
+from pool.client.common import UNREACHABLE, ClientError
 
 SSH = """#!/bin/sh
 printf '%s\\n' "$*" >> "$REMOTE/argv"
@@ -139,6 +142,34 @@ class InstallTest(ClientBase):
         self.assertEqual(blue["state"], "gone")
         self.assertNotIn("blue", self.client("machines")[1] + self.client("top")[1])
         self.assertIn("blue", self.client("machines", "blue")[1])
+
+    def test_a_machine_the_pool_made_is_the_pools_to_delete(self):
+        self.client("add", "dev@blue.example", "--name", "blue", "--projects", "a/b")
+        self.pool.machines["blue"].update(kind="eng16", permissions={"start": True, "stop": True, "delete": True})
+        self.pool.jobs[7] = {"id": 7, "state": "running", "machine": "blue"}
+        code, out, _ = self.client("remove", "blue")
+        self.assertEqual((code, self.pool.machines["blue"]["state"], (self.base / "config.json").exists()), (0, "draining", True))
+        self.assertIn("deletes it once nothing needs what is on it", out)
+
+    def test_a_wait_outlives_the_coordinators_start(self):
+        """The machine was left half taken out when the coordinator was replaced in the wait's second hour."""
+        asked, away = [], ClientError(UNREACHABLE, "the coordinator does not answer")
+
+        def needed(link, name, state):
+            asked.append(state)
+            if len(asked) == 2:
+                raise away
+            return [7] if len(asked) < 4 else []
+        link = mock.Mock(url="http://pool", call=mock.Mock(return_value={}))
+        with mock.patch.object(install, "_needed", needed), mock.patch.object(install.time, "sleep"), \
+                mock.patch.object(install, "listed", lambda link: [{"name": "blue", "state": "draining", "ssh": "dev@blue"}]), \
+                mock.patch.object(install, "order", lambda *a, **k: {"said": "removed"}), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            install.remove(link, mock.Mock(machine="blue", wait="1h"))
+            self.assertEqual(len(asked), 4)
+            asked.clear()
+            with self.assertRaises(ClientError):
+                install.remove(link, mock.Mock(machine="blue", wait=None))
 
     def test_a_machine_follows_its_coordinator_to_another_address(self):
         self.client("add", "dev@blue.example", "--name", "blue", "--projects", "a/b")
