@@ -1188,6 +1188,8 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — a move the hub refused is brought to it again only by a worker that reached the destination by ssh first, and with no ssh in either direction and the first `moved` withheld the destination does not hear of the commit. Left because it heals once ssh is back and the asker is told that it waits. **Trigger:** a machine that is reached by the hub alone.
 - **T3** — a session that moved away and came back leaves on both machines the transcript each move kept there, and `moves clean` refuses it for good, since the session no longer lives where that move brought it. Left because it is a copy of a few MB, and the rule that refuses is what keeps a live session's files. **Trigger:** `$SMINOS_HOME/moved/` found large on a machine sessions go back and forth from.
 - **T3** — what somebody typed into the session at the destination, held there before the commit of a move that is then undone, goes with what is taken back there. Left because it takes a person at that machine in those seconds, and giving it to the session where it goes on needs a way for texts back over the link. **Trigger:** seen once.
+- **T3** — the check asks for a model by the settings in force at the destination and by what a shell opened by ssh has: a route that only the daemon there has in its environment is not seen, and another one is asked in its place. Left because each machine here has its route in a settings file. **Trigger:** a machine whose sessions get their route from the service's unit.
+- **T3** — a switch of the permission mode during the copy, to one above what the Mac left allows, is not held against that Mac's policy (`sminos_move_check.judge_back`, asked by the check alone). No loss: the way home then refuses and says why, and switching the mode back opens it. **Trigger:** seen once.
 
 ## A moved session's cargo and worktrees (`sminos_move_{wire,find,git,landing,cargo}.py`)
 
@@ -1199,6 +1201,8 @@ Accepted by antigravity 0.8.2's review (Neon in code mode, `antigravity/hooks/mo
 - **T3** — a clone under a folder the far end may not read is said to be "not cloned there" (`os.path.isdir` does not tell the two apart). The move is refused either way. **Trigger:** the wording misleading somebody.
 - **T3** — one unreadable record in `$SMINOS_HOME/moves/known/` refuses every session's move from that machine, since it may be about any of them; the refusal names the file. **Trigger:** seen once.
 - **T3** — a `--plugin-dir` that is a checkout existing at the destination gets the files it lacks there, untracked; nothing of its own is changed. **Trigger:** such files taken for the checkout's own.
+- **T3** — with Linux on ext4 as the source, a file written to without a pause refuses the last pass (there is no instant copy to take it by), and the move is undone; the check says so where one was written to in the last minute. Left until a run shows it; most such files only grow, and their first bytes could be taken. **Trigger:** a move undone by it.
+- **T3** — compiled things are told by the names that come with them (`COMPILED` in `sminos_move_cargo.py`): a program built by hand and lying loose in a folder arrives at another system unnamed, and does not run there. **Trigger:** a session tripping over one.
 
 ## A session at rest, its gate and its revival (`sminos_move_rest.py`, `sminos_move_gate.py`, `hooks/mods/move-gate.tsx`)
 

@@ -7,7 +7,6 @@ Below it:  h HOME (h/.claude the engine's config)   s SMINOS_HOME   m the endpoi
            tree the plugin tree of the commit under test   rig this directory   me.json this machine
 Names are short because a Unix socket's path is at most 104 bytes.
 """
-import calendar
 import json
 import os
 import pwd
@@ -27,6 +26,9 @@ ORG = "org-1"
 ROUTE = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
          "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
          "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")
+MEMORY = "/run/rig-user"     # of a machine that is a container (container.py): what it is told and no disk is to have
+ROUTE_IN_MEMORY = os.path.join(MEMORY, "route.json")
+LINUX = sys.platform.startswith("linux")
 
 
 def read(path, default=None):
@@ -82,64 +84,77 @@ def until(pred, bound, every=0.5):
 # ------------------------------------------------------------ processes
 
 
-PLAIN = {**os.environ, "LC_ALL": "C"}     # ps writes a process's start in the caller's language
+def _who():
+    """The mover's own word for which process one is: beside this file on a machine (rig.put_rig), in its place in the repository here."""
+    sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "skills", "sminos", "scripts")]
+    import sminos_move_process
+    return sminos_move_process
+
+
+P = _who()
 
 
 def started(pid):
-    """When the process began, as ps says it; "" for none, and for a zombie. With the pid it names one process."""
-    p = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True, env=PLAIN)
-    stat, _, at = p.stdout.strip().partition(" ")
-    return "" if not stat or stat.startswith("Z") else " ".join(at.split())
+    """What names one process together with its pid (sminos_move_process); "" for none, and for one that ended and is not collected."""
+    return (P.name(pid) or {"start": ""})["start"]
 
 
-def is_process(rec):
-    """Whether the engine's record names a process that runs now: the pid alone may be another's by now, so the start the
-    engine wrote (`procStart`, ps's own words, in UTC) is held against the one ps gives. A record that says none names
-    nothing."""
-    try:
-        said = calendar.timegm(time.strptime(rec.get("procStart") or "", "%a %b %d %H:%M:%S %Y"))
-        return abs(said - time.mktime(time.strptime(started(rec["pid"]), "%a %b %d %H:%M:%S %Y"))) <= 2
-    except (ValueError, KeyError, TypeError):
-        return False
+def as_engine(pid):
+    """The process's start as the engine writes it in its record."""
+    if LINUX:
+        return started(pid).rpartition("-")[2]
+    return time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime(int(started(pid).partition(".")[0])))
 
 
 def spawn(root, name, argv, env, cwd=None):
-    """A process of the rig, outliving its starter, noted under run/ by pid and start."""
+    """A process of the rig, outliving its starter, noted under run/ by pid and start: one that could not be named would not be found again, and is
+    ended by whoever started it."""
     os.makedirs(os.path.join(root, "run"), exist_ok=True)
     with open(os.path.join(root, "run", name + ".log"), "ab") as log:
         p = subprocess.Popen(argv, env=env, cwd=cwd or root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              start_new_session=True)
-    write(os.path.join(root, "run", name + ".pid"), {"pid": p.pid, "start": started(p.pid), "argv": argv[:3]})
+    try:
+        start = started(p.pid)
+        if start:   # else it has ended already
+            write(os.path.join(root, "run", name + ".pid"), {"pid": p.pid, "start": start, "argv": argv[:3]})
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
     return p.pid
 
 
 def running(root, name):
     rec = read(os.path.join(root, "run", name + ".pid"))
-    return rec["pid"] if rec and rec["start"] and started(rec["pid"]) == rec["start"] else None
+    return rec["pid"] if rec and rec["start"] and P.runs(rec) else None
+
+
+ENDED = ("gone", "killed", "not up")     # stop's and end's words for what surely runs no more; any other is a failure of whoever takes the rig down
 
 
 def stop(root, name, wait=10):
-    """Ended if it still is the process noted, else left alone; its note removed."""
+    """Ended if it still is the process noted, else left alone; its note goes once it surely runs no more."""
     path = os.path.join(root, "run", name + ".pid")
     rec = read(path)
     if rec is None:
         return "not up"
     said = end(rec["pid"], rec["start"], wait)
-    if os.path.exists(path):
+    if said in ENDED and os.path.exists(path):
         os.unlink(path)
     return said
 
 
 def end(pid, start, wait=10):
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        if not start or started(pid) != start:
-            return "gone"
-        try:
-            os.kill(pid, sig)
-        except ProcessLookupError:
-            return "gone"
-        until(lambda: started(pid) != start, wait if sig == signal.SIGTERM else 5, 0.1)
-    return "killed" if started(pid) != start else "still there"
+    """What became of it. A signal goes to that process alone, and what cannot be looked at is said to be that."""
+    p = {"pid": pid, "start": start}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if not P.send(p, sig):
+                return "gone"
+            until(lambda: not P.runs(p), wait if sig == signal.SIGTERM else 5, 0.1)
+        return "still there" if P.runs(p) else "killed"
+    except P.Unknown as e:
+        return str(e)
 
 
 # ------------------------------------------------------------ one machine, from inside
@@ -153,7 +168,7 @@ def environment(root, **more):
     """The whole environment of anything the rig runs on this machine: nothing of the caller's, so that no session,
     config directory or sminos store of a person's is ever in reach."""
     m = me(root)
-    settings = read(os.path.join(REAL_HOME, ".claude", "settings.json"), {}).get("env") or {}
+    settings = read(ROUTE_IN_MEMORY if os.path.exists(ROUTE_IN_MEMORY) else os.path.join(REAL_HOME, ".claude", "settings.json"), {}).get("env") or {}
     env = {"PATH": ":".join([os.path.join(root, "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
                              "/usr/sbin", "/sbin"]),
            "HOME": os.path.join(root, "h"), "CLAUDE_CONFIG_DIR": os.path.join(root, "h", ".claude"),
@@ -176,13 +191,14 @@ def config(root):
     return os.path.join(root, "h", ".claude")
 
 
-def sessions(root):
-    """[(engine record, alive)] of every process the rig's engine registered here."""
+def sessions(root, wait=P.WAIT_S):
+    """[(engine record, alive)] of every process the rig's engine registered here. P.Unknown where one cannot be told of for `wait`."""
     out, d = [], os.path.join(config(root), "sessions")
     for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
-        rec = read(os.path.join(d, name)) if name.endswith(".json") else None
-        if rec and rec.get("pid"):
-            out.append((rec, is_process(rec)))
+        path = os.path.join(d, name)
+        rec = read(path) if name.endswith(".json") else None
+        if rec and rec.get("pid"):   # read again while it cannot be told: the engine may be writing it
+            out.append((rec, bool(P.asked(lambda: P.of_record(read(path) or rec), wait))))
     return out
 
 
@@ -197,6 +213,12 @@ def transcript(root, sid):
 
 
 # ------------------------------------------------------------ the machines, from the controlling one
+
+
+def ssh():
+    """ssh as the rig calls it: with its own names and keys on a machine where it has some (container.py)."""
+    names = os.path.join(LIVE, "ssh", "config")
+    return ["/usr/bin/ssh", *(["-F", names] if os.path.exists(names) else [])]
 
 
 class Machine:
@@ -214,7 +236,7 @@ class Machine:
     def argv(self, command):
         if not self.host:
             return ["/bin/sh", "-c", command]
-        return ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ControlMaster=auto",
+        return [*ssh(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=40", "-o", "ControlMaster=auto",
                 "-o", "ControlPath=%s" % os.path.join(self.live, "cm-%s" % self.key), "-o", "ControlPersist=2h",
                 self.host, "/bin/sh -c " + shlex.quote(command)]     # its login shell may be zsh, whose globs fail
 

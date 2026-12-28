@@ -51,7 +51,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos_move_journal as J  # noqa: E402
-from sminos_move_journal import Refused  # noqa: E402,F401 — a caller's `link.Refused`
+from sminos_move_process import Refused  # noqa: E402,F401 — a caller's `link.Refused`
 
 FAR = '"${SMINOS_HOME:-${DAEMON_HOME:-$HOME/.claude/sminos}}"/moves/far'
 CONNECT = 150         # seconds for a new connection (96 were measured to a machine at load 380, and 1 for a call over the kept one)

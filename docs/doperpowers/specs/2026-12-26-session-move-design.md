@@ -89,6 +89,7 @@ established about owners, policy, lane and openness is established again at the 
 two steps. A process of the session that the move did not start is never ended by it: it is named, and the move waits or is undone. At B the home's mark (X2), behind which
 nothing works, is up before anything lands that a process could be started on, and on the way back goes only once all of that is gone. Whatever is opened at B, the process
 A had the proof of or one started since, is held to what A stopped at; files that differ by then undo the move before the commit, and are named to the session and the asker after it.
+A process is meant by its pid and its start as the kernel keeps it: on Linux the boot and the ticks since, since what `ps` says there moves when the clock is set.
 An undone move starts the session at A with the same options it stopped with, its permission mode included.
 
 [binding] What cannot be told is not taken for nothing: a record that does not read, a process that does not answer, a mode nobody names are waited for, refused, or kept, never read as "none", since what follows
@@ -286,6 +287,16 @@ one when somebody writes to it, days later or not. Costs no extra model request 
 `--check` reads everything a move depends on and changes nothing: engine, plugin and model-route versions at both ends; the hub's and both
 endpoints' knowledge of `moved`; B's policy, disk and memory; whether A and B reach each other by ssh; every item of cargo with its size;
 clones and conflicts (D5); ssh hosts the session has used, tried from B; running background commands; schedules (one that comes due during the move fires after it, once); lane, owners, access and openness.
+
+[binding] What a session cannot do without is asked of B itself, and its lack refuses: a model that answers there, by the settings in force (an administrator's over the user's), asked for its list of models, which costs
+nothing; the session's own model, where only A's route has it; bash or zsh; git 2.36; on Linux, a daemon that outlives the user's last login. The trial session shows none of these: it makes no request. The model is asked for
+again at the cut, since past the commit nobody could be told that none answers.
+
+Between two kinds of machine, what whoever works in the session will find different is said before the move and in the notice, a sentence each: the other system's command-line tools, file names that differ in case alone, the
+processor, folders with something compiled in them (they come, and are of no use until built anew), programs and models that are not there, a repository whose `devenv up` has not run, another shell.
+
+[binding] A session does not leave a person's Mac for another kind of machine that could not send it home (no ssh from there, or this Mac's own policy against it): it would be out of their reach. Between two Macs, and on
+the way home, that is told and does not refuse.
 
 [binding] Refused, with the reason: a session MAWS runs (lane B, a released one included: MAWS owns its process); one open in a terminal (send it to
 the background first); one whose access or shares are not the default, or whose owners would not be the same people at B (`@machine` means the machine's own); a project without a hub (its log is on

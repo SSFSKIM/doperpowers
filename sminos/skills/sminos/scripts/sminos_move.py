@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import sminos_move_journal as J  # noqa: E402
 import sminos_move_link as L  # noqa: E402
 import sminos_move_worker as W  # noqa: E402
-from sminos_move_journal import Refused  # noqa: E402
+from sminos_move_process import Refused  # noqa: E402
 
 BEGIN_WAIT = 15.0        # for the daemon's worker to take the move up
 SILENCE = 20.0           # before, and between, the words that a look still goes on
@@ -236,7 +236,8 @@ def reached(ref, name, given):
     try:
         return L.reach(ref, [given or "", name])[0]
     except L.NoRoute as e:
-        raise Refused("%s is not reached by ssh from here (%s); `--ssh <host>` names the ssh host it is" % (name, e))
+        raise Refused("%s is not reached by ssh from here (%s). Nothing was begun: a busy machine may answer when it is asked again, and "
+                      "`--ssh <host>` says which ssh host it is where that is another name" % (name, e))
 
 
 def begin(op):

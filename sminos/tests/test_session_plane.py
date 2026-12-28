@@ -5140,6 +5140,21 @@ class TickCost(unittest.TestCase):
             self.assertEqual(sminos.read_proc_start(gone.pid), "", "no process holds the pid now")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "read off /proc on Linux")
+    def test_on_linux_an_engine_is_known_by_the_ticks_it_wrote(self):
+        """What the engine writes there; no clock that is set changes them."""
+        import sminos
+        with open("/proc/self/stat") as f:
+            ticks = f.read().rpartition(")")[2].split()[19]
+        self.assertTrue(sminos.same_process({"pid": os.getpid(), "procStart": ticks}, fresh=True))
+        self.assertFalse(sminos.same_process({"pid": os.getpid(), "procStart": str(int(ticks) - 1)}, fresh=True), "a pid used again")
+
+    def test_what_cannot_be_told_occupies_a_seat(self):
+        import sminos
+        for said in ("4711", "Mon Jan 1 00:00:00 2001"):
+            with mock.patch.object(sminos, "read_proc_start", lambda pid: ""), mock.patch.object(sminos, "_start_ticks", side_effect=PermissionError(13, "no")):
+                self.assertTrue(sminos.same_process({"pid": os.getpid(), "procStart": said}, fresh=True), said)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "read off /proc on Linux")
     def test_on_linux_the_reading_is_what_ps_prints(self):
         import sminos
         self.off_utc()

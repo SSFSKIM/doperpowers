@@ -20,6 +20,33 @@ and stays out of the repository:
 A session signs in as any session of that machine does: the model route is read from the owner's settings when a process
 starts, and is written nowhere.
 
+## A Linux machine
+
+A machine whose entry has `container` is a Linux container on the machine that controls the rig (`container.py`, `linux/`):
+
+```json
+{"b": {"name": "rig-l", "ssh": "rig-l", "container": {"engine": "<the version the Macs run>"}, "python": "/usr/bin/python3",
+       "claude": "/opt/claude/claude", "disk_gb": 8, "hosts": {"rig-a": "rig-a"}}}
+```
+
+with `"hosts": {"rig-l": "rig-l"}` at the others. Such a rig has a live folder of its own: `RIG_LIVE=~/.local/share/session-move/linux`
+before every command, the name short because of the sockets below it, and `machines.json` there.
+
+- Docker Desktop is started by hand, with its memory limited first (4 GB does for one session): its default is half the
+  machine's. `up` builds the image (Ubuntu 24.04, this user's name, uid and home path, /private/tmp as a link to /tmp, the
+  engine's own Linux build), runs it, and `down` removes the container. Its home is a volume and stays, until `down --wipe`.
+- The root is a filesystem of its own there too, ext4 in a file (`"fs": "xfs"` for one that makes instant copies), which the
+  container's first program mounts: hence `--privileged`, inside docker's own virtual machine. `rig.py disk` fills it.
+- ssh goes both ways with keys made for this rig under its live folder: into the container by a port on this machine's
+  loopback (`port`, 2222), back by an sshd of the rig's own, run as this user on another (`back_port`, 2223), up only while
+  the rig is. ~/.ssh is not written to.
+- The model route is this person's, with 127.0.0.1 named as `host.docker.internal`; it is put into the container's memory at
+  each `up`, and is in no image, argument or file on a disk. A container started without `up` has none.
+- The clock's zone is this machine's (`timezone`), so that a prompt scheduled by the clock is due when it was meant.
+- `back_timezone` (say `Pacific/Kiritimati`) gives what runs on this machine by way of the container's ssh another zone than the
+  machine's: a command left here is then followed as on a laptop that has travelled.
+- Not shown by it: systemd, another CPU, a real hub, distance.
+
 ## Commands
 
 ```
