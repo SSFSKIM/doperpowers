@@ -51,7 +51,10 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-28) Phase 3: all of Palladion's machines are in the pool whole, both GPU machines too; what is left of the older line is its
       landings' lock on two of them. Acceptance 9 with two cards: in the first hour 63 GPU jobs ran, and no waiting one could have ended
       sooner on the other card. Left to see: the GPU machines' first stop after idle minutes, and two days of use (acceptance 13).
-- [ ] Phase 4: the mini and the other projects.
+- [x] (2026-12-28) Generality: a TypeScript repository with 28,000 short tests and no GPU ran its whole suite through the pool in under six
+      minutes, prepared by two files of its own in `devenv/`. What it lacked was the machines', not the pool's: a newer git and zsh.
+- [ ] Phase 4: the mini and the other projects. The runner works on macOS (devcloud 0.28.0) and the mini takes one-minute jobs beside its own
+      line. That line is the longest wait there is (52 jobs, a day and more); more Macs are the person's decision.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
 
 ## Terms
