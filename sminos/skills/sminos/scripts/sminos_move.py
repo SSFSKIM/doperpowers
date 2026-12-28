@@ -200,7 +200,7 @@ def move(a):
         print(json.dumps({**report, "back": back}) if a.json else parts.check.words(report))
         return 1 if report["refusals"] else 0
     op = os.urandom(8).hex()
-    J.create(op, J.SOURCE, **who, limit=limit, asker=asker(), self=me, folders=folders,
+    J.create(op, J.SOURCE, **who, limit=limit, asker=asker(), self=me, folders=folders, announced=report["cargo"].get("left_paths", []),
              peer={"machine": to, "ref": others[to], "ssh": link.host, "back": back}, differs=report["differs"])
     J.put(J.files(op, "check.json"), report, durable=False)
     begin(op)
@@ -330,6 +330,8 @@ def wait(op, quiet):
                 print(json.dumps(shown(rec)))
             elif rec["undo"]:
                 print(rec["undo"]["why"])
+            elif rec.get("dropped"):
+                print("\n".join(W.stayed(rec)))
             return 1 if rec["undo"] else 0
         time.sleep(1)
 
@@ -345,7 +347,8 @@ def shown(rec):
             "to": other if out else mine, "side": rec["side"], "state": rec["state"], "at": rec["at"],
             "why": (rec["undo"] or {}).get("why") if rec["undo"] else rec.get("failure"),
             "owes": sorted(k for k, v in (rec.get("owed") or {}).items() if v), "problems": rec["problems"],
-            "kept": (rec.get("cargo") or {}).get("kept") or rec.get("kept") or [], "waits": waits(rec)}
+            "kept": (rec.get("cargo") or {}).get("kept") or rec.get("kept") or [], "waits": waits(rec),
+            "dropped": rec.get("dropped", []) if not rec["undo"] else []}
 
 
 def cmd_moves(a):
@@ -426,7 +429,8 @@ def account(rec):
     with contextlib.suppress(Refused, KeyError, TypeError):
         report = J.get(J.files(rec["op"], "check.json"))
         return "# %s, moved from %s to %s\n\n%s\n" % (
-            rec["alias"], rec["self"]["machine"], rec["peer"]["machine"], W.load_parts().check.words(report))
+            rec["alias"], rec["self"]["machine"], rec["peer"]["machine"],
+            "\n".join([W.load_parts().check.words(report), *W.stayed(rec)]))
     return ""
 
 

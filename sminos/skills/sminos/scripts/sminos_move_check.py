@@ -925,12 +925,44 @@ def parts_here():
     return sminos.sibling_module("sminos_move_worker").load_parts()
 
 
-def takes(facts):
-    """Whether this machine can be the session's home, from what `home.check` found at its present one."""
+def log_tails(project, since=None):
+    """The last event of each writer, or with `since` back through the first older one. Use the
+    project log itself, not the hub's acknowledgements or the files' local arrival times. A writer
+    has one file per audience; neither the audience nor the writer is inferred from the file name."""
+    p = sminos.known_project_strictly(project)
+    if p is None:
+        raise ValueError("the project is not registered")
+    folder = os.path.join(p.home, "log")
     try:
-        return part_of(parts_here(), "home", "check_there")(facts)
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return
+    for name in names:
+        if not name.endswith(".jsonl"):
+            continue
+        with open(os.path.join(folder, name), "rb") as f:
+            for _, line in sminos._lines_backward(f, f.seek(0, os.SEEK_END)):
+                e = sminos.parse_event(line.decode("utf-8", "replace"))
+                if e is not None:
+                    yield e
+                    if since is None or e["ts"] < since:
+                        break
+
+
+def takes(facts):
+    """Whether this machine can be the session's home, from what `home.check` found at its present one.
+    The project writer heads travel with that answer: the same question is asked again at the cut."""
+    try:
+        answer = part_of(parts_here(), "home", "check_there")(facts)
     except (Missing, NotImplementedError) as e:
         return {"missing": str(e)}
+    pid = (facts.get("project") or {}).get("id")
+    if pid:
+        try:
+            answer["heads"] = {e["writer"]: [e["seq"], e["ts"]] for e in log_tails(pid)}
+        except (OSError, ValueError, sminos.PositionsUnread) as e:
+            answer["heads_error"] = sentence(e)
+    return answer
 
 
 def kept(session):
@@ -1207,6 +1239,60 @@ def skew_of(began, ended, clock):
     allows: its two readings were taken between this one's two."""
     low, high = clock[1] - ended, clock[0] - began
     return low if low > 0 else high if high < 0 else 0.0
+
+
+def with_log(to, facts, got):
+    f = Findings()
+    f.fold("home_there", got)
+    judge_log(f, to, facts, got)
+    return {**got, "refusals": f.refusals, "warnings": f.warnings}
+
+
+def judge_log(f, to, facts, got):
+    """D6: even a later message waits for mail its writer sent before the cut. Ignore the last
+    five minutes (ordinary load can cost two and the clocks can differ by one). The preceding
+    day includes peers a working session left overnight, without counting old, quiet writers
+    against today's. A majority of recent correspondents without their mail, or of active writers
+    absent altogether, means a session effectively out of touch; a smaller gap is worth a warning."""
+    if got.get("heads_error"):
+        return f.warn("project-log", "%s could not read the project's log: %s" % (to, got["heads_error"]))
+    if "heads" not in got:   # an older sminos
+        return
+    now = time.time()
+
+    def ago(seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - seconds))
+    grace, day = ago(5 * 60), ago(24 * 3600)
+    writers, behind, own = set(), set(), set()
+    recent, senders, missing = set(), set(), set()
+    try:
+        for e in log_tails(facts["project"]["id"], day):
+            if e["ts"] >= grace:
+                continue
+            w = e["writer"]
+            seq = got["heads"].get(w, [0])[0]
+            writers.add(w)
+            if seq < e["seq"]:
+                behind.add(w)
+            if sminos.writer_session(w) == facts["session"]:
+                own.add(w)
+            elif e["ts"] >= day:
+                recent.add(w)
+                if sminos.addressed_to(e, facts["session"], carried=True):
+                    senders.add(w)
+                    if seq < e["seq"]:
+                        missing.add(w)
+    except (OSError, ValueError, sminos.PositionsUnread) as e:
+        return f.warn("project-log", "This machine could not read the project's log: %s" % sentence(e))
+    if not behind:
+        return
+    known = set(got["heads"])
+    why = ("it does not know this session" if own and own.isdisjoint(known) else
+           "it lacks messages from most of this session's recent senders" if 2 * len(missing) > len(senders) else
+           "it does not know most of the project's recent writers" if 2 * len(recent - known) > len(recent) else "")
+    (f.refuse if why else f.warn)("project-log", "%s is still taking in the project's messages: %d of %d writer logs caught up "
+                                 "through five minutes ago%s. %s" % (to, len(writers - behind), len(writers), "; " + why if why else "",
+                                 "Ask again in a few minutes." if why else "Messages may wait until it catches up."))
 
 
 def judge_clock(f, to, there_, began, ended):
@@ -1642,7 +1728,7 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
 
     def home_there():
         facts = looks.value("home").get("facts")
-        return there_says("takes", facts) if facts else {}
+        return with_log(to, facts, there_says("takes", facts)) if facts else {}
 
     looks.start("there", ask)
     looks.start("home", lambda: part_of(parts, "home", "check")(session, to))
@@ -1699,6 +1785,8 @@ def run(session, to, link, parts, say=None, limit=LIMIT, folders=None, back="", 
     if "there" in value:
         began, ended, far = value["there"]
         facts["there"] = far_machine = far
+        if "heads" in (value.get("home_there") or {}):
+            far["heads"] = value["home_there"]["heads"]
         judge_kind(f, to, mine, far, value.get("cargo") or {}, (value["held"][1].get("exist") if "held" in value else None) or {})
         judge_there(f, to, mine, far, options, getattr(link, "host", ""))
         judge_models(f, to, far, mine, options.get("model"), (value.get("used") or {}).get("models") or ())
@@ -1749,6 +1837,7 @@ def cargo_of(plan):
     left = [str(x.get("text") or x.get("path") or x) if isinstance(x, dict) else str(x) for x in plan.get("left") or ()]
     return {"bytes": total, "files": sum(i["files"] for i in items),
             "items": sorted(items, key=lambda i: -i["bytes"]), "left": left, "large": plan.get("large") or [],
+            "left_paths": [x["path"] for x in plan.get("left") or () if isinstance(x, dict) and x.get("path")],
             "need": plan.get("need") if isinstance(plan.get("need"), dict) else {},
             "seconds": plan.get("seconds") if isinstance(plan.get("seconds"), (int, float)) else None}
 
@@ -1789,7 +1878,7 @@ def again(session, op, link, parts):
         ref = (rec.get("peer") or {}).get("ref")
         if facts and ref and (facts.get("to") or {}).get("ref") != ref:
             raise RuntimeError("it is not the machine this move began with: its enrollment changed")
-        return got["takes"]
+        return with_log(to, facts, got["takes"])
     looks.start("home_there", home_there)
     looks.start("there", lambda: insisted(link, {"only": ASKED_AT_THE_CUT}, looks))
     looks.start("rest", lambda: part_of(parts, "rest", "facts")(session))

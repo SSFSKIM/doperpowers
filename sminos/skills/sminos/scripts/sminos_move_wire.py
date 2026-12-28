@@ -325,11 +325,12 @@ def pid_lock(path):
         return False
 
 
-def walk(unit, root, unread=None):
+def walk(unit, root, unread=None, other=None):
     """{rel: (kind letter, stat or link target)} of what a unit holds under `root` now. A path that goes away while it
     is read is not there; what cannot be looked at is named in `unread`, and refuses for a caller that gives no such list:
     it is not nothing. The root itself is not an entry; for a `file` unit it is the entry "". A tree's root that is a link
-    or a file cannot be looked at as one: it is not followed."""
+    or a file cannot be looked at as one: it is not followed. Special files never travel; the destination asks for
+    their names in `other` because they still occupy their places."""
     out = {}
 
     def closed(rel, e):
@@ -353,6 +354,8 @@ def walk(unit, root, unread=None):
                     out[rel] = ("f", st)
                 elif stat.S_ISDIR(st.st_mode):
                     out[rel] = ("d", stat.S_IMODE(st.st_mode))
+                elif other is not None:
+                    other.add(rel)
             except ABSENT:
                 pass
             except OSError as e:
@@ -377,6 +380,8 @@ def walk(unit, root, unread=None):
                 try:
                     st = e.stat(follow_symlinks=False)
                     if left_out(unit, rel, e.path, st):
+                        if other is not None and not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                            other.add(rel)
                         continue
                     if stat.S_ISDIR(st.st_mode):
                         out[rel] = ("d", stat.S_IMODE(st.st_mode))

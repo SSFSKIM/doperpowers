@@ -631,13 +631,15 @@ class Source(Worker):
         self.nobody()
         kept = Aside(self.carry)
         tasks = (self.call("home.export", s, op, transcripts=moved) or {}).get("open_tasks") or []
-        sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1))
-        self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there(), self.carried)
+        # The home is one archive, begun afresh every try. Neither elapsed time nor the parallel
+        # cargo's progress says that anything of it would be there on the next try.
+        sent = Aside(lambda: self.over("link.send", self.link.send, op, "home", J.files(op, "home"), tries=1, grows=False))
+        final = self.over("cargo.final", self.P.cargo.final, s, op, self.link, self.called_off, self.written_there(), self.carried) or {}
         sent.end()
         kept.end()
         for text in self.stayed:
             j.problem(text)
-        j.to("offered")
+        j.to("offered", dropped=final.get("dropped") or [])
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
                                                     "last": self.stopped().get("last"), "tasks": tasks,
                                                     "account": self.P.account(j.rec)})
@@ -847,7 +849,7 @@ class Source(Worker):
         return {"rest": self.stopped()["rest"],
                 "from": rec["self"]["machine"], "to": rec["peer"]["machine"], "undone": undone,
                 "at": time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(rec["at"].get("stopping") or time.time())),
-                "differs": [] if undone else rec.get("differs") or [],
+                "differs": [] if undone else [*(rec.get("differs") or []), *stayed(rec)],
                 "main": ["Why it was given up: %s." % undone.rstrip(".")] if undone else []}
 
     def await_proof(self):
@@ -948,7 +950,10 @@ class Source(Worker):
                 " %d more: `sminos moves --json` there." % (len(rec["kept"]) - 5) if len(rec["kept"]) > 5 else "")
         if rec.get("changed"):
             text += " " + changed_text(rec["changed"])
-        return self.told("done" if not missing and not rec.get("changed") else "attention", text)
+        if rec.get("dropped"):
+            text += " " + " ".join(stayed(rec))
+        new = any(path not in rec.get("announced", ()) for path, _ in rec.get("dropped", ()))
+        return self.told("attention" if missing or rec.get("changed") or new else "done", text)
 
     def told(self, kind, text):
         """The asker told; a telling nobody can take is given up after a day, on the record."""
@@ -1083,6 +1088,11 @@ class Source(Worker):
             with contextlib.suppress(Exception):
                 self.wake.release()
             self.wake = None
+
+
+def stayed(rec):
+    """What actually stayed, by the sealed cargo, which may differ from the check."""
+    return ["Stayed on %s: %s (%s)." % (rec["self"]["machine"], path, why) for path, why in rec.get("dropped", ())]
 
 
 def changed_text(changed):

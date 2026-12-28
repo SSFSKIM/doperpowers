@@ -192,6 +192,7 @@ class cargo:
         progress({"sent": 1, "read": 1, "seconds": 0})
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["fence"]), "whole": True}
+            return {"dropped": w["scenario"].get("dropped", [])}
 
     @staticmethod
     def place(op):
@@ -395,6 +396,9 @@ class gate:
             not plan["reach"] and "cannot be read from here" in plan["files"] if no_way else
             plan["reach"] and plan["changed"]["one"] and "is read with" in plan["files"]), plan
         with world() as w:
+            if me() == "b":
+                for path, _ in w["scenario"].get("dropped", []):
+                    sin(w, path in " ".join(plan["differs"]), "the session was not told what stayed")
             if w[me()]["plan"] != "opened " + op:
                 w[me()]["plan"] = op
 

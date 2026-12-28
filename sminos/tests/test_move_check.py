@@ -236,7 +236,29 @@ Host plain
         self.assertTrue(any("HostName=good.good" in line for line in self.calls()))
 
 
+def recorded(project, writer, seq, age, kind="state", **fields):
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - age))
+    path = sminos.writer_path(project, writer)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps(dict(writer=writer, seq=seq, ts=ts, kind=kind, **fields)) + "\n")
+    return [seq, ts]
+
+
 class There(Stands):
+    def test_its_own_copy_of_the_project_log_not_the_hubs(self):
+        writer = sminos.stream_writer("other/human", ["one"])
+        tip = recorded(self.p, writer, 5, 300, text="not in the answer")
+        with open(sminos.writer_path(self.p, writer), "a") as f:
+            f.write('{"writer":')
+        other = self.project_of(self.repo("elsewhere"))
+        recorded(other, writer, 8, 0)
+        parts = types.SimpleNamespace(home=types.SimpleNamespace(check_there=lambda facts: {}))
+        with mock.patch.object(check, "parts_here", lambda: parts):
+            got = check.there({"only": [], "takes": {"project": {"id": self.p.id}}})
+        self.assertEqual(got["takes"].get("heads"), {writer: tip})
+        self.assertNotIn("not in the answer", json.dumps(got))
+
     def test_answer(self):
         with open(os.path.join(os.environ["HOME"], ".claude.json"), "w") as f:
             json.dump({"projects": {self.root: {"hasTrustDialogAccepted": True}}, "mcpServers": {"plan": {}},
@@ -400,6 +422,50 @@ class Check(Stands):
         self.assertIn("~/big, 40 GB", text)
         self.assertIn("2.0 GB comes along (50.0 GB is free there):", text)
         json.dumps(report)
+
+    def test_how_far_the_project_log_has_come(self):
+        self.parts.home.check = lambda s, to, op=None: {"facts": {"session": s, "project": {"id": self.p.id}}}
+        own = sminos.stream_writer(sminos.writer_id(self.sid), ["one"])
+        peer = "sender/human"
+        joined = recorded(self.p, own, 1, 3600, "joined", session=self.sid)
+        before = recorded(self.p, peer, 1, 1800)
+        sent = recorded(self.p, peer, 2, 600, "say", to=[{"session": self.sid}])
+        recorded(self.p, peer, 3, 60)
+        recorded(self.p, own, 2, 100, session=self.sid)
+        old = recorded(self.p, "old/human", 1, 2 * 86400)
+        self.assertEqual([], self.refused(), "an older sminos gave no heads")
+        heads = {peer: sent, "old/human": old}
+        self.takes = lambda facts: {"heads": dict(heads)}
+
+        report = self.run_check()
+        self.assertEqual(["project-log"], [r["code"] for r in report["refusals"]])
+        self.assertIn("2 of 3", check.words(report))
+        self.assertIn("minutes", check.words(report))
+        heads[own] = joined
+        heads[peer] = before
+        self.assertEqual(["project-log"], self.refused(), "a new tip must not hide missing older mail")
+        again = check.again(self.sid, "0" * 16, Link(self.answers), self.parts)
+        self.assertEqual(["project-log"], [r["code"] for r in again])
+
+        heads[peer] = sent
+        report = self.run_check()
+        self.assertEqual(([], []), (report["refusals"], report["warnings"]), "only the last two minutes are missing")
+        del heads["old/human"]
+        report = self.run_check()
+        self.assertEqual([], report["refusals"])
+        self.assertEqual(["project-log"], [w["code"] for w in report["warnings"]])
+        self.assertIn("2 of 3", check.words(report))
+
+    def test_a_minority_of_missing_active_writers_is_only_a_warning(self):
+        self.parts.home.check = lambda s, to, op=None: {"facts": {"session": s, "project": {"id": self.p.id}}}
+        heads = {w: recorded(self.p, w, 1, 900) for w in ("one/human", "two/human", "three/human")}
+        self.takes = lambda facts: {"heads": dict(heads)}
+        del heads["one/human"]
+        report = self.run_check()
+        self.assertFalse(report["refusals"])
+        self.assertEqual(["project-log"], [w["code"] for w in report["warnings"]])
+        del heads["two/human"]
+        self.assertEqual(["project-log"], self.refused())
 
     def test_a_part_missing_failed_or_late(self):
         for part, verb in (("home", "check"), ("rest", "facts"), ("cargo", "plan")):

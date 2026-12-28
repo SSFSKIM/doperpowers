@@ -158,14 +158,38 @@ class Here:
         self.rec = known_of(unit, session)
         self.known = (self.rec or {}).get("entries") or {}
         self.there = lexists(unit["path"]) if unit["shape"] != "files" else True
-        self.unread = []
-        self.found = walk(unit, unit["path"], self.unread) if self.there else {}
-        root = look_at(unit["path"]) if unit["shape"] == "tree" else None
+        self.unread, self.other = [], set()
+        root = look_at(unit["path"]) if unit["shape"] != "file" else None
         self.odd = root is not None and root[0] != "d"   # a link or a file where the folder would be: not followed
-        if self.odd:
-            self.unread = []
+        if unit["shape"] == "files" and not self.odd:
+            # A sparse unit does not walk the folders on the way to a named file. Check those
+            # first, from the top down: lstat of the file itself would follow a link above it.
+            parents = {p for rel in unit["only"] for p in ups(rel)}
+            self.odd = any((look_at(at(unit["path"], p)) or ("d",))[0] != "d" for p in sorted(parents))
+        self.found = walk(unit, unit["path"], self.unread, self.other) if self.there and not self.odd else {}
         self.ids = {}
         self.loose = set()
+
+    def obstacles(self):
+        """What look and judge both have to see, before they know what comes. A file left in
+        place cannot serve as a folder, even where a command's output normally yields (loose).
+        A folder holding anything of this end's own cannot make way for a file. A special file
+        never travels and is never in the way unless something else needs its place."""
+        drift = self.drift() if self.rec else {rel: "new" for rel in self.found}
+        barriers = dict.fromkeys(self.other, "other")
+        if self.unit["rule"] == "theirs":
+            barriers.update((r, "leaf") for r, what in self.found.items() if what[0] != "d")
+            return drift, barriers
+        for rel in self.other | {r for r in self.found if r in drift or r not in self.known}:
+            if rel in self.found:
+                if self.found[rel][0] != "d":
+                    barriers[rel] = "leaf"
+                elif rel not in self.known:
+                    barriers[rel] = "new folder"
+            for parent in ups(rel):
+                if parent in self.known and parent not in drift:
+                    barriers[parent] = "folder"
+        return drift, barriers
 
     def entry(self, rel):
         """The entry of what stands at `rel`, its content read only where the known record cannot tell."""
@@ -222,6 +246,18 @@ class Here:
         return out
 
 
+def blocked_by(barrier, kind):
+    if barrier == "other":
+        return "is there and is not a regular file, link or folder"
+    if barrier == "leaf" and kind == "d":
+        return "is a file here and a folder there"
+    if barrier == "new folder" and kind != "d":
+        return "is already a folder there"
+    if barrier == "folder" and kind != "d":
+        return "is a folder here with files of its own in it"
+    return None
+
+
 def judge(unit, incoming, here):
     """(steps, conflicts, kept, aside) of putting `incoming`, {rel: [entry, where]}, over what stands here. A step is
     ["put", rel], ["drop", rel], ["mkdir", rel], ["rmdir", rel], ["time", rel, old, new] or
@@ -234,7 +270,7 @@ def judge(unit, incoming, here):
         return [], [["", "is there, and is no folder of its own"]] if here.odd else [[rel, "cannot be looked at"] for rel in here.unread], [], []
     if strict and here.there and unit["shape"] == "tree" and here.found and here.rec is None:
         return [], [["", "is there already, and no move put or left it there"]], [], []
-    drift = here.drift() if here.rec else {rel: "new" for rel in here.found}
+    drift, barriers = here.obstacles()
 
     def chmod(rel, base, now, new):
         """A folder's permissions: changed only where they are what the last move left."""
@@ -247,6 +283,10 @@ def judge(unit, incoming, here):
     if unit["shape"] == "tree" and unit.get("mode"):
         chmod("", (here.rec or {}).get("mode"), stat.S_IMODE(os.stat(unit["path"]).st_mode), unit["mode"])
     for rel, (entry, where) in incoming.items():
+        why = blocked_by(barriers.get(rel), entry[0])
+        if why:
+            conflicts.append([rel, why])
+            continue
         found = here.found.get(rel)
         if found is None:
             if where == "p":
@@ -300,22 +340,8 @@ def judge(unit, incoming, here):
             if rel in drift:
                 if strict and rel not in here.loose:
                     conflicts.append([rel, "was made here since the last move" if drift[rel] == "new" else "changed here since the last move"])
-            elif rel in here.known:
+            elif rel in here.known and rel not in barriers:
                 (rmdir if found[0] == "d" else drop).append(rel)
-    holds = {rel for rel in here.found if rel not in incoming and rel not in drop and rel not in rmdir}
-    stays = set()
-    for rel in holds:   # a folder with something of this end's own in it stays
-        while "/" in rel:
-            rel = rel.rsplit("/", 1)[0]
-            stays.add(rel)
-    for rel in [r for r in rmdir if r in stays]:
-        rmdir.remove(rel)
-        if rel in incoming:
-            conflicts.append([rel, "is a folder here with files of its own in it"])
-    # What stands where a folder must be, and is let be, is in the way of all beneath it.
-    blocked = {rel for rel in kept if rel in incoming and incoming[rel][0][0] == "d" and here.found[rel][0] != "d"}
-    if blocked:
-        conflicts += [[rel, "is a file here and a folder there"] for rel in blocked]
     depth = lambda rel: rel.count("/")
     steps = ([["drop", r] for r in sorted(drop)] + [["rmdir", r] for r in sorted(rmdir, key=depth, reverse=True)]
              + [["mkdir", r] for r in sorted(mkdir, key=depth)] + [["put", r] for r in sorted(put)] + times)
@@ -409,7 +435,7 @@ class Landing:
                 u["stage"] = self.stage_root(u)
             new[u["key"]] = u
         for key in [k for k in have if k not in new]:
-            remove(have[key]["stage"])
+            clear_stage(have[key])
             remove(os.path.join(self.dir, "index", str(have[key]["n"])))
             self.idx.pop(key, None)
         self.meta["units"] = new
@@ -846,6 +872,8 @@ class Landing:
     def seal(self, head):
         """Everything is here: held against the source's digests, made ready to be put in place, and judged."""
         units, wrong = self.meta["units"], []
+        if units.keys() != head["digests"].keys():
+            raise FarError("the units here are not the ones to be sealed")
         for key, (n, want) in head["digests"].items():
             idx = self.load(key)
             for rel, (e, where) in list(idx.items()):
@@ -1766,19 +1794,21 @@ def look(head):
         said = out["units"][u["key"]] = {"path": unit["path"], "device": device(near), "folds": folds(near),
                                          "writable": os.access(near, os.W_OK | os.X_OK)}
         here = Here(unit, head["session"])
-        said["there"] = bool(here.found) or here.there and unit["shape"] != "files"
+        said["there"] = bool(here.found or here.other) or here.there and unit["shape"] != "files"
         said["closed"] = [] if unit["rule"] == "theirs" else here.unread
         said["odd"] = here.odd and unit["rule"] != "theirs"
         said["known"] = here.rec is not None
         said["others"] = here.rec is None and (known_of(unit) or {}).get("side") == "put"
         if said["there"] and (here.rec is not None or unit["rule"] != "strict"):
-            said["drift"] = {rel: [what, id_of(here.known.get(rel)), None] for rel, what in here.drift().items()} \
-                if here.rec is not None else {rel: ["new", None, None] for rel in here.found if here.found[rel][0] != "d"}
-            for rel in here.loose:
-                del said["drift"][rel]
-            for rel, row in said["drift"].items():
-                found = here.found.get(rel)
-                row[2] = found and (["f", found[1].st_size] if found[0] == "f" else [found[0], found[1]])
+            drift, said["barriers"] = here.obstacles()
+            said["drift"] = {}
+            for rel, what in drift.items():
+                found, base = here.found.get(rel), here.known.get(rel)
+                if rel in here.loose and not (found and found[0] == "d" and unit["rule"] == "own"):
+                    continue
+                now = found and (["f", found[1].st_size, stat.S_IMODE(found[1].st_mode)] if found[0] == "f" else list(found))
+                # A file's mode counts too (same). An older source asked for just its id.
+                said["drift"][rel] = [what, base[:5] if base and head.get("typed") else id_of(base), now]
     for w in head["worktrees"]:
         repo, path = mapped(w["repo"]), mapped(w["path"])
         said = out["worktrees"][w["key"]] = {"clone": os.path.isdir(repo)}

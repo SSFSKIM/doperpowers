@@ -69,6 +69,7 @@ SCENARIOS = {
 }
 MORE = {
     "the check says no at once": ({"check": 1}, None, "undone"),
+    "a folder stayed": ({"dropped": [["/scratch", "a file is in the way"]]}, None, "done"),
     "what another program keeps for it cannot be read": ({"carrier": "export"}, None, "undone"),
     "what another program keeps for it cannot be put in place": ({"carrier": "import"}, None, "undone"),
     "B's disk is full": ({"disk_full": True}, None, "undone"),
@@ -326,6 +327,9 @@ class Case:
         must(w.get("over") == ("b" if done else "a" if "opened" in a["did"] else None), "its next process would bring the agents back again")
         must(not here["proc"] or not here["proc"].get("odd"), "it runs with other options than it stopped with")
         must(w["a"]["held"] is None or done, "sminos still holds it back at A")
+        if done and w["scenario"].get("dropped"):
+            for path, _ in w["scenario"]["dropped"]:
+                must(path in w["told"][-1][2], "the asker was not told what stayed")
         if "differs_again" in w["scenario"]:
             must("Changed there" in w["told"][-1][2], "nobody was told of the files")
         kinds = ["done" if t[1] == "attention" else t[1] for t in w["told"]]
@@ -488,6 +492,25 @@ class SlowWord(unittest.TestCase):
             with self.assertRaisesRegex(W.L.NoRoute, "gone"):
                 w.over("link.carry", silent, grows=False)
         self.assertEqual(len(asked), 1)
+
+    def test_a_stalled_send_does_not_buy_another_try(self):
+        # The second send would succeed, but the first already cost the whole lost-link allowance.
+        send = W.L.Link.send
+
+        def stalls(link, *a, **kw):
+            if not getattr(stalls, "tried", False):
+                stalls.tried = True
+                time.sleep(W.TIMES["link_wait"] + 0.05)
+                raise W.L.NoRoute("no answer")
+            return send(link, *a, **kw)
+        with unittest.mock.patch.dict(os.environ), unittest.mock.patch.dict(W.TIMES), \
+                unittest.mock.patch.object(W.L.Link, "send", stalls):
+            case = Case("stalled send", {}, None, None)
+            wrong, _ = case.go()
+            self.assertEqual([], wrong)
+            undo = json.loads(case.why)["a"]["undo"]
+            self.assertIsNotNone(undo)
+            self.assertIn("no answer", undo["why"])
 
     def test_a_hold_not_renewed_in_time_is_taken_again(self):
         """The machine stood still for longer than the hold lasts, while nothing was stopped yet."""
