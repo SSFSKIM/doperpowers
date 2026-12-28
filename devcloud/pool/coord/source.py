@@ -25,7 +25,7 @@ _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 def git(repo, *args, data=b"", aside=False):
     """`aside`: work that takes minutes, beside a coordinator that must answer: one processor at most, and little memory."""
     small = ["-c", "pack.threads=1", "-c", "pack.windowMemory=100m", "-c", "core.packedGitLimit=256m"] if aside else []
-    return subprocess.run(["git", "-c", "gc.auto=0", "-c", "core.fsync=committed", *small, *args],
+    return subprocess.run(["git", "-c", "gc.auto=0", "-c", "core.fsync=committed,reference", *small, *args],
                           cwd=repo, input=data, capture_output=True, check=True,
                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")}).stdout
 
@@ -76,6 +76,7 @@ class Sources:
             if commit in held:          # as new as any other from here on, so that it stays for the job that is about to be recorded
                 old = git(repo, "for-each-ref", "--format=%(refname)", "--points-at", commit, "refs/pool").decode().split()
                 git(repo, "update-ref", "--stdin", data="".join([f"create {self.ref(commit)} {commit}\n", *(f"delete {ref}\n" for ref in old)]).encode())
+                wire.sync_dir(repo / "refs/pool")
                 return
             if pack:
                 if not (repo / "HEAD").exists():
@@ -116,8 +117,8 @@ class Sources:
         disk, now = shutil.disk_usage(self.root), now or time.time()
         kept, every = (KEPT_S, WHOLE_S) if disk.free > SPARE * disk.total else (KEPT_SHORT_S, 86400)
         for repo in sorted(self.root.glob("*.git")):
-            for path in (repo / "objects/pack").glob("*tmp*"):        # of a coordinator that was stopped at it
-                if now - path.stat().st_mtime > 86400:
+            for path, age in *((path, 86400) for path in (repo / "objects/pack").glob("*tmp*")), *((path, 600) for path in (*repo.glob("*.lock"), *repo.glob("refs/pool/*.lock"))):
+                if time.time() - path.stat().st_mtime > age:        # of a git that was stopped at it
                     path.unlink()
             try:
                 if len(list((repo / "objects/pack").glob("*.pack"))) > PACKS:
@@ -149,6 +150,8 @@ class Sources:
             if old:
                 git(repo, "update-ref", "--stdin", data="".join(f"delete {ref}\n" for ref in old).encode())
             git(repo, "pack-refs", "--all")
+            for directory in ("refs/pool", "refs", "."):
+                wire.sync_dir(repo / directory)
             for name in before_packs - new:
                 for path in sorted(at.glob(f"{name}.*"), key=lambda path: path.suffix != ".idx"):       # git looks for the index first
                     path.unlink()

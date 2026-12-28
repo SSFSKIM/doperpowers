@@ -213,7 +213,8 @@ class Store(fleet.Fleet):
                     self.db.execute("UPDATE use_history SET exit=(SELECT json_extract(a.end,'$.exit') FROM attempts a JOIN jobs j ON j.id=a.job "
                                     "AND j.attempt=a.attempt WHERE a.job=use_history.job)")
         self.kept = self.path / "kept"
-        self.kept.mkdir(exist_ok=True)
+        self.gone = self.kept / ".gone"
+        self.gone.mkdir(parents=True, exist_ok=True)
         self.url = None         # where the outputs kept here are served
         self.cache = None       # and what jobs compiled, by cache.py
         self.login_ca = None    # whose logins the machines let in (login.py)

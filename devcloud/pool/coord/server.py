@@ -243,7 +243,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     fail(400, "length", "Request body incomplete.")
             with aside.open("rb") as f:
                 os.fsync(f.fileno())
-            os.replace(aside, target)
+            wire.sync_dir(target.parent)
+            store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar | ZIPPED * zipped, token,
+                       lambda: (os.replace(aside, target), wire.sync_dir(target.parent)))
         except OSError:
             self.close_connection = True
             raise
@@ -251,8 +253,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             aside.unlink(missing_ok=True)
             with server.room:
                 server.promised -= size
-        wire.sync_dir(target.parent)
-        store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar | ZIPPED * zipped, token)      # which says what is read
         return 200, {}, {}
 
     def kept(self, output):
@@ -260,7 +260,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tar, zipped = row["tar"] & 1, row["tar"] & ZIPPED
         as_it_is = not zipped or "zstd" in self.headers.get("Accept-Encoding", "")
         try:
-            with open(path, "rb") as source:
+            with open(path, "rb") as source, contextlib.nullcontext(source) if as_it_is else subprocess.Popen(
+                    ["zstd", "-dqc"], stdin=source, stdout=subprocess.PIPE) as p:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/x-tar" if tar else "application/octet-stream")
                 self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size if as_it_is else row["bytes"]))
@@ -269,12 +270,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not tar:
                     self.send_header("X-Mode", row["mode"])
                 self.end_headers()
-                if as_it_is:
-                    shutil.copyfileobj(source, self.wfile)
-                else:
-                    with subprocess.Popen(["zstd", "-dqc"], stdin=source, stdout=subprocess.PIPE) as p:
-                        shutil.copyfileobj(p.stdout, self.wfile)
-                    self.close_connection = p.returncode != 0       # then fewer bytes came than were promised
+                shutil.copyfileobj(source if as_it_is else p.stdout, self.wfile)
+                if not as_it_is and p.wait():
+                    self.close_connection = True        # fewer bytes came than were promised
         except FileNotFoundError:
             fail(410, "gone", "It is not kept any more.")
         except (ConnectionError, TimeoutError):

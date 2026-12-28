@@ -8,10 +8,12 @@ with work is switched off.
 A machine's disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's
 word (`consent`), which holds until the machine is on again; one that went down without it is started to give it."""
 
+import contextlib
 import functools
 import hmac
 import json
 import re
+import secrets
 
 from .. import wire
 from .grow import Option, grow
@@ -826,13 +828,14 @@ class Fleet:
         there = self._one("SELECT * FROM kept WHERE job=? AND attempt=? AND path=? AND until>?", row["id"], row["attempt"], path, self.clock())
         return there if there and self.kept_path(row["id"], row["attempt"], path, there["tar"] & ZIPPED).exists() else None       # a restored record has no files
 
-    def keep(self, machine, job, attempt, path, until, size, mode, tar, token=None):
-        """An output's bytes are on this disk."""
+    def keep(self, machine, job, attempt, path, until, size, mode, tar, token, publish):
+        """An output's bytes are on this disk, and get their name with the record."""
         with self._tx():
             self._runner(machine, token)
             if not self._attempt(machine, job, attempt):
                 fail(404, "not-known", "Attempt not known.")
             self._run("INSERT OR REPLACE INTO kept VALUES(?,?,?,?,?,?,?)", job, attempt, path, until, size, mode, tar)
+            publish()
 
     def kept_output(self, output, ticket):
         with self._tx(False):
@@ -854,12 +857,16 @@ class Fleet:
         return {(other.get(job, job), path) for job, path in named}
 
     def _forget_kept(self, rows):
+        """The files are out of the way with the record, so that the same output may come again, and deleted from `gone`, whenever that is."""
         for r in rows:
             self._run("DELETE FROM kept WHERE job=? AND attempt=? AND path=?", r["job"], r["attempt"], r["path"])
-        return [self.kept_path(r["job"], r["attempt"], r["path"], zipped) for r in rows for zipped in (False, True)]
+            for zipped in (False, True):
+                with contextlib.suppress(FileNotFoundError):
+                    self.kept_path(r["job"], r["attempt"], r["path"], zipped).rename(self.gone / f"{r['job']}-{r['attempt']}-{secrets.token_hex(8)}")
+        return [(r["job"], r["path"]) for r in rows]
 
     def expired(self):
-        """The files of the outputs past their time."""
+        """Lets go of the outputs past their time."""
         with self._tx():
             for job, path in self._inputs():
                 self._run("UPDATE kept SET until=max(until,?) WHERE job=? AND path=?", self.clock() + 3600, job, path)

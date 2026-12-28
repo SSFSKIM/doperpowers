@@ -691,8 +691,6 @@ class Outputs(Fleet):
         with self.store._tx():
             self.store._run("UPDATE kept SET until=?", self.now + 9e5)
             self.store._run("INSERT INTO keeps VALUES(?,?,?)", g["job"], "tree", self.now + 14 * 3600)
-        def files(path):
-            return [self.store.kept_path(g["job"], 1, path, zipped) for zipped in (False, True)]
         self.assertEqual(self.store.evicted(1), [])             # too young
         self.now += 13 * 3600
         self.assertEqual((self.store.expired(), self.store.evicted(0)), ([], []))
@@ -701,9 +699,10 @@ class Outputs(Fleet):
             self.store._run("DELETE FROM keeps WHERE path!='tree'")
         self.assertEqual(self.store.evicted(1 << 40), [])       # one is a job's that may run again, somebody asked for the other
         self.store.cancel(needs)
-        self.assertEqual(self.store.evicted(1 << 40), files("build/a b"))
+        self.assertEqual(self.store.evicted(1 << 40), [(g["job"], "build/a b")])
         self.now += 2 * 3600
-        self.assertEqual(self.store.evicted(1 << 40), files("tree"))
+        self.assertEqual(self.store.evicted(1 << 40), [(g["job"], "tree")])
+        self.assertEqual((len(list(self.store.gone.iterdir())), any((self.store.kept / f"{g['job']}-1").iterdir())), (2, False))
 
     def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):
         name, g, token, end = self.sent()
