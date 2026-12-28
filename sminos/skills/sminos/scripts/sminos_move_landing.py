@@ -1319,12 +1319,12 @@ def fit_worktree(unit):
 
 
 def branch_conflicts(w, now):
-    """Branches of the worktree this clone has elsewhere: [(name, why)]. One that is where a move left it is not one.
-    `now`: the clone's refs."""
+    """Branches of the worktree this clone has elsewhere: [(name, why)]. One that is where a move left it is not one, nor
+    one that is only behind, which goes on to where the worktree is. `now`: the clone's refs."""
     out, known = [], known_git(w["path"], w["session"]).get("branches") or {}
     for name, oid in w["branches"].items():
         have = now.get(name)
-        if have and have != oid and have != known.get(name):
+        if have and have != oid and have != known.get(name) and not gitside.is_ancestor(w["repo"], have, oid):
             out.append([name, "is at %s in this clone and at %s in the other" % (have[:9], oid[:9])])
     own = gitside.admin_of(w["repo"], w["path"])
     used = gitside.occupied(w["repo"], own and os.path.join(w["repo"], "worktrees", own))
@@ -1848,7 +1848,9 @@ def look(head):
         said["device"] = device(repo)
         said["tips"] = gitside.tips(repo, w["tips"])
         said["shallow"] = os.path.exists(os.path.join(repo, "shallow"))
-        said["conflicts"] = branch_conflicts(dict(w, repo=repo, path=path, session=head["session"]), gitside.refs(repo, *w["branches"]))
+        now = gitside.refs(repo, *w["branches"])
+        said["conflicts"] = branch_conflicts(dict(w, repo=repo, path=path, session=head["session"]), now)
+        said["at"] = now   # whether a branch is only behind can the source alone tell, while its commits are not here
         said["registered"] = gitside.admin_of(repo, path) if not lexists(path) else None
     for path in head.get("checkouts", ()):
         spot = gitside.locate(mapped(path)) if os.path.isdir(mapped(path)) else None

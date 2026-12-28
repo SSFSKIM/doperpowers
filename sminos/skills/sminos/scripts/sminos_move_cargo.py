@@ -957,7 +957,9 @@ def weigh(source, found, said, only=None):
             refuse(key, top, "is not cloned there", "git clone %s %s" % (url or "{host}:" + top, top))
             continue
         for name, why in there["conflicts"]:
-            refuse(key, name, why)
+            at_there = (there.get("at") or {}).get(name)
+            if why.startswith("is checked out") or not at_there or not gitside.is_ancestor(w["repo"], at_there, name):
+                refuse(key, name, why)
         if there["registered"]:
             refuse(key, w["path"], "is registered in the clone there and its folder is gone", "git -C %s worktree prune" % top)
         if there["tips"] and not gitside.related(w["repo"], there["tips"]):
@@ -1079,7 +1081,22 @@ def ours_yields(source, unit, rel, local, base, now, there):
     return (e[4] if e else file_id(at(src_of(unit), rel))[0]) in (there, base)
 
 
+def anew(look, tries=3):
+    """What is made while the session works, made again where a worktree that is removed meanwhile was in its way."""
+    while True:
+        tries -= 1
+        try:
+            return look()
+        except gitside.Gone:
+            if not tries:
+                raise
+
+
 def plan(session, link, config=None, options=None):
+    return anew(lambda: planned(session, link, config, options))
+
+
+def planned(session, link, config, options):
     """The check's part of the cargo (D10). `options`: `with` and `without`, lists of folders to bring or leave, those
     inside one that comes included (an item names its `large` ones);
     `folder_limit` and `folders_limit`, bytes a folder outside the session's own may have to come unasked."""
@@ -1277,7 +1294,7 @@ def seal(source, far, found, states):
 def copy(session, op, link, config=None, options=None, progress=None, cancelled=None, rate=None):
     """One pass: {sent, read, files, seconds, meanwhile, moved, notes}. `meanwhile` is what the next pass has at least,
     `moved` that the conversation changed folder during this one. `rate`, bytes a second, leaves room on the link."""
-    return go(session, op, link, False, config, options, progress, cancelled, rate)
+    return anew(lambda: go(session, op, link, False, config, options, progress, cancelled, rate))
 
 
 def final(session, op, link, progress=None, cancelled=None, leave=()):

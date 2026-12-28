@@ -38,8 +38,12 @@ def command(where, args):
     return ["git", "-C", where, "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + args
 
 
+class Gone(Refused):
+    """The checkout git was to work in is no more: an agent at work made a worktree and removed it again."""
+
+
 def git(where, *args, stdin=None, ok=(0,), env=None):
-    """stdout as bytes; Refused with git's last line where it exits otherwise."""
+    """stdout as bytes; Refused with git's last line where it exits otherwise, Gone where there is nothing to work in."""
     if isinstance(stdin, str):
         stdin = stdin.encode()
     try:
@@ -49,7 +53,8 @@ def git(where, *args, stdin=None, ok=(0,), env=None):
         raise Refused("git %s in %s did not end within %d s" % (args[0], where, TIMEOUT))
     if r.returncode not in ok:
         said = r.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise Refused("git %s failed in %s: %s" % (args[0], where, said[-1] if said else "exit %d" % r.returncode))
+        there = any(os.path.lexists(os.path.join(where, name)) for name in (".git", "HEAD"))
+        raise (Refused if there else Gone)("git %s failed in %s: %s" % (args[0], where, said[-1] if said else "exit %d" % r.returncode))
     return r.stdout
 
 
