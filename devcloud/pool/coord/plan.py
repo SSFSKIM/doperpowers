@@ -132,14 +132,21 @@ class _Request:
     def looks(self):
         """Whether it is a look at something: small, over within minutes by its own limit, and beside others."""
         s, n = self.job.submission, self.needs
-        return (s.get("by") and (s.get("limit_s") or math.inf) <= QUICK["limit_s"] and n["cores"] <= QUICK["cores"] and n["gb"] <= QUICK["gb"]
+        return (isinstance(s.get("by"), str) and (s.get("limit_s") or math.inf) <= QUICK["limit_s"] and n["cores"] <= QUICK["cores"] and n["gb"] <= QUICK["gb"]
                 and (n.get("gpu_gb") or 0) <= QUICK["gpu_gb"] and not (n.get("alone") or n.get("risky") or s.get("background")))
 
-    def priority(self):
-        # A bounded head start, not a separate short queue. Behind those that a machine is kept free for, or one look
-        # after the other would keep it from ever being free.
+    def rank(self, now):
+        """Looks before the others. But one after the other could keep a machine from ever being free for whom it is kept free, and one job
+        after the other that has a machine alone keeps looks from it: so only a look that has waited goes before such a job, and none before
+        one that has been the next for long."""
+        if self.job.stay:
+            return 0 if now - (self.job.head or now) >= PATIENT_S else 2
+        return 4 if not self.quick else 1 if now - self.job.submitted >= DRAIN_S else 3
+
+    def priority(self, now):
+        # A bounded head start, not a separate short queue.
         return (self.job.turn is None, self.job.turn or 0, not self.job.first, self.job.submission.get("background", False),
-                0 if self.job.stay else 1 if self.quick else 2,
+                self.rank(now),
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
@@ -541,7 +548,7 @@ def plan(now, jobs, machines, history):
     for q in waiting:
         d = q.demand(now)
         queue.append((q, d, *_candidates(q, d, calendars, by_name, now)))
-    queue.sort(key=lambda e: e[0].priority())
+    queue.sort(key=lambda e: e[0].priority(now))
     for _, _, candidates, _ in queue:
         if len(candidates) == 1:
             scarce[candidates[0].name] += 1
@@ -574,7 +581,7 @@ def plan(now, jobs, machines, history):
         if q.job.stay and p.start > now:    # at each new estimate another machine would seem the soonest, and none would ever be free
             p = next((x for x in places if x.host.name == q.job.stay and x.finish < p.finish + STAY_S), p)
         d = p.demand
-        head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head, q.job.turn))
+        head = bool(p.host.reserve(p, d, 0 if q.quick else now - q.job.submitted, q.job.head, q.job.turn))
         alternatives = [dict(machine=a.host.name, start=a.start, finish=a.finish, gpu=a.gpu, stretch=a.stretch)
                         for a in places if a is not p]
         start = p.start == now

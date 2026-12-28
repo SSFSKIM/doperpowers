@@ -194,7 +194,7 @@ never with a guess.
   twice the room stays whole.
 - **Order.** Foreground in order of arrival, with these exceptions **[P]**: a job that needs little does not take the only
   machine that can serve another waiting job; an old large request gains priority until it cannot be starved; a look goes first
-  (small, `--limit` of five minutes at most, one of a session at a time, behind those a machine is kept free for: on 28 December 29 such GPU
+  (small, `--limit` of five minutes at most, one of a session at a time; before whom a machine is kept free for only once it has waited ten minutes itself, and for 45 minutes at most: on 28 December 29 such GPU
   jobs, half a minute each, waited 100 minutes at the median, and who changes a line and looks again has nothing else to do meanwhile); one machine is emptied for an exclusive job, and jobs short enough to end before it is empty
   fill it meanwhile. A waiting job stays with the machine that is kept free for it.
 - **Deadlines need nobody.** `--first <duration> --why <text>` puts a project's jobs ahead of other foreground work for a
