@@ -1284,15 +1284,15 @@ class Runner:
         with self.room_lock:
             self.drop_fetched(REFETCHED_S, short=True)
             for a in sorted(list(self.attempts.values()), key=lambda a: (a.job, a.attempt)):
-                if self.roomy():
+                if self.roomy() and self.takes_jobs():
                     return
                 if a.state == "ended" and time.time() - (a.end["ended"] or 0) > wire.KEEP_OUTPUT_S:
                     self.expire(a)
             for spaces_too in (True, False):
-                if self.roomy():
+                if self.roomy() and self.takes_jobs():
                     return
                 self.repos.tidy(threading.Event(), self.sources_in_use, short=True)
-                while spaces_too and not self.roomy():
+                while spaces_too and not (self.roomy() and self.takes_jobs()):
                     with self.lock:
                         idle = self.spaces.idle()
                         if not idle:
@@ -1307,7 +1307,12 @@ class Runner:
         return float(self.config.get("disk_wanted_gb") or machine.disk_wanted(self.base))
 
     def roomy(self, times=1.0):
+        """Whether enough is free, with what goes in a few minutes (`clear_moved`)."""
         return machine.disk_free(self.base) + sum(a.to_go for a in list(self.attempts.values())) / 1e9 >= times * self.disk_wanted()
+
+    def takes_jobs(self):
+        """Whether so much is free by now that jobs are sent here (`plan.py`: half of what is wanted)."""
+        return machine.disk_free(self.base) >= self.disk_wanted() / 2
 
     def send_off(self):
         """Outputs that are seldom asked for any more go to the coordinator's disk, from where whoever wants one gets it: the old
@@ -1366,7 +1371,7 @@ class Runner:
         for gone in [*self.retired_at.iterdir(), *(self.base / "ws").glob(".gone-*"), *(self.base / "repos").glob("*/.gone-*")]:
             outputs.delete(gone)
         while True:
-            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.clear_moved, self.make_room, self.send_off,
+            for work in (login_environment, self.forget, lambda: self.drop_fetched(FETCHED_S), self.make_room, self.send_off,
                          lambda: self.repos.tidy(threading.Event(), self.sources_in_use)):
                 try:
                     work()
@@ -1376,6 +1381,16 @@ class Runner:
                 time.sleep(5)
                 if not self.roomy():
                     break
+
+    def clearing(self):
+        """Beside the housekeeping, which may send outputs away for hours: what was sent goes meanwhile, and trees where that takes too long."""
+        while True:
+            for work in self.clear_moved, self.make_room:
+                try:
+                    work()
+                except Exception:
+                    say(traceback.format_exc())
+            time.sleep(20)
 
     def past(self, a):
         return a.acked and not a.active and a.key not in self.keeping and time.time() - a.acked_at > wire.KEEP_ENDED_S
@@ -1445,7 +1460,7 @@ class Runner:
             self.always(self.watching_cards)
             if not gpu.metal() and not gpu.follow_faults(self.fault):
                 say(gpu.BLIND)
-        for work in (self.measuring, self.reporting, self.housekeeping, *[self.replaying] * REPLAYS, self.leaving.attend):
+        for work in (self.measuring, self.reporting, self.housekeeping, self.clearing, *[self.replaying] * REPLAYS, self.leaving.attend):
             self.always(work)
         if self.config.get("self_stop"):
             self.always(self.leaving.alone)
