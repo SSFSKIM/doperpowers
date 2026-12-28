@@ -296,8 +296,8 @@ its own sccache server, inside its limits.
 
 Every ten minutes a project's repository with more than 64 packs has them rolled up. Source states of more than a week (a day where less than 15 % of the disk
 is free) go, except the newest hundred and those of jobs that have not ended; a Mac that packs against one that went is told what there is (`need-source`).
-Outputs kept there lie compressed (`tar` in the record has 2 added). Where less than a tenth of their disk is free, the oldest go before their time: none of a job
-that ended within twelve hours, none that somebody asked for or that a job names which has not ended.
+Outputs kept there lie compressed (`tar` in the record has 2 added). Where less than a tenth of their disk is free, the largest and oldest go before their time: none of a job
+that ended within twelve hours or that a job submitted since then names, none that somebody asked for or that a job names which has not ended.
 
 # Phase 2: machines that come and go, reruns, cost
 
