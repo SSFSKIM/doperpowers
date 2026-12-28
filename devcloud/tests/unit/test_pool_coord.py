@@ -813,7 +813,7 @@ class TestPlacementAndRecovery(Pool):
         said = lambda: self.store.db.execute("SELECT count(*) FROM decisions WHERE job=?", (j,)).fetchone()[0]     # noqa: E731
         holders, told = itertools.count(100), said()
         self.store.planner = lambda now, jobs, machines, history: [
-            Decision(j, reason=dict(kind="memory", machine="one", holders=[next(holders)], until=None, text="held"))]
+            Decision(j, reason=dict(kind=("memory", "cores")[next(holders) % 2], machine="one", holders=[next(holders)], until=None, text="held"))]
         for _ in range(130):
             self.now += 5
             self.report()

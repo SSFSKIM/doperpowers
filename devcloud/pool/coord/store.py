@@ -183,6 +183,7 @@ def check_report(body):
 
 LOG_PIECE = 1 << 20
 CACHE_S = 14 * 86400         # how long a job may read and write what jobs compiled: longer than one runs
+ROOM = {"cores", "memory", "gpu", "gpu-memory", "alone"}      # a wait goes from one of these to another at almost every report
 SAID_S = 300                 # a wait whose kind stays the same is written down so often, however its holders change
 DECISIONS_S = 7 * 86400      # how long what was decided is known
 AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
@@ -1092,8 +1093,8 @@ class Store(fleet.Fleet):
 
     def _hold(self, row, d):
         why, old = d.reason, row["reason"]
-        if not old or why["kind"] != old["kind"] or self.clock() - self.said.get(d.job, 0) >= SAID_S and (
-                any(why[k] != old[k] for k in ("machine", "holders"))):
+        if not old or why["kind"] != old["kind"] and not {why["kind"], old["kind"]} <= ROOM or self.clock() - self.said.get(d.job, 0) >= SAID_S and (
+                any(why[k] != old[k] for k in ("kind", "machine", "holders"))):
             self._decision(d)
         self._run("UPDATE jobs SET reason=?,estimate=? WHERE id=? AND state='queued'",
                   encode(why), encode(dict(start=why.get("until"), end=d.finish)), d.job)
