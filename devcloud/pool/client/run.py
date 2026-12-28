@@ -514,6 +514,8 @@ def account(job):
         used.append(f"{number(round(end['gpu_gb'], 1))} of {number(needs.get('gpu_gb'))} GPU GB")
     if used:
         parts.append("used " + ", ".join(used) + advice(job, end, ran))
+    if end.get("gpu_short") and end.get("why") == "exit":
+        parts.append("for a time others on the card left it less than its --gpu-gb: if it got no memory there, run it again")
     off = end.get("gpu_off_s") or 0
     if ran and off >= 120 and off >= ran / 4:
         parts.append(f"nothing of it was on the card for {span(off)} of its {span(ran)}, which kept it from others: do what needs none, "

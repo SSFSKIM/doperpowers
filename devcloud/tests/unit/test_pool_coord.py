@@ -143,9 +143,12 @@ class TestRecord(Pool):
         self.report(running, **card)
         self.assertEqual(self.states(jobs[4]), ["queued"])          # 10 kept, 5 for it, and 8 that the first may take
         running["use"]["kept_gpu_gb"] = 0
-        kept.update({jobs[4]: 1})
+        kept.update({jobs[4]: 4})
         self.report(running, **card)
-        self.assertEqual(self.states(jobs[4]), ["granted"])
+        self.assertEqual(self.states(jobs[4]), ["queued"])
+        card["facts"]["gpu_room"] = .5                              # 9 kept, 4 for it, and half of the 9
+        self.report(running, **card)
+        self.assertEqual((self.states(jobs[4]), first["again"]), (["granted"], True))
         over = ended(first)
         over["end"].update(began=self.now, ended=self.now + 100, gpu_s=25, gpu_gb=2, why="exit")
         self.report(over, **card)
@@ -464,6 +467,20 @@ class TestRecord(Pool):
         self.assertEqual(self.wait()["stop"], [[h["job"], h["attempt"]]])
         self.report(ended(h, why="cancelled"))
         self.assertEqual(self.store.job(h["job"])["end"]["why"], "cancelled")
+
+    def test_a_restored_record_learns_that_a_job_was_run_again_already(self):
+        g = self.grant()
+        backup = self.store.backup()
+        short = ended(g, why="room")
+        short["end"].update(began=self.now - 20, ended=self.now)
+        self.report(short)
+        self.now += 130
+        self.report(short)
+        [h] = self.wait()["grants"]
+        self.assertEqual((g["again"], h["again"]), (True, False))
+        self.open("copy", backup)
+        self.report(attempt(h, "refused"), short)
+        self.assertEqual(self.store.job(g["job"])["reruns"], 1)
 
     def test_final_end_does_not_make_a_restored_log_whole(self):
         g = self.grant()

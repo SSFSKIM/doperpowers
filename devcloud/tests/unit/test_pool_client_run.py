@@ -54,6 +54,9 @@ class RunTest(ClientBase):
         for off, told in ((600, True), (200, False), (100, False)):
             job = {"id": 5, "state": "finished", "needs": {"gpu": True, "gpu_gb": 4}, "end": {"exit": 0, "why": "exit", "began": 1000, "ended": 2000, "gpu_off_s": off}}
             self.assertEqual("nothing of it was on the card for 10m" in run.account(job), told, off)
+        for short in (True, False):
+            job["end"].update(exit=1, gpu_short=short)
+            self.assertEqual("others on the card left it less" in run.account(job), short)
 
     def test_words_are_quoted_and_the_session_is_named(self):
         (self.tmp / "sminos").mkdir()

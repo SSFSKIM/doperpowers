@@ -397,7 +397,7 @@ class _Past(_Calendar):
             if room != same:
                 same = room
                 gb, cores, _, held = room or (0, 0, 0, ())
-                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0, 0) for i, use, free in held}, (), room is None))
+                self.spans.append(_Span(max(minute * 60, past.since), cores, gb, {i: (use, free, 0, 0, False) for i, use, free in held}, (), room is None))
         for r, d in booked:
             self.hold(r.start, r.end, d, r.gpu)
 
@@ -504,7 +504,7 @@ def _waits(past):
             seconds = length * (max(1, there_usual / usual) if usual and there_usual else 1)
             for after in (ready, *warmth.changes(job, name, ready, min(r.start, ready + LOOK_S))):
                 colder = max(0, warmth.cost(job, q, name, after, inputs) - real)
-                for card in [g["index"] for g in there[name].facts["gpus"]] if d.gpu else [None]:
+                for card in [g["index"] for g in there[name].facts["gpus"] if g["gb"] >= d.gpu_most] if d.gpu else [None]:
                     if place := calendars[name].earliest(d, card, after, seconds + colder, best[0] if best else before, own):
                         best = place[1], place[0], name, card
         if best:
