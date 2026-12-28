@@ -34,7 +34,7 @@ move is answered from there.
 - [x] (2026-12-28) Stage 1 on both Macs with all of the owner's plugins, both directions, on disposable sessions; then the session the owner chose.
 - [x] (2026-12-28) Stage 2: a container, a small rented host and a large one (Linux, x86-64), there and back, from either Mac.
 - [x] (2026-12-28) What real sessions on a starved machine found, mended: 1.153.0 to 1.155.1 (Outcomes).
-- [x] (2026-12-28) The first seven real sessions on a Linux host, at work there (Outcomes); what their moves showed, mended: 1.157.1 to 1.157.3.
+- [x] (2026-12-29) The first eight real sessions on a Linux host, at work there (Outcomes); what their moves showed, mended: 1.157.1 to 1.157.3.
 - [ ] What another program keeps for a session comes along (carriers, 1.154.0): shown with a stand-in; the model gateway's own export and import are still to come.
 
 ## Design
@@ -394,9 +394,9 @@ people's tools do to a session, and each cost the session nothing but a move cal
   such a session and moving it: 51 s in all, 23 s of them for its agent;
 - the check has to say what the session will miss at the other end in the words of its own work, or nobody reads it.
 
-**The first evening of real sessions on a Linux host.** Seven sessions of a day's to a week's work went from two Macs to a rented machine of
-8 cores and went on there; each was asked what it missed, and none missed anything it had been promised. They stood still about a minute, one of
-them 12 min, 10 of which its agent's command was waited for. What they found:
+**The first evening of real sessions on a Linux host.** Eight sessions of a day's to a week's work went from two Macs to a rented machine of
+8 cores and went on there; those that answered miss nothing they had been promised. The largest had 13 agents at work, more than 1000 folders and 13 GB.
+They stood still about a minute, two of them 10 and 12 min, nearly all of it waiting for commands of their agents. What they found:
 
 - **the home line decides, not the mover**: two Macs behind one Wi-Fi send about 2 MB/s each, so a session with 10 GB takes well over an hour, and the
   copies together with the model requests fill the line until name lookups fail. More copies at once bring nothing;
