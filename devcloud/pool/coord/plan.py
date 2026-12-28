@@ -18,8 +18,7 @@ ON_A_CARD = 16
 SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
-SURELY = 2      # times what is expected of it, within which a job is taken to end
-PATIENT_S = 5400    # before the turn of a job that has waited this long only what its limit ends in time starts
+PATIENT_S = 2700    # once a machine has been kept free for a job so long, only what its limit ends before its turn starts there
 ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
@@ -289,7 +288,7 @@ def eligible(s, required, machines):
 class _Calendar:
     def __init__(self, m: Machine, now, active, reserved, forecast):
         self.name, self.machine, self.now = m.name, m, now
-        self.guard, self.surely = None, SURELY
+        self.guard, self.strict = None, False
         self.empty = now    # when the last of what runs there ends: later than any one of them is expected to
         self.failure = None
         if m.away:
@@ -365,7 +364,7 @@ class _Calendar:
         for i in range(a, b):
             self.spans[i].take(d, card)
 
-    def reserve(self, p, d, age):
+    def reserve(self, p, d, age, head):
         self.book(p.start, p.finish, d, p.gpu)
         if p.workspace:
             self.idle.pop(p.workspace, None)
@@ -375,7 +374,8 @@ class _Calendar:
             # reservation forever. Require new work to fit *beside* it, or
             # to be over in time whatever happens.
             self.guard = p.start
-            self.surely = math.inf if age >= PATIENT_S else SURELY
+            self.strict = head is not None and self.now - head >= PATIENT_S
+            return True
 
     def blocked(self, d):
         if self.failure:
@@ -426,7 +426,7 @@ class _Calendar:
             if kind := base.blocker(d, card):
                 why = _reason(self.name, kind, f"{kind} unavailable with the current load outside the pool")
                 continue
-            p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, self.surely * seconds))
+            p = self.first_gap(d, card, seconds, ws, 60 + min(s.get("limit_s") or math.inf, math.inf if self.strict else seconds))
             if not best or p.finish < best.finish:
                 best = p
         return best, why
@@ -542,10 +542,10 @@ def plan(now, jobs, machines, history):
             continue
         p = _choose(places, d, scarce, now)
         d = p.demand
-        p.host.reserve(p, d, now - q.job.submitted)
+        head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head))
         alternatives = [dict(machine=a.host.name, start=a.start, finish=a.finish, gpu=a.gpu, stretch=a.stretch)
                         for a in places if a is not p]
         start = p.start == now
         decisions.append(Decision(d.job, p.host.name if start else None, None if start else p.reason(d, now),
-                                  p.workspace, p.gpu, p.finish, alternatives, d.gb, d.gpu_gb if d.gpu else None, p.stretch))
+                                  p.workspace, p.gpu, p.finish, alternatives, d.gb, d.gpu_gb if d.gpu else None, head, p.stretch))
     return decisions

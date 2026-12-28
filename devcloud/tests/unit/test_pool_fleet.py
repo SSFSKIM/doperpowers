@@ -181,6 +181,21 @@ class Life(Fleet):
         self.go(1200)
         self.assertEqual((self.cloud.machines, [m["state"] for m in self.store.machines()]), ({}, ["gone", "gone"]))
 
+    def test_where_nobody_pays_none_is_let_go_since_none_would_come_back(self):
+        name, g = self.brought_up()
+        create, self.cloud.create = self.cloud.create, mock.Mock(side_effect=No("limit", "This API method requires billing to be enabled."))
+        more = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(30, attempt(g))
+        self.assertTrue(self.cloud.create.called)
+        self.store.cancel(more)
+        self.go(10, ended(g))
+        self.go(1200)
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.cloud.create = create
+        self.now += 6 * 3600
+        self.go(100)
+        self.assertEqual(self.machine()["power"]["is"], "leaving")
+
     def test_somebody_connected_or_work_from_outside_keeps_it(self):
         name, g = self.brought_up()
         self.go(10, ended(g))

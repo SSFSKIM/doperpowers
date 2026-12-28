@@ -193,7 +193,7 @@ class Store(fleet.Fleet):
         self.planner, self.clock = planner or plan, clock
         lock = threading.RLock()
         self.changed, self.logged = threading.Condition(lock), threading.Condition(lock)     # who waits for a machine's word, and who follows a job
-        self.tell, self.said = (), {}
+        self.tell, self.said, self.heads = (), {}, {}
         self.copying, self.copies = threading.Lock(), {}
         self.path = pathlib.Path(path)
         self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1095,7 +1095,7 @@ class Store(fleet.Fleet):
             s = r["submission"]
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
-                    (r["report"] or {}).get("began"), r["use"] or {}, reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
+                    (r["report"] or {}).get("began"), r["use"] or {}, head=self.heads.get(r["id"]), reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
                     full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]))      # not to be started twice, or was
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
@@ -1122,6 +1122,10 @@ class Store(fleet.Fleet):
             if d.job not in queue:
                 continue
             j = queue.pop(d.job)
+            if d.head:
+                self.heads.setdefault(d.job, now)
+            elif d.machine:
+                self.heads.pop(d.job, None)
             row = self._row(j.id)
             if row["state"] != "queued":
                 continue

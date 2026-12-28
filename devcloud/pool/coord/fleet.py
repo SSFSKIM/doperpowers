@@ -40,6 +40,7 @@ AGAIN_S = 15            # between two looks that confirm each other
 ANSWER_S = 600          # for a runner to say whether it can go
 IDLE_S, DELETE_S = 900, 86400
 RERUNS = 3
+UNPAID_S = 6 * 3600     # how long after a cloud's last such refusal nothing there is let go
 LATE_LIST_S = 300       # how far a cloud's list may be behind its deletions
 HOUR_END_S = 300        # of a started hour that is paid: when an idle machine goes
 NEVER = 1e18
@@ -49,6 +50,7 @@ class Fleet:
     """Mixed into Store: `_tx`, `_run`, `_one`, `_plan` and the job's side are there."""
 
     accounts = frozenset()      # those whose secrets are here
+    providers = {}              # account -> whose cloud it is
     planned = None              # the planner's last question: (now, jobs, machines)
 
     # --- small things ---------------------------------------------------------
@@ -598,14 +600,15 @@ class Fleet:
 
     def _let_go(self):
         now = self.clock()
-        held = None
+        held, unpaid = None, self._unpaid()
         for m in list(self._run("SELECT * FROM machines WHERE json_extract(config,'$.cloud') IS NOT NULL")):
             power, cfg, what = m["power"] or {}, m["config"], self._is(m)
+            stays = self.providers.get(cfg["cloud"]["account"], cfg["cloud"]["account"]) in unpaid
             may, change = cfg["permissions"], self._change(m["name"])
             spec = (self._one("SELECT spec FROM kinds WHERE name=?", cfg.get("kind")) or {"spec": {}})["spec"]
             ours = cfg["state"] in ("open", "draining")         # one taken out of the pool is a person's
             if what == "off" and ours and may.get("delete") and not change and power.get("paused", 0) <= now:
-                if now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
+                if not stays and now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
                     if not self._disk_holds(m):
                         self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
                     elif (not power.get("consent") or self._waited_output(m["name"])) and may.get("start") and account_there(m, self.accounts) and (
@@ -634,9 +637,20 @@ class Fleet:
                 continue
             if price.get("hourly") and (now - power.get("made", now)) % 3600 < 3600 - HOUR_END_S:
                 continue
+            if stays:
+                continue
             how = "delete" if may.get("delete") and price.get("stops") is False else "stop" if may.get("stop") else None
             if how and (how == "delete" or price.get("stops") is not False):
                 self._ask_to_go(m, how, "idle")
+
+    def _unpaid(self):
+        """The clouds that refuse to start anything because nobody pays: there a machine that goes doesn't come back, and nothing else says
+        so (Google's project still reads as paid). Until one starts there again, or the last refusal is six hours old."""
+        return {self.providers.get(r[0], r[0]) for r in self._run(
+            "SELECT json_extract(m.config,'$.cloud.account') AS account FROM changes c JOIN machines m ON m.name=c.machine "
+            "WHERE c.what IN ('start','create') AND c.error LIKE '%billing%' AND coalesce(c.ended,c.made)>? AND NOT EXISTS("
+            "SELECT 1 FROM changes d JOIN machines n ON n.name=d.machine WHERE d.what IN ('start','create') AND d.state='done' AND d.ended>c.made "
+            "AND json_extract(n.config,'$.cloud.account')=account)", self.clock() - UNPAID_S)}
 
     def _disk_holds(self, m):
         """Why a machine that is off can't be deleted yet, or None."""

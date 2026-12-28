@@ -20,6 +20,7 @@ class Job:
     full: bool = False  # its whole limit is to be kept for it, whatever runs of its name used
     inputs: list[dict] = field(default_factory=list)  # {machine, path, job}
     refusals: dict = field(default_factory=dict)  # machine -> reason until its next try
+    head: float | None = None  # since when a machine has been kept free for it (Decision.head)
 
 
 @dataclass
@@ -67,4 +68,5 @@ class Decision:
     alternatives: list[dict] = field(default_factory=list)
     reserve_gb: float | None = None
     reserve_gpu_gb: float | None = None
+    head: bool = False  # what starts on that machine before it has to leave its turn alone
     stretch: float = 1.0  # estimated slowdown from work outside the pool
