@@ -44,17 +44,19 @@ This was SSFSKIM/doperpowers#310, held until the human picked it up.
   no relayed row: the subagent is told to put it in its report, as before.
   Also when the append is refused.
 
+## Its other readers
+
+- **The project log**, and through it MAWS's Messages page and the desk: sminos
+  exports a relayed row as one of the session's `message` events, live
+  (`bridge-rows.tsx`) and at Stop (`sminos.py`'s `host_events`), its `src` the
+  row's id and its text the row's, header included, so a reader knows whose it
+  is. `to-human.reply` rows are not exported.
+- **MAWS** draws the subagent's accepted call in the sessions it runs, and says
+  so (`MAWS_SUBAGENT_MESSAGES=1`, since to-human 0.17.0); under one that does
+  not, the call is refused (above).
+
 ## Left out, on purpose
 
-- **The project log and the desk.** sminos exports a session's messages from
-  its main transcript's assistant rows (`bridge-rows.tsx` live,
-  `sminos.py`'s `host_events` at Stop); a relayed row is neither, so it does
-  not reach the log or the phone. Teaching both readers the row is sminos
-  work with its own parity tests: #852.
-- **MAWS** draws relayed rows only once it reads them; until then its sessions
-  refuse (above); also #852. Since to-human 0.17.0 a MAWS that draws the
-  subagent's accepted call says so (`MAWS_SUBAGENT_MESSAGES=1`), and its
-  sessions take the call.
 - **The parent learning of the message.** The issue proposed telling the
   parent session; the human ruled the main model never sees it. A subagent
   that told the human something can say so in its report.
