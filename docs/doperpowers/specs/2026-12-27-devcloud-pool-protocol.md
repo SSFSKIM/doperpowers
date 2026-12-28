@@ -233,7 +233,8 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - Of a card's memory likewise, on a machine whose facts say `"gpu_reserves": true` (`reserve_gpu_gb` in the grant): from three runs of its name that went
   well, the highest peak of the last ten and a quarter more; from twenty of its project that stated a claim, the part of it that half of them stayed
   below, and a tenth more. Nothing holds a program to less than the card has, so beside what is kept for each there stays, of what any one job there may still
-  take until its claim, the part that the machine's facts give as `gpu_room` (absent: all of it), and all of it where one of them would not be run again. A job may go beyond its claim while the card has room. When less than 1 GB
+  take until its claim, the part that the machine's facts give as `gpu_room` (absent: all of it), and all of it where one of them would not be run again. A job may go beyond its claim while the card has room. A job that is ready when the card
+  has filled up since its grant waits there for it, for three minutes at most, before it is refused. When less than 1 GB
   is left with several jobs on it, one ends, the latest to begin: of those beyond their claim, as `memory`; else, where more than one is beyond what was
   kept for it, of these, as `room`.
   After two minutes a running job keeps (`use.kept_gpu_gb`) no more than twice its peak until then and 1 GB, settled once, unless its whole claim is kept.
