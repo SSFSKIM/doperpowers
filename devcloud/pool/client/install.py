@@ -142,9 +142,9 @@ def remove(link, args):
     """Nothing of the pool stays on the machine, its jobs' kept outputs included; their record stays with the coordinator."""
     until, name = time.monotonic() + (seconds(args.wait) if args.wait else 0), args.machine
     machine = one(listed(link), name)
-    if machine.get("kind") and (machine.get("permissions") or {}).get("delete"):       # it is the pool's own to delete, with what is on its disk
-        link.call("POST", f"/v1/machines/{name}", {"state": "draining"})
-        return print(f"{name} takes nothing new now. The pool made it, and deletes it once nothing needs what is on it")
+    if (machine.get("cloud") or {}).get("kind"):       # only the pool gives it one; out of the pool the machine would run on, known to nobody
+        raise ClientError(REFUSED, f"the pool made {name}, and deletes it a while after its last job. To have it go sooner: devcloud machines "
+                                   f"{name} --state draining, and once nothing runs there devcloud down {name} --delete")
     if not machine.get("ssh"):
         raise ClientError(REFUSED, f"the pool has no ssh address for {name} to clear it. If it is not there any more: devcloud "
                                    f"machines {name} --state gone")

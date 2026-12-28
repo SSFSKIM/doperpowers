@@ -129,7 +129,7 @@ def parser():
     p.add_argument("--renew", action="store_true", help="give it a new token")
     p.add_argument("--replace", action="store_true", help="put it in the place of the machine of that name, which is gone for good")
     p.add_argument("--wait", type=int, default=60, help="seconds to wait for its first report")
-    p = verb("remove", "take a machine out of the pool and everything of the pool off it (one the pool made it deletes itself)")
+    p = verb("remove", "take a machine out of the pool and everything of the pool off it")
     p.add_argument("machine")
     p.add_argument("--wait", metavar="DURATION", help="for what runs there, or needs its outputs, to end")
     p = verb("up", "switch a machine on, or make one more of a kind, before work asks for it")

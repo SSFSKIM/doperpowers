@@ -143,13 +143,12 @@ class InstallTest(ClientBase):
         self.assertNotIn("blue", self.client("machines")[1] + self.client("top")[1])
         self.assertIn("blue", self.client("machines", "blue")[1])
 
-    def test_a_machine_the_pool_made_is_the_pools_to_delete(self):
+    def test_a_machine_the_pool_made_is_not_let_out_of_its_sight(self):
         self.client("add", "dev@blue.example", "--name", "blue", "--projects", "a/b")
-        self.pool.machines["blue"].update(kind="eng16", permissions={"start": True, "stop": True, "delete": True})
-        self.pool.jobs[7] = {"id": 7, "state": "running", "machine": "blue"}
-        code, out, _ = self.client("remove", "blue")
-        self.assertEqual((code, self.pool.machines["blue"]["state"], (self.base / "config.json").exists()), (0, "draining", True))
-        self.assertIn("deletes it once nothing needs what is on it", out)
+        self.pool.machines["blue"]["cloud"] = {"account": "a", "name": "blue", "place": "here", "kind": "eng16"}
+        code, _, err = self.client("remove", "blue")
+        self.assertEqual((code, self.pool.machines["blue"].get("state", "open"), (self.base / "config.json").exists()), (240, "open", True))
+        self.assertIn("devcloud down blue --delete", err)
 
     def test_a_wait_outlives_the_coordinators_start(self):
         """The machine was left half taken out when the coordinator was replaced in the wait's second hour."""

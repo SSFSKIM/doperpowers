@@ -405,7 +405,8 @@ class Fleet:
                     continue
                 if m["waiting"] and self._one("SELECT 1 FROM due_accounts WHERE account=?", account):
                     continue            # the list comes first: it may be in another place than the copy says
-                every = AGAIN_S if change or m["waiting"] or what == "on" and not power.get("quiet") else 300
+                every = AGAIN_S if change or m["waiting"] or what == "on" and not (
+                    power.get("quiet") and (m["heard"] is None or now - m["heard"] >= QUIET_S)) else 300
                 if now - power.get("looked", 0) >= every - 1:
                     found.append((m["name"], m["config"]["cloud"]["name"], m["config"]["cloud"]["place"]))
             return found
