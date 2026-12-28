@@ -1,5 +1,6 @@
 """The HTTP edge. A held request sleeps on the store's condition, never in a transaction."""
 
+import contextlib
 import functools
 import http.server
 import io
@@ -10,6 +11,7 @@ import re
 import secrets
 import shutil
 import socket
+import subprocess
 import tarfile
 import threading
 import time
@@ -19,6 +21,7 @@ import urllib.parse
 from .. import wire
 from .login import Logins
 from .report import report
+from .fleet import ZIPPED
 from .store import encode, fail
 
 ROOM_GB = 5     # stays free on the coordinator's disk, whatever outputs it is given
@@ -42,6 +45,22 @@ class Server(http.server.ThreadingHTTPServer):
                 self.store.tick()
             except Exception:
                 traceback.print_exc()
+
+
+@contextlib.contextmanager
+def zstd(level, out, really=True):
+    """A file to write to, whose content comes to `out` compressed."""
+    if not really:
+        yield out
+        return
+    with subprocess.Popen(["zstd", "-q", level, "-T1", "-c"], stdin=subprocess.PIPE, stdout=out) as p:
+        try:
+            yield p.stdin
+        except BaseException:
+            p.kill()
+            raise
+    if p.returncode:
+        raise OSError(f"zstd ended with {p.returncode}")
 
 
 @functools.cache
@@ -202,7 +221,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def keep(self, machine, query, size, token):
         """An output of a machine that is about to go, onto this disk."""
         store = self.server.store
-        target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"])
+        zipped = bool(shutil.which("zstd"))
+        target = store.kept_path(number(query["job"]), number(query["attempt"]), query["path"], zipped)
         aside = target.with_name(f"{target.name}.{secrets.token_hex(4)}.part")      # another request may bring the same
         until, tar, mode = float(query["until"]), int(query["tar"]), int(query["mode"], 8)
         server = self.server
@@ -213,17 +233,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             server.promised += size         # counted twice while its bytes arrive, which errs on the safe side
         try:
             target.parent.mkdir(exist_ok=True)
-            with aside.open("wb") as f:
+            with aside.open("wb") as f, zstd("-1", f, zipped) as sink:       # builds take half the room so
                 left = size
                 while left and (piece := self.rfile.read(min(left, 1 << 20))):
-                    f.write(piece)
+                    sink.write(piece)
                     left -= len(piece)
                 if left:
                     self.close_connection = True
                     fail(400, "length", "Request body incomplete.")
-                f.flush()
+            with aside.open("rb") as f:
                 os.fsync(f.fileno())
-            os.replace(aside, target)
+            wire.sync_dir(target.parent)
+            store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar | ZIPPED * zipped, token,
+                       lambda: (os.replace(aside, target), wire.sync_dir(target.parent)))
         except OSError:
             self.close_connection = True
             raise
@@ -231,21 +253,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             aside.unlink(missing_ok=True)
             with server.room:
                 server.promised -= size
-        wire.sync_dir(target.parent)
-        store.keep(machine, number(query["job"]), number(query["attempt"]), query["path"], until, size, f"{mode:o}", tar, token)
         return 200, {}, {}
 
     def kept(self, output):
         row, path = self.server.store.kept_output(output, self.headers.get("X-Ticket", ""))
+        tar, zipped = row["tar"] & 1, row["tar"] & ZIPPED
+        as_it_is = not zipped or "zstd" in self.headers.get("Accept-Encoding", "")
         try:
-            with open(path, "rb") as source:
+            with open(path, "rb") as source, contextlib.nullcontext(source) if as_it_is else subprocess.Popen(
+                    ["zstd", "-dqc"], stdin=source, stdout=subprocess.PIPE) as p:
                 self.send_response(200)
-                self.send_header("Content-Type", "application/x-tar" if row["tar"] else "application/octet-stream")
-                self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size))
-                if not row["tar"]:
+                self.send_header("Content-Type", "application/x-tar" if tar else "application/octet-stream")
+                self.send_header("Content-Length", str(os.fstat(source.fileno()).st_size if as_it_is else row["bytes"]))
+                if zipped and as_it_is:
+                    self.send_header("Content-Encoding", "zstd")
+                if not tar:
                     self.send_header("X-Mode", row["mode"])
                 self.end_headers()
-                shutil.copyfileobj(source, self.wfile)
+                shutil.copyfileobj(source if as_it_is else p.stdout, self.wfile)
+                if not as_it_is and p.wait():
+                    self.close_connection = True        # fewer bytes came than were promised
         except FileNotFoundError:
             fail(410, "gone", "It is not kept any more.")
         except (ConnectionError, TimeoutError):

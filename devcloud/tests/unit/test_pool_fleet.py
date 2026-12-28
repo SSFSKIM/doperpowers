@@ -2,7 +2,9 @@
 
 import http.client
 import json
+import shutil
 import sqlite3
+import subprocess
 import threading
 import unittest
 from unittest import mock
@@ -658,12 +660,17 @@ class Outputs(Fleet):
         parts = urllib.parse.urlsplit(ticket["url"])
         status, headers, data = self.ask("GET", parts.path, **{"X-Ticket": ticket["ticket"]})
         self.assertEqual((status, headers["X-Mode"], len(data)), (200, "755", 3_000_000))
+        if shutil.which("zstd"):
+            self.assertLess(self.store.kept_path(g["job"], 1, "build/a b", shutil.which("zstd")).stat().st_size, 3000)
+            status, headers, data = self.ask("GET", parts.path, **{"X-Ticket": ticket["ticket"], "Accept-Encoding": "zstd"})
+            self.assertEqual((headers["Content-Encoding"], int(headers["Content-Length"])), ("zstd", len(data)))
+            self.assertEqual(subprocess.run(["zstd", "-dqc"], input=data, capture_output=True).stdout, b"x" * 3_000_000)
         self.assertEqual(self.ask("GET", parts.path, **{"X-Ticket": "1.2"})[0], 403)
         self.assertEqual(self.ask("GET", parts.path.replace("a%20b", "..%2F..%2Frecord.sqlite"), **{"X-Ticket": ticket["ticket"]})[0], 403)
         # a consumer takes it from there too, so it waits for no machine but its own
-        self.store.kept_path(g["job"], 1, "build/a b").rename(self.root / "aside")       # as after a restore
+        self.store.kept_path(g["job"], 1, "build/a b", shutil.which("zstd")).rename(self.root / "aside")       # as after a restore
         self.assertEqual(self.store.ticket(g["job"], "build/a b"), "starting")
-        (self.root / "aside").rename(self.store.kept_path(g["job"], 1, "build/a b"))
+        (self.root / "aside").rename(self.store.kept_path(g["job"], 1, "build/a b", shutil.which("zstd")))
         later = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
 
@@ -674,6 +681,28 @@ class Outputs(Fleet):
         self.assertEqual(self.store.job(g["job"])["outputs"], ["tree", "build/a b"])
         self.assertIn("/out/", self.store.ticket(g["job"], "build/a b")["url"])
         self.assertFalse(self.store.ticket(g["job"], "build/a b")["url"].startswith("http://10.0.0.9"))
+
+    def test_a_disk_that_fills_lets_go_of_what_nobody_wants(self):
+        name, g, token, end = self.sent()
+        end |= dict(outputs=["tree"], not_kept={"build/a b": "kept until then"})
+        self.go(10, end)
+        put = f"/v1/runner/output?job={g['job']}&attempt=1&path=tree&mode=755&tar=0&until={self.now + 9e5}"
+        self.assertEqual(self.ask("POST", put, b"x", token)[0], 200)
+        with self.store._tx():
+            self.store._run("UPDATE kept SET until=?", self.now + 9e5)
+            self.store._run("INSERT INTO keeps VALUES(?,?,?)", g["job"], "tree", self.now + 14 * 3600)
+        self.assertEqual(self.store.evicted(1), [])             # too young
+        self.now += 13 * 3600
+        self.assertEqual((self.store.expired(), self.store.evicted(0)), ([], []))
+        needs = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
+        with self.store._tx():
+            self.store._run("DELETE FROM keeps WHERE path!='tree'")
+        self.assertEqual(self.store.evicted(1 << 40), [])       # one is a job's that may run again, somebody asked for the other
+        self.store.cancel(needs)
+        self.assertEqual(self.store.evicted(1 << 40), [(g["job"], "build/a b")])
+        self.now += 2 * 3600
+        self.assertEqual(self.store.evicted(1 << 40), [(g["job"], "tree")])
+        self.assertEqual((len(list(self.store.gone.iterdir())), any((self.store.kept / f"{g['job']}-1").iterdir())), (2, False))
 
     def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):
         name, g, token, end = self.sent()
