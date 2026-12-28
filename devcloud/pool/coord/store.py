@@ -21,6 +21,7 @@ from functools import partial
 
 from .. import wire
 from . import fleet
+from .cache import leave
 from .fleet import encode, fail
 from .plan import eligible, plan
 from .plan_api import Decision, History, Job, Machine
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS attempts(
  job INTEGER, attempt INTEGER, machine TEXT, incarnation TEXT, generation INTEGER, granted REAL,
  grant_body JSON, state TEXT, report JSON, use JSON, end JSON, PRIMARY KEY(job, attempt));
 CREATE INDEX IF NOT EXISTS owned ON attempts(machine, state);
+CREATE INDEX IF NOT EXISTS begun ON attempts(machine, granted);
 CREATE TABLE IF NOT EXISTS keeps(job INTEGER, path TEXT, until REAL, PRIMARY KEY(job, path));
 CREATE TABLE IF NOT EXISTS projects(project TEXT PRIMARY KEY, pool_toml TEXT);
 CREATE TABLE IF NOT EXISTS first_windows(project TEXT, until REAL, why TEXT, by TEXT);
@@ -64,6 +66,10 @@ CREATE TABLE IF NOT EXISTS samples(machine TEXT, minute INTEGER, sample JSON, PR
 _CURRENT = """SELECT j.*, a.machine, a.granted, a.generation, a.grant_body, a.report, a.use, a.end,
  a.state AS phase, m.heard FROM jobs j LEFT JOIN attempts a ON j.id=a.job AND j.attempt=a.attempt
  AND j.state!='queued' LEFT JOIN machines m ON m.name=a.machine """
+# Outputs that somebody asked to have kept, where they are or will be. Read at every wait of every machine: in one go, and CROSS, which
+# has SQLite begin with the few that are kept: by itself it began with all that ever ran on the machine.
+_KEPT_FOR = ("FROM keeps k CROSS JOIN jobs j ON j.id=coalesce((SELECT job FROM aliases WHERE id=k.job),k.job) "
+             "CROSS JOIN attempts a ON a.job=j.id AND a.attempt=j.attempt AND j.state!='queued' WHERE k.until>? AND NOT EXISTS(SELECT 1 FROM json_each(a.report,'$.not_kept') WHERE key=k.path) ")
 _LIVE = "j.state IN ('queued','granted','running')"
 _ACTIVE = "j.state IN ('granted','running')"
 
@@ -72,6 +78,12 @@ sqlite3.register_converter("JSON", json.loads)
 
 def reason(kind, text, machine=None, holders=()):
     return dict(kind=kind, text=text, machine=machine, holders=list(holders), until=None)
+
+
+def _known_of(attempt):
+    """What the queue goes by, of an attempt."""
+    r, u = attempt and attempt["report"] or {}, attempt and attempt["use"] or {}
+    return attempt and (attempt["state"], r.get("outputs"), r.get("not_kept"), u.get("kept_gb"), u.get("kept_gpu_gb"))
 
 
 def reachable(heard, now):
@@ -168,15 +180,20 @@ def check_report(body):
 
 
 LOG_PIECE = 1 << 20
+CACHE_S = 14 * 86400         # how long a job may read and write what jobs compiled: longer than one runs
+SAID_S = 300                 # a wait whose kind stays the same is written down so often, however its holders change
+DECISIONS_S = 14 * 86400     # how long what was decided is known
 AWAY = ("out", "gone")       # a machine that is taken out for a time, and one that is not there any more
 
 
 class Store(fleet.Fleet):
-    CURRENT, ACTIVE = _CURRENT, _ACTIVE
+    CURRENT, ACTIVE, DECISIONS_S = _CURRENT, _ACTIVE, DECISIONS_S
 
     def __init__(self, path, planner=None, clock=time.time):
         self.planner, self.clock = planner or plan, clock
-        self.changed = threading.Condition()
+        lock = threading.RLock()
+        self.changed, self.logged = threading.Condition(lock), threading.Condition(lock)     # who waits for a machine's word, and who follows a job
+        self.tell, self.said = (), {}
         self.copying, self.copies = threading.Lock(), {}
         self.path = pathlib.Path(path)
         self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -198,6 +215,7 @@ class Store(fleet.Fleet):
         self.kept = self.path / "kept"
         self.kept.mkdir(exist_ok=True)
         self.url = None         # where the outputs kept here are served
+        self.cache = None       # and what jobs compiled, by cache.py
         self.login_ca = None    # whose logins the machines let in (login.py)
         with self._tx():
             disk = self.path / "disk_id"
@@ -215,11 +233,12 @@ class Store(fleet.Fleet):
     @contextmanager
     def _tx(self, write=True):
         with self.changed:
+            self.tell = (self.changed, self.logged) if write else ()        # less, where the body knows better: each wakes a hundred that ask anew
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 yield
-            if write:
-                self.changed.notify_all()
+            for waiting in self.tell:
+                waiting.notify_all()
 
     def _run(self, sql, *args):
         return self.db.execute(sql, args)
@@ -365,9 +384,15 @@ class Store(fleet.Fleet):
         if unknown:
             job["state"] = "unknown"
         job.update(first=s["project"] in windows, began=r.get("began"), doing=r.get("doing", ""),
-                   use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []),
+                   use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []) + self._held_here(row, r, now),
                    rerun_of_unknown_end=bool(row["reruns"]), reruns=row["reruns"], unknown=unknown)
         return job
+
+    def _held_here(self, row, report, now):
+        """Its outputs that its machine has sent here to have room, and has no more."""
+        gone = report.get("not_kept") or {}
+        return [r[0] for r in self._run("SELECT path FROM kept WHERE job=? AND attempt=? AND until>? ORDER BY path", row["id"], row["attempt"], now)
+                if r[0] in gone] if gone else []
 
     def _job(self, job):
         now = self.clock()
@@ -610,6 +635,13 @@ class Store(fleet.Fleet):
         for job, in list(self._run("SELECT id FROM jobs WHERE state='queued' AND cancelled")):
             self._finish(job, "cancelled", "Cancelled before launch.")
 
+    def cache_key(self):
+        with self._tx(False):
+            return self._cache_key()
+
+    def _cache_key(self):
+        return hmac.digest(self._meta()["signing_key"].encode(), b"cache", "sha256").hex()
+
     def _signature(self, machine, grant):
         data = encode([machine, grant]).encode()
         return hmac.digest(self._meta()["signing_key"].encode(), data, "sha256").hex()
@@ -702,7 +734,7 @@ class Store(fleet.Fleet):
             if row["cancelled"] and state == "lost":
                 state = "cancelled"
             self._finish(row["id"], state, end["why"] if state != "finished" else "", end["ended"])
-        if end["why"] == "exit":
+        if end["why"] in ("exit", "limit"):
             s, u = row["submission"], attempt["report"]["peak"]
             seconds = max(.001, end["ended"] - end["began"])
             self._run("INSERT OR IGNORE INTO use_history VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -777,7 +809,7 @@ class Store(fleet.Fleet):
             check_report(body)
             if changed and m["incarnation"]:
                 self._run("INSERT INTO retired VALUES(?,?)", machine, m["incarnation"])
-            now = self.clock()
+            now, was, moved = self.clock(), self._standing(m), changed
             self._run("UPDATE machines SET incarnation=?,seq=?,heard=?,facts=?,load=?,workspaces=?,waiting=0 "
                       "WHERE name=?", inc, seq, now, encode(body["facts"]), encode(body["now"]),
                       encode(body["workspaces"]), machine)
@@ -791,14 +823,16 @@ class Store(fleet.Fleet):
                     # A keep for an attempt already forgotten: not an end or an acknowledgement.
                     a = self._attempt(machine, job, n)
                     if a and a["state"] == "ended":
-                        r = a["report"]
+                        moved, r = True, a["report"]
                         r.setdefault("not_kept", {}).update(item["not_kept"])
                         r["outputs"] = [path for path in r.get("outputs", []) if path not in r["not_kept"]]
                         self._run("UPDATE attempts SET report=? WHERE job=? AND attempt=?", encode(r), job, n)
                     continue
+                before = _known_of(self._attempt(machine, job, n))
                 self._observe(machine, item, full)
                 seen.add((job, n))
                 a = self._attempt(machine, job, n)
+                moved |= _known_of(a) != before
                 if not a:
                     if item["state"] == "refused" and not item.get("grant"):     # of a grant this record never made
                         reply["acked"].append([job, n])
@@ -818,8 +852,16 @@ class Store(fleet.Fleet):
                             self._refused(row)
                         else:
                             self._again(row, "The machine restarted without the running attempt")
-            self._plan()
+            # Every machine says every few seconds how loaded it is: tick() goes by that. To plan at each such word, and to wake all who wait,
+            # was all that this process did (18 machines, 200 jobs).
+            if moved or self._standing(self._machine(machine)) != was:
+                self._plan()
+            else:
+                self.tell = ()
             return reply
+
+    def _standing(self, m):
+        return m["config"], m["facts"], m["power"], m["waiting"], (m["load"] or {}).get("open"), m["heard"] is not None and reachable(m["heard"], self.clock())
 
     def _workspace(self, row):
         """Only the actual owner of an idle workspace may name its previous contents."""
@@ -830,7 +872,7 @@ class Store(fleet.Fleet):
 
     def _ticket(self, row, path):
         job, n, machine = row["id"], row["attempt"], row["machine"]
-        expires = int(self.clock()) + 600
+        expires = int(self.clock()) + wire.TICKET_S
         self._run("INSERT OR REPLACE INTO keeps VALUES(?,?,?)", job, path, expires)
         if row["state"] not in wire.FINAL:
             return None
@@ -902,19 +944,16 @@ class Store(fleet.Fleet):
     def _holds(self):
         """A queued continuation and a requested copy both claim the workspace until it is safe to reuse."""
         pending = {}
-        for k in self._run("SELECT * FROM keeps WHERE until>?", self.clock()):
-            row = self._row(k["job"])
-            report = row["report"] or {}
-            if k["path"] not in report.get("outputs", []) and k["path"] not in report.get("not_kept", {}):
-                if ws := self._workspace(row):
-                    pending[row["machine"], ws] = None
-        for r in self._run("SELECT submission FROM jobs WHERE state='queued'"):
-            if prev := r["submission"].get("in"):
-                row = self._row(prev)
-                if ws := self._workspace(row):
-                    # Reserved for a continuation, not any particular one. The planner
-                    # chooses among them by the same priority as other jobs.
-                    pending.setdefault((row["machine"], ws), "continuation")
+        for r in self._run("SELECT DISTINCT j.id,j.attempt,a.machine " + _KEPT_FOR +
+                           "AND NOT EXISTS(SELECT 1 FROM json_each(a.report,'$.outputs') WHERE value=k.path)", self.clock()):
+            if ws := self._workspace(r):
+                pending[r["machine"], ws] = None
+        for (prev,) in self._run("SELECT DISTINCT json_extract(submission,'$.in') FROM jobs WHERE state='queued' AND json_extract(submission,'$.in') IS NOT NULL"):
+            row = self._row(prev)
+            if ws := self._workspace(row):
+                # Reserved for a continuation, not any particular one. The planner
+                # chooses among them by the same priority as other jobs.
+                pending.setdefault((row["machine"], ws), "continuation")
         return pending
 
     def wait(self, machine, incarnation, token=None):
@@ -938,10 +977,8 @@ class Store(fleet.Fleet):
                     "a.state IN ('granted','preparing','running') AND j.attempt>a.attempt", machine)]
                 if leave := self._leave_word(m):
                     reply["leave"] = leave
-                for key in self._run("SELECT * FROM keeps WHERE until>?", self.clock()):
-                    row = self._row(key["job"])
-                    if row["machine"] == machine and key["path"] not in (row["report"] or {}).get("not_kept", {}):
-                        reply["keep"].append(dict(job=row["id"], attempt=row["attempt"], path=key["path"]))
+                reply["keep"] = [dict(r) for r in self._run(
+                    "SELECT DISTINCT j.id AS job,j.attempt,k.path " + _KEPT_FOR + "AND a.machine=? ORDER BY j.id,k.path", self.clock(), machine)]
                 reserved = {ws for host, ws in self._holds() if host == machine}
                 reserved.update(r["grant_body"]["workspace"] for r in self._run(
                     _CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine) if r["submission"].get("in"))
@@ -1003,10 +1040,14 @@ class Store(fleet.Fleet):
 
     def _decision(self, d):
         self._run("INSERT INTO decisions VALUES(?,?,?)", self.clock(), d.job, encode(dataclasses.asdict(d)))
+        self.said[d.job] = self.clock()
+        if d.machine:
+            self.said.pop(d.job)
 
     def _hold(self, row, d):
         why, old = d.reason, row["reason"]
-        if not old or any(why[k] != old[k] for k in ("kind", "machine", "holders")):
+        if not old or why["kind"] != old["kind"] or self.clock() - self.said.get(d.job, 0) >= SAID_S and (
+                any(why[k] != old[k] for k in ("machine", "holders"))):
             self._decision(d)
         self._run("UPDATE jobs SET reason=?,estimate=? WHERE id=? AND state='queued'",
                   encode(why), encode(dict(start=why.get("until"), end=d.finish)), d.job)
@@ -1021,9 +1062,18 @@ class Store(fleet.Fleet):
             workspaces = [dict(w, busy=True) if held.get((m["name"], w["id"]), 0) is None else w
                           for w in m["workspaces"] or []]
             yield Machine(m["name"], facts, m["load"] or {}, projects, cfg["state"],
-                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]),
+                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]), emptied=self._emptied(m["name"]),
                           reserved={ws for host, ws in held if host == m["name"]}, ready=ready, away=away,
                           goes=bool(cfg.get("cloud") and (cfg["permissions"].get("stop") or cfg["permissions"].get("delete"))))
+
+    def _emptied(self, machine):
+        since = 0
+        for granted, alone in self._run("SELECT a.granted,json_extract(j.submission,'$.needs.alone') FROM attempts a JOIN jobs j ON j.id=a.job "
+                                        "WHERE a.machine=? ORDER BY a.granted DESC,a.rowid DESC", machine):
+            if not alone:
+                break
+            since = granted
+        return since
 
     def tick(self):
         with self._tx():
@@ -1045,7 +1095,7 @@ class Store(fleet.Fleet):
             s = r["submission"]
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
-                    (r["report"] or {}).get("began"), r["use"] or {}, reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
+                    (r["report"] or {}).get("began"), r["use"] or {}, head=r["head"], reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
                     full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]))      # not to be started twice, or was
             if r["state"] == "queued":
                 if r["attempt"] and (why := self._failures(j, now)):
@@ -1072,6 +1122,8 @@ class Store(fleet.Fleet):
             if d.job not in queue:
                 continue
             j = queue.pop(d.job)
+            if d.head and j.head is None:
+                self._run("UPDATE jobs SET head=? WHERE id=?", now, j.id)
             row = self._row(j.id)
             if row["state"] != "queued":
                 continue
@@ -1092,6 +1144,9 @@ class Store(fleet.Fleet):
                              workspace=d.workspace, gpu=d.gpu, reserve_gb=d.reserve_gb, reserve_gpu_gb=d.reserve_gpu_gb, submitted=row["submitted"], granted=now)
                 if known := self._one("SELECT pool_toml FROM projects WHERE project=?", row["submission"]["project"]):
                     grant["pool_toml"] = known["pool_toml"]
+                if self.cache:
+                    project = row["submission"]["project"]
+                    grant["cache"] = dict(url=f"{self.cache}/{project}", token=leave(self._cache_key(), project, int(now) + CACHE_S))
                 if s_in := row["submission"].get("in"):
                     canonical = self._row(s_in)["id"]
                     if canonical != s_in:
@@ -1116,6 +1171,7 @@ class Store(fleet.Fleet):
             if at > size:
                 fail(409, "gap", "A piece of the log is missing.", at=size)
             data = data[size - at:]
+            self.tell = (self.logged,)
             if data:
                 with open(self.logs / f"{job}-{n}", "ab") as f:
                     f.write(data)

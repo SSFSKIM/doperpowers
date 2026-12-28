@@ -34,11 +34,14 @@ import sys
 import tempfile
 import time
 import traceback
+import types
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]  # the checkout under test, served as example/doperpowers
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent / "boot")]
 import check_image  # noqa: E402
+from driver import hostctl  # noqa: E402
+from driver.errors import DriverError  # noqa: E402
 
 IMAGE = sys.argv[1] if len(sys.argv) > 1 else "devcloud-test"
 USER, UID, HOME = "dev", "1001", "/Users/dev"
@@ -60,10 +63,10 @@ failures = []
 
 
 def cleanup():
-    for container in (HOST, FX, VM, SEATED, ADOPTED, SPOT, OWNED):
+    for container in (HOST, FX, VM, SEATED, ADOPTED, SPOT, OWNED, MOVES, LAPTOP):
         subprocess.run(["docker", "rm", "-f", container], capture_output=True)
     subprocess.run(["docker", "rmi", "-f", SYSTEMD_IMAGE, PLANTED, BROKEN_DPKG], capture_output=True)
-    subprocess.run(["docker", "network", "rm", NET], capture_output=True)
+    subprocess.run(["docker", "network", "rm", NET, TAILNET], capture_output=True)
     subprocess.run(["rm", "-rf", str(TMP)])
 
 
@@ -644,7 +647,7 @@ VM = f"{TAG}-vm"
 # points the boot and the jobs at the stand-ins.
 SYSTEMD_DOCKERFILE = f"""
 FROM {IMAGE}
-RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus libpam-systemd \\
+RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus libpam-systemd openssh-server \\
  && rm -rf /var/lib/apt/lists/* && systemctl enable devcloud-boot.service \\
  && for unit in devcloud-boot devcloud-pull-config devcloud-refresh-secrets devcloud-refresh-mirrors \\
                 devcloud-lease devcloud-enroll; do \\
@@ -988,6 +991,7 @@ ADOPTED = f"{TAG}-adopted"
 SEATED = f"{TAG}-seated"
 SPOT = f"{TAG}-spot"
 OWNED = f"{TAG}-owned"
+MOVES, LAPTOP, TAILNET = f"{TAG}-moves", f"{TAG}-laptop", f"{TAG}-tailnet"
 MARKETPLACE_COPY = "/var/lib/devcloud/marketplaces/doperpowers"
 
 
@@ -1114,6 +1118,86 @@ def owner_program():
     tick = sh(OWNED, f"{STAND_INS} devcloud lease tick", check_rc=False)
     check(tick.returncode == 0, f"devcloud lease tick exited {tick.returncode} after the handover: {tick.stderr[-800:]}")
     docker("rm", "-f", OWNED)
+
+
+@case("a host that sessions move to reaches the person's Mac by ssh with a key of its own, from the tailnet alone, until its "
+      "line there goes (driver/macs.py)", "systemd")
+def sessions_move_to_and_from():
+    # Addresses of Tailscale's range stand in for the tailnet, and a container with an sshd for the Mac.
+    docker("network", "create", "--subnet", "100.64.77.0/24", TAILNET)
+    docker("run", "-d", "--name", LAPTOP, "--network", TAILNET, "--network-alias", "laptop.tailnet", "--entrypoint", "sh",
+           SYSTEMD_IMAGE, "-c", f"usermod -p '*' {USER}; mkdir -p /run/sshd; exec /usr/sbin/sshd -D -e -o UsePAM=no")
+    docker("network", "connect", "--alias", "laptop.public", NET, LAPTOP)
+    macs = (f'[[mac]]\nnames = ["laptop", "book"]\naddress = "laptop.tailnet"\n'
+            f'host_key = "{out(LAPTOP, "cat /etc/ssh/ssh_host_ed25519_key.pub").strip()}"\n')
+    settings = json.loads((HERE / "fixtures/config/settings.json").read_text())
+    settings["env"] = {**settings.get("env", {}), "CLAUDE_CODE_SHELL": "/opt/homebrew/bin/bash"}
+    docker("exec", "-i", FX, "sh", "-c", "cat > /tmp/macs.toml", input=macs)
+    docker("exec", "-i", FX, "sh", "-c", "cat > /tmp/settings.json", input=json.dumps(settings))
+    sh(FX, "cd /srv/work && git checkout -qb moves && cp /tmp/macs.toml devcloud/ && cp /tmp/settings.json . && git add -A "
+           "&& git commit -qm macs && git push -q origin moves && git checkout -q main")
+    name = "dc-moves-0a1b"
+    desc = descriptor(name, branch="moves", extra=f"DEVCLOUD_MOVES={'0a' * 16}\n")
+    desc.write_text(desc.read_text().replace("KIND=container", "KIND=vm").replace("ROLE=sandbox", "ROLE=persistent")
+                    .replace("TAILSCALE=host", "TAILSCALE=none"))
+    docker("create", "--name", MOVES, "--hostname", name, "--network", NET, "--privileged",
+           "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/run/lock",
+           "-v", f"{desc}:/etc/devcloud/boot.env:ro", SYSTEMD_IMAGE)
+    docker("network", "connect", TAILNET, MOVES)
+    docker("start", MOVES)
+    end = time.monotonic() + 300
+    while (state := sh(MOVES, "systemctl is-active devcloud-boot.service", check_rc=False).stdout.strip()) != "active":
+        check(state != "failed" and time.monotonic() < end, f"devcloud-boot.service is {state}: " + sh(
+            MOVES, "cat /var/lib/devcloud/status.json; journalctl -u devcloud-boot --no-pager -n 40",
+            check_rc=False).stdout[-2500:])
+        time.sleep(2)
+    detail = steps(MOVES)["home"]["detail"]
+    check("the Macs laptop by ssh with this host's own key" in detail, detail)
+    managed = json.loads(out(MOVES, "cat /etc/claude-code/managed-settings.json"))
+    check(managed["env"]["CLAUDE_CODE_SHELL"] == "/usr/bin/bash", f"the shell is {managed['env'].get('CLAUDE_CODE_SHELL')}")
+    check(out(MOVES, "readlink /private/tmp").strip() == "/tmp", "/private/tmp does not lead to /tmp")
+    key = f"{HOME}/.ssh/devcloud_macs"
+    check(out(MOVES, f"stat -c '%a %U' {key}").split() == ["600", USER], "the key's mode and owner")
+    check(key in out(MOVES, "cat /var/lib/devcloud/credentials.ledger").split(), "the key is not in the ledger")
+
+    def ssh(target, *options):
+        return sh(MOVES, f"ssh -o BatchMode=yes -o ConnectTimeout=10 {' '.join(options)} {target} hostname", user=USER, check_rc=False)
+
+    # As the driver asks the host, over a stand-in for its ssh.
+    ask = types.SimpleNamespace(user=lambda: USER, remote=types.SimpleNamespace(
+        run=lambda target, alias, command, user="root", **_: (lambda r: types.SimpleNamespace(
+            code=r.returncode, out=r.stdout, err=r.stderr))(sh(MOVES, command, user=user, check_rc=False))))
+    host = hostctl.Host(name, "alias", None)
+    given = hostctl.macs_key(ask, host, "0a" * 16)
+    check(given == out(MOVES, f"ssh-keygen -y -f {key}").split()[1], "the key the driver reads is not the host's own")
+    try:
+        hostctl.macs_key(ask, host, "0b" * 16)
+        check(False, "a machine with another word gave a key")
+    except DriverError:
+        pass
+
+    def at_laptop(*args):
+        program = (REPO / "devcloud" / "driver" / "authorized.py").read_text()
+        done = docker("exec", "-i", "-u", USER, "-e", f"HOME={HOME}", LAPTOP, "python3", "-I", "-", *args, input=program)
+        return json.loads(done.stdout)["hosts"]
+    shut = ssh("laptop")
+    check(shut.returncode == 255 and "Permission denied" in shut.stderr, f"before its line: {shut.stderr.strip()}")
+    check(at_laptop("add", f"{name}@main.77", given) == [f"{name}@main.77"], "the line was not put")
+    check(hostctl.no_way_to(ask, host, "laptop") == "", "the driver finds no way from the host to the laptop")
+    laptop = out(LAPTOP, "hostname").strip()
+    for target in ("laptop", "book", "laptop.tailnet"):
+        done = ssh(target)
+        check(done.returncode == 0 and done.stdout.strip() == laptop, f"ssh {target}: {done.stderr.strip()}")
+    # The same key, known host and account, but not from an address of the tailnet.
+    public = ssh("laptop.public", f"-i {key}", "-o HostKeyAlias=devcloud-mac-laptop",
+                 "-o GlobalKnownHostsFile=/etc/devcloud/known_macs")
+    check(public.returncode == 255 and "Permission denied" in public.stderr, f"from outside the tailnet: {public.stderr.strip()}")
+    check(at_laptop("drop", f"{name}@main.77") == [], "the line stayed")
+    check("Permission denied" in hostctl.no_way_to(ask, host, "laptop"), "the host still gets in without its line")
+    # The host that nobody asked this for, from the first case of this group.
+    for path in ("/private", key, "/etc/ssh/ssh_config.d/10-devcloud-macs.conf"):
+        check(sh(VM, f"test -e {path}", check_rc=False).returncode != 0, f"{path} is on a host that sessions do not move to")
+    docker("rm", "-f", MOVES, LAPTOP)
 
 
 @case("plugins seated outside the guard: the bridge runs and the guard scrubs from the first session (the driver's §10)", "one-shot")

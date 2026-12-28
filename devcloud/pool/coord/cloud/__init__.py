@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-KINDS = ("quota", "unavailable", "limit", "invalid")
+KINDS = ("quota", "unavailable", "limit", "invalid", "unpaid")     # unpaid: the account's billing is off, and nothing starts at all
 CALL_S = 50             # what a call may take before it says that it doesn't know; one more request may be on its way then
 REQUEST_S = 20          # and one request of it
 KEEP_PRICES_S = 86400

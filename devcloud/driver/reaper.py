@@ -28,7 +28,7 @@ import sys
 
 from devcloudlib import maws_host
 
-from . import caps, compose, hostctl, images as images_mod, tailnet
+from . import caps, compose, hostctl, images as images_mod, macs, tailnet
 from .errors import FAILED, DriverError, NotOwned, Spent
 
 GRACE = 15 * 60                 # past the label's lease before anything is done
@@ -193,8 +193,9 @@ def _delete(ctx, entry, reason, left_desk, decided=True, bounded=False):
                       decided_state=vm["state"] if decided else None):
         return False
     nodes = tailnet.remove(ctx, vm["name"]) if vm["labels"].get("devcloud") == "vm" else ""
+    keys = macs.forget(ctx, entry, bounded)
     log(ctx, f"deleted {vm['name']} ({entry.account.name}, id {vm['id']}): {reason}" + desk_note(ctx, vm, left_desk)
-        + nodes, bounded)
+        + nodes + keys, bounded)
     return True
 
 
@@ -285,6 +286,13 @@ def _run(ctx, bounded):
         except DriverError as error:
             ctx.warn(f"devcloud vm reap: account {account.name} images: {error}")
             failed = True
+    try:
+        macs.tidy(ctx, {macs.line(e) for e in survivors}, bounded, lambda said: log(ctx, said, bounded))
+    except Spent:
+        raise
+    except (DriverError, OSError) as error:
+        ctx.warn(f"devcloud vm reap: the hosts' keys on the Macs: {error}")
+        failed = True
     if not bounded:
         young, old = excess([dict(e.vm, _entry=e) for e in survivors], ctx.profile.caps.unconfirmed, ctx.clock())
         if old:

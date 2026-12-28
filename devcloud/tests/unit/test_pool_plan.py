@@ -259,6 +259,32 @@ class Placement(unittest.TestCase):
         runs = [History("p", "x", s, "a", 1, 1) for s in (10, 20, 60)]
         self.assertEqual(self.decide(jobs, [a, b], runs)[2].machine, "a")
 
+    def test_a_new_name_is_expected_to_take_what_its_like_take(self):
+        """On a card or not; and a run that failed at once says nothing of the next."""
+        runs = [History("p", f"b{s}", s, "a", 1, 1) for s in (900, 1000, 1100)] + [
+            History("p", f"g{s}", s, "a", 1, 1, asked_gpu_gb=2) for s in (90, 100, 110)]
+        failed = History("p", "again", 1, "a", 1, 1, exit=1)
+        for name, card, took in (("new", 0, 1000), ("new", 2, 100), ("again", 0, 1000), ("again", 2, 100)):
+            d = self.decide([job(1, gpu_gb=card, seconds=7200, name=name)], [host(cards=[12])], runs + [failed] * (name == "again"))
+            self.assertAlmostEqual(d[1].finish - NOW, took, delta=15)
+
+    def test_of_several_at_once_the_last_ends_later_than_any_one_is_expected_to(self):
+        runs = [History("p", "same", 100 * n, "a", 1, 1) for n in range(1, 9)]
+        for n, until in ((1, 450), (2, 600), (4, 700), (8, 800)):
+            jobs = [active(job(i, seconds=None, name="same"), elapsed=0) for i in range(n)] + [job(20, alone=True)]
+            self.assertEqual(self.decide(jobs, [host(cores=16, gb=40)], runs)[20].reason["until"] - NOW, until)
+        jobs[0].submission["needs"]["cores"] = 16       # what waits for one of them is told when that one ends
+        self.assertEqual(self.decide([*jobs[:3], job(20, cores=16)], [host(cores=24, gb=40)], runs)[20].reason["until"] - NOW, 450)
+
+    def test_a_job_for_which_a_machine_has_long_been_kept_free_waits_for_nothing_that_may_outlast_its_turn(self):
+        history = [History("p", "known", 100, "a", 1, 1)]
+        for head, there in ((None, "a"), (NOW - 900, "a"), (NOW - 3000, None)):
+            jobs = [active(job(1, seconds=400), elapsed=100), job(2, alone=True, age=9000), job(3, seconds=600, name="known"), job(4, seconds=200)]
+            jobs[1].head = head
+            d = self.decide(jobs, None, history)
+            self.assertEqual((d[3].machine, d[4].machine), (there, "a"))
+            self.assertEqual([d[n].head for n in (2, 3, 4)], [True, False, False])
+
     def test_what_is_kept_is_what_the_runs_before_used(self):
         m = host(cores=16, gb=36)           # 32 for jobs
         jobs = [job(2, cores=8, gb=24, name="known"), job(3, cores=8, gb=24, name="known")]
@@ -298,8 +324,13 @@ class Placement(unittest.TestCase):
 
     def test_exclusive_jobs_follow_each_other_once_the_machine_is_empty(self):
         jobs = [active(job(1, alone=True, seconds=60), elapsed=30), job(2, age=300, seconds=400), job(3, alone=True, age=100), job(4, alone=True, age=10)]
-        d = self.decide(jobs)
+        m = host()
+        m.emptied = NOW - 30
+        d = self.decide(jobs, [m])
         self.assertEqual([d[i].reason["holders"] for i in (3, 2, 4)], [[1], [3], [2]])
+        d = self.decide(jobs[1:], [m])      # and when the first has ended
+        self.assertEqual([d[i].machine for i in (3, 2, 4)], ["a", None, None])
+        self.assertEqual(self.decide(jobs[1:], [host()])[2].machine, "a")
 
     def test_background_work_holds_no_machine_that_could_go(self):
         m, fixed = host(), host("fixed")

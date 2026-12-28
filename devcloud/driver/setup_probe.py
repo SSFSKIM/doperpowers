@@ -74,6 +74,10 @@ def settings():
         out.setdefault("extraKnownMarketplaces", {}).update(markets)
     # `env` values may be anything; the plugins' own state is the session's to say.
     out.pop("enabledPlugins", None)
+    # The same shell is at another path on a host, which its boot says in its managed settings.
+    env = out.get("env") or {}
+    if isinstance(env.get("CLAUDE_CODE_SHELL"), str):
+        env["CLAUDE_CODE_SHELL"] = os.path.basename(env["CLAUDE_CODE_SHELL"])
     return {f"setting {name}": digest(value) if name.startswith("env.") else shown(name, value)
             for name, value in flat(out)}
 

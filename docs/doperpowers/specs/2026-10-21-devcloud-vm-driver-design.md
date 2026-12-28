@@ -1693,6 +1693,7 @@ provider):
     devcloud-confirmed=1                     # created with --confirmed; not counted toward the count cap
     devcloud-enroll=key|code                 # how the VM enrolls at the desk; absent: it does not
     devcloud-held=1                          # its departure is held on a failed ship (§4.3)
+    devcloud-macs=1                          # its key is on the person's Macs, or about to be: `up --enroll` sets it once the host gave the key, not in the create (driver/macs.py)
     devcloud-bake=failed-<step>              # a builder whose bake failed (M4)
     devcloud-test=<run id>                   # live test runs and provider test (DEVCLOUD_TEST_RUN=<id> adds it to up's labels)
     devcloud=sshkey                          # a driver key the driver registered with a provider that needs one at create (Hetzner); the reaper ignores it

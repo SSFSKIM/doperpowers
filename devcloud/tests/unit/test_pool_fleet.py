@@ -181,6 +181,26 @@ class Life(Fleet):
         self.go(1200)
         self.assertEqual((self.cloud.machines, [m["state"] for m in self.store.machines()]), ({}, ["gone", "gone"]))
 
+    def test_where_nobody_pays_none_is_let_go_since_none_would_come_back(self):
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now)
+        name, g = self.brought_up()
+        self.assertFalse(list(self.store._run("SELECT * FROM unpaid")))         # since one started
+        self.cloud.create = mock.Mock(side_effect=No("unpaid", "no billing"))
+        more = self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(30, attempt(g))
+        self.assertTrue(self.cloud.create.called)
+        self.store.cancel(more)
+        self.go(10, ended(g))
+        self.go(1200)
+        self.assertEqual(self.machine()["power"]["is"], "on")
+        self.now += 6 * 3600
+        self.go(100)
+        leave = self.wait(name)["leave"]
+        self.store._run("INSERT OR REPLACE INTO unpaid VALUES('p',?)", self.now)        # a refusal comes while it hands over
+        self.go(5, leaving=dict(change=leave["change"], ok=True, kept_until=None))
+        self.go(60)
+        self.assertEqual((self.machine()["power"]["is"], self.cloud.machines[name].power), ("on", "on"))
+
     def test_somebody_connected_or_work_from_outside_keeps_it(self):
         name, g = self.brought_up()
         self.go(10, ended(g))
@@ -646,6 +666,14 @@ class Outputs(Fleet):
         (self.root / "aside").rename(self.store.kept_path(g["job"], 1, "build/a b"))
         later = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         self.assertNotEqual(self.store.job(later)["reason"]["kind"], "input")
+
+    def test_an_output_that_its_machine_sent_away_for_room_comes_from_the_coordinator(self):
+        name, g, token, end = self.sent()
+        end |= dict(outputs=["tree"], not_kept={"build/a b": "kept until then", "none": "there was no such path"})
+        self.go(10, end)
+        self.assertEqual(self.store.job(g["job"])["outputs"], ["tree", "build/a b"])
+        self.assertIn("/out/", self.store.ticket(g["job"], "build/a b")["url"])
+        self.assertFalse(self.store.ticket(g["job"], "build/a b")["url"].startswith("http://10.0.0.9"))
 
     def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):
         name, g, token, end = self.sent()

@@ -71,6 +71,10 @@ person.
 
 ## Putting work on it
 
+A host made with `--enroll` can open a shell on the person's Macs until it is
+deleted (`ssh <mac>` there works as between the Macs, and a session moved to it
+can move back): run nothing on it that you would not run on a Mac.
+
 Host provisioning and thread spawning are separate steps: create and
 enroll the VM with `devcloud vm up --enroll` first, then spawn a thread
 on it with `SpawnThread({ host: "<name>", prompt: "...", cwd: "..." })`

@@ -23,7 +23,7 @@ OPTIONAL = ("DEVCLOUD_TS_SECRET", "DEVCLOUD_TS_AUTHKEY_FILE", "DEVCLOUD_CONFIG_B
             "DEVCLOUD_EXPIRES", "DEVCLOUD_CREATOR", "DEVCLOUD_INBOUND", "DEVCLOUD_ADOPTED",
             "DEVCLOUD_SPOT", "DEVCLOUD_MAWS_SECRET", "DEVCLOUD_MAWS_DELEGATION_ID",
             "DEVCLOUD_CREATED", "DEVCLOUD_HOURLY_PRICE", "DEVCLOUD_CURRENCY", "DEVCLOUD_CREATOR_PROJECT",
-            "DEVCLOUD_TIMEZONE")
+            "DEVCLOUD_TIMEZONE", "DEVCLOUD_MOVES")
 
 _HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 _PROJECT = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?(?:@\S+)?\Z")
@@ -38,6 +38,7 @@ _ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}\Z")
 _UNIX = re.compile(r"[0-9]{1,12}\Z")
 # A delegation's id in the org state (RL5): public, so the descriptor carries the value.
 _DELEGATION_ID = re.compile(r"[0-9a-f]{32}\Z")
+_MOVES = re.compile(r"[0-9a-f]{32}\Z")
 
 
 class DescriptorError(ValueError):
@@ -73,6 +74,8 @@ class Descriptor:
     currency: str | None = None
     creator_project: str | None = None   # that thread's project, by name or id: where a notice goes on to
     timezone: str | None = None      # the zone of the Mac that made it, before the profile's TZ
+    moves: str | None = None         # sessions move to it and back, so it reaches the person's Macs (macs.py): a word
+                                     # drawn for this machine, by which the driver knows whose key it reads
     ignored: tuple = ()              # the RETIRED keys it named, ignored
 
     @property
@@ -193,15 +196,19 @@ def _lifecycle(values, role, tailscale):
                               "DEVCLOUD_TAILSCALE=join")
     adopted = _flag(values, "DEVCLOUD_ADOPTED")
     spot = _flag(values, "DEVCLOUD_SPOT")
+    moves = values.get("DEVCLOUD_MOVES") or None
+    if moves is not None and not _MOVES.match(moves):
+        raise DescriptorError("DEVCLOUD_MOVES is not 32 lower-case hex digits")
     maws_secret, delegation = _maws(values)
     if role == "sandbox":
         for key, present in (("DEVCLOUD_EXPIRES", expires is not None), ("DEVCLOUD_ADOPTED", adopted),
-                             ("DEVCLOUD_SPOT", spot), ("DEVCLOUD_MAWS_SECRET", maws_secret)):
+                             ("DEVCLOUD_SPOT", spot), ("DEVCLOUD_MAWS_SECRET", maws_secret),
+                             ("DEVCLOUD_MOVES", moves)):
             if present:
                 raise DescriptorError(f"{key} is for a persistent host: a sandbox never carries a lease, "
-                                      "is never adopted, a spot VM or enrolled")
+                                      "is never adopted, a spot VM, enrolled or a place sessions move to")
     return dict(expires=expires, creator=creator, inbound=inbound, adopted=adopted,
-                spot=spot, maws_secret=maws_secret, maws_delegation_id=delegation)
+                spot=spot, moves=moves, maws_secret=maws_secret, maws_delegation_id=delegation)
 
 
 def _maws(values):

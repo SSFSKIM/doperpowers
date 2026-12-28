@@ -66,7 +66,7 @@ class Record(unittest.TestCase):
                  grant_body=dict(gpu=0 if needs["gpu"] else None), **(dict(end=end) if ended and why else {}))
         if ended and why == "exit":
             self.put("use_history", job=job, project=project, name=name, seconds=ended - granted, machine=machine, cores=(peak or (cores, gb))[0],
-                     gb=(peak or (cores, gb))[1], gpu=0, gpu_gb=0)
+                     gb=(peak or (cores, gb))[1], gpu=0, gpu_gb=0, exit=0)
         for made, decision in waits:
             self.put("decisions", made=T0 + made, job=job, decision=dict(dict(job=job, machine=None, alternatives=[]), **decision))
         return job
@@ -320,6 +320,8 @@ class Else(Record):
             self.job("one", n * H, (n + 1) * H, cores=8, gb=32, peak=(7, 3 + n))
             self.job("one", n * H, (n + 1) * H, cores=2, gb=4, peak=(.1, .1), name="small")
         self.job("one", 3 * H, 4 * H, cores=16, gb=32, peak=(1, 1), name="twice")
+        for n in range(3):
+            self.job("one", 4 * H + n, 4 * H + n + 1, cores=16, gb=32, peak=(0, 0), name="ended at once")
         self.assertEqual(self.report()["asked"], [dict(project="example/p", name="build", runs=3, gb=[32, 4])])
 
     def change(self, machine, what, made, ended, state="done", error="", why=""):
@@ -424,6 +426,16 @@ class Told(Record):
         text = self.text("--since", "1d")
         self.assertIn("graphics cards: 2 jobs had one for 2h in all and used 50% of its time; for 50m nothing of theirs was", text)
         self.assertIn("    1 films 0 (s1): 50m of 1h", text)
+
+    def test_what_was_copied_between_machines(self):
+        self.machine("one", on=[(0, 10 * H)])
+        for k, gb in enumerate((8, 4.5, .2)):
+            job = self.job("one", k * H, (k + 1) * H, name="films" if k < 2 else "small")
+            self.store.db.execute("UPDATE attempts SET report=json_object('workspace',json_object('copied_gb',?)) WHERE job=?", (gb, job))
+        self.assertEqual([(m["name"], m["gb"], m["runs"]) for m in self.report()["copied"]["most"]], [("films", 12.5, 2), ("small", .2, 1)])
+        text = self.text("--since", "1d")
+        self.assertIn("copied: 13 GB of outputs went from machine to machine", text)
+        self.assertIn("    films (s1): 12.5 GB in 2 runs", text)
 
     def test_starts_that_all_failed_are_told_without_any_machine(self):
         self.machine("big-1", kind="big", power="gone")

@@ -63,6 +63,8 @@ def refusal(codes, text):
         return "unavailable"
     if any(code.endswith("QUOTA_EXCEEDED") for code in codes) and not text.startswith("Quota exceeded for quota metric"):
         return "quota"          # the other wording is the API's own rate limit
+    if any(code.startswith("BILLING_") for code in codes) or "requires billing to be enabled" in text:
+        return "unpaid"
     if "LIMIT_EXCEEDED" in codes:
         return "limit"
     if re.search(r"machine ?type.*(does not exist|not supported|not available) in (the )?zone|resource\.machineType", text, re.I):

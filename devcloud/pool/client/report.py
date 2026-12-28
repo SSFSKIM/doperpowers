@@ -201,6 +201,13 @@ def _wasted(found):
         lines.append(_line(f"graphics cards: {_many(cards['jobs'], 'job')} had one for {_h(cards['h'])} in all and used {cards['used_h'] / cards['h']:.0%} of its time; "
                            f"for {_h(cards['off_h'])} nothing of theirs was on it (builds, mostly, which need none):"))
         lines += _most(cards["most"], lambda c: f"{c['job']} {short(c['name'], 40)} ({c['by'] or c['project']}): {_h(c['off_h'])} of {_h(c['h'])}", "    ")
+    if (copied := found.get("copied")) and copied["gb"] >= 10:
+        lines.append(_line(f"copied: {number(round(copied['gb']))} GB of outputs went from machine to machine for jobs, at $0.02 to $0.12 a GB where it left Google's. "
+                           "Name in --after only the files a job reads:"))
+        lines += _most(copied["most"], lambda c: f"{short(c['name'], 40)} ({c['by'] or c['project']}): {number(round(c['gb'], 1))} GB in {_many(c['runs'], 'run')}", "    ")
+    if (compiled := found.get("compiled")) and compiled["asked"]:
+        lines.append(_line(f"compiled files: machines asked for {compiled['asked']:,} that they had not compiled themselves; {compiled['had'] / compiled['asked']:.0%} had been "
+                           f"by another. {number(round((compiled['out'] + compiled['into']) / 1e9, 1))} GB went to and from their common store"))
     failed = {}
     for f in found.get("failed_starts") or []:
         failed.setdefault(f["name"], []).append(f)

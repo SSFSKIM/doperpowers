@@ -134,7 +134,7 @@ class Leaving:
                 time.sleep(0.3)
                 continue
             a, path, until = owed[0]
-            why = self.send(a, path, until, asked)
+            why = self.send(a, path, until, lambda: self.still(asked), LARGE if asked["how"] == "stop" else None)
             if why and asked["how"] != "stop":
                 raise No(f"the output {path} of job {a.job} could not be sent away: {why}")
             if why:
@@ -174,19 +174,36 @@ class Leaving:
     def sent(self, a):
         return a.sent["paths"] if a.sent and a.sent["generation"] == self.runner.generation else []
 
-    def send(self, a, path, until, asked):
-        """Brings an output to the coordinator's disk: None, or why not."""
+    def send_off(self, a):
+        """Brings an ended attempt's outputs to the coordinator's disk while the machine stays: None, or why not."""
+        until = int(a.end["ended"] or 0) + wire.KEEP_OUTPUT_S
+        for path in dict.fromkeys(map(below, a.outputs)):
+            if path and path not in self.sent(a) and (why := self.send(a, path, until, lambda: None)):
+                return why
+        return None
+
+    def send(self, a, path, until, still, most=None):
+        """Brings an output to the coordinator's disk, unless it has more than `most` bytes: None, or why not. `still` raises
+        when nobody wants it any more."""
+        while not a.sending.acquire(timeout=1):
+            still()
+        try:
+            return None if path in self.sent(a) else self.sent_away(a, path, until, still, most)
+        finally:
+            a.sending.release()
+
+    def sent_away(self, a, path, until, still, most):
         r, generation, failing = self.runner, self.runner.generation, None
         while at := outputs.held(r.attempts_at, a.key, path):       # one that is not is no loss: nobody could have it from here
             if not at.is_file() and not at.is_dir():                # nor a pipe or a socket, which would never end
                 break
             try:
                 tar, mode, length, pieces = outputs.packed(at)
-                if asked["how"] == "stop" and length > LARGE:
+                if most and length > most:
                     return "it is large, and the machine's disk stays"
                 wire.request(r.config["coordinator"], r.config["token"], "POST",
                              f"/v1/runner/output?job={a.job}&attempt={a.attempt}&path={outputs.quoted(path)}&mode={mode}&tar={int(tar)}"
-                             f"&until={until}", self.while_asked(asked, pieces), timeout=SENT_S, headers={"Content-Length": str(length)})
+                             f"&until={until}", self.while_asked(still, pieces), timeout=SENT_S, headers={"Content-Length": str(length)})
                 break
             except wire.WireError as error:
                 if error.status < 500 or error.status == 507:
@@ -200,16 +217,17 @@ class Leaving:
             if time.monotonic() - failing > FAILING_S:
                 return why
             time.sleep(1)
-            self.still(asked)
+            still()
         with self.lock:
             sent = {"generation": generation, "paths": [*self.sent(a), path]}
             wire.write_durably(a.at / "sent.json", sent)
             a.sent = sent
         return None
 
-    def while_asked(self, asked, pieces):
+    @staticmethod
+    def while_asked(still, pieces):
         for piece in pieces:
-            self.still(asked)
+            still()
             yield piece
 
     # --- without a coordinator ----------------------------------------------------------------------

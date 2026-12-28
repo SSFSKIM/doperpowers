@@ -56,10 +56,14 @@ machine, there is none for you to use; run the work as you did before.
   time, one window per project, visible to everyone.
 - **Build for a GPU job in a job of its own.** The processors beside a card are
   few, and a build there keeps the card idle and everybody's GPU jobs waiting.
-  Build without `--gpu`, bring the result with `--after <id>:<path>`, and ask only
-  for the cores and memory the GPU program itself takes. Give it a `--limit`: some
-  machines with a card take only jobs that say they end soon.
-- **A fault or a hang on a card** ends the job whose program caused it, and its
+  Build without `--gpu`, bring the result with `--after <id>:<path>` (once for each
+  file the job reads, not a whole build directory: it may come from another
+  continent, at a price by the gigabyte), and ask only for the cores and memory
+  the GPU program itself takes. Give it a `--limit`: some machines with a card take
+  only jobs that say they end soon.
+- **A job that needs a Mac** says `--os macos`. `--gpu` is Metal there, and the
+  card's memory is the machine's own: count it in `--gb`.
+- **A fault or a hang on an NVIDIA card** ends the job whose program caused it, and its
   last line says so. The others on the card go on, so a program that has not run
   clean before needs no card to itself.
 - What a job leaves outside its outputs may be gone: name what you need with

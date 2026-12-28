@@ -71,7 +71,7 @@ Answers the client reads:
     Job      {"id", "state", "unknown": <bool>, "project", "worktree", "commit", "dirty", "name", "command", "by", "asked": <needs as submitted>,
               "needs": <needs as used>, "limit_s", "background", "once", "first": <bool>, "on", "after", "in", "out",
               "submitted", "attempt", "machine", "granted", "began", "ended", "doing", "use", "end": End or null, "why": <of cancelled and lost>,
-              "workspace": {"id", "fresh", "from"} or null, "outputs": [<path>…],
+              "workspace": {"id", "fresh", "from", "copied_gb"} or null, "outputs": [<path>…],
               "reason": Reason or null, "estimate": {"start", "end"} or null, "rerun_of_unknown_end": <bool>}
     Machine  {"name", "state", "heard": <unix>, "reachable": <bool>, "projects": [...] or "all" , "permissions": {"start", "stop", "delete"}, "ssh",
               "facts", "now", "running": [<job>…], "granted": [<job>…]}
@@ -89,7 +89,7 @@ the coordinator for an hour and for `<name>/<store id>` as principal, and where 
 runner reports no `login`.
 
 A ticket's `url` is `<serve>/out/<job>-<attempt>/<path>`, fetched with the header `X-Ticket`: a file as its bytes with `X-Mode`, a
-directory as a tar stream with names relative to it. For a
+directory as a tar stream with names relative to it; with `Accept-Encoding: zstd` both may come compressed (`Content-Encoding`). For a
 path that was not kept but may still be, `ticket` answers `202 {"code": "keeping"}` and asks the runner to keep it; ask again. For one that cannot be
 had, `410` with the reason.
 
@@ -108,7 +108,8 @@ A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once
 its `log_bytes`; the job is `finished` from the commit on.
 
 `Grant`: `{"job", "attempt", "generation", "incarnation", "submission": Submission with every figure filled, "workspace": "<id or null>",
-"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}]}`.
+"gpu": <index or null>, "reserve_gb": <what is kept for it; absent: its limit>, "reserve_gpu_gb": <of a card's memory; absent: all it asked for>, "inputs": [{"job", "attempt", "path", "url", "ticket"}],
+"cache": {"url", "token"} where there is a store of compiled files}`.
 In a grant, `submission.in` names the job on the workspace; if it differs, `submission.asked_in` carries the id submitted.
 
 `Report`:
@@ -120,7 +121,7 @@ In a grant, `submission.in` names the job on the workspace; if it differs, `subm
      "workspaces": [{"id": "ws7", "project": "…", "worktree": "…", "commit": "…", "job": 412, "attempt": 1, "busy": false}],
      "attempts": [{"job": 412, "attempt": 1, "state": "preparing|running|ended|refused", "doing": "copying build/bin", "began": <unix>,
                    "use": {"cores": 5.2, "gb": 9.0, "gpu": 0.2, "gpu_gb": 3.1, "short": 0.04, "kept_gb": 11.5, "kept_gpu_gb": 3.0}, "why": "", "job_fault": false, "end": End or null, "outputs": ["build/report"], "not_kept": {"build/bin": "<why>"},
-                   "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398}, "grant": Grant (full reports only)}]}
+                   "log_bytes": 5120, "workspace": {"id": "ws7", "fresh": false, "from": 398, "copied_gb": 1.2}, "grant": Grant (full reports only)}]}
 
 `pool_cores` is what foreground jobs use and `aside_cores` what background jobs do. `use.short` is the part of the last ten seconds in which
 a thread of the job waited for a processor (absent where the kernel doesn't tell): above 0.3 its use says less than it needs. `use.kept_gb` is the memory kept for the job now: the grant's, or less, settled once, for a job that had
@@ -176,8 +177,8 @@ A different incarnation whose record has the attempt with `began` and no `end.js
 
 One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
 (one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `use_history` (project, job name or
-command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind,
-machine or holders change), `samples` (per machine per minute). Ids are never used twice, across
+command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind
+changes, and at most every five minutes when its machine or holders do; two weeks of them), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
 
 The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
@@ -204,7 +205,8 @@ asked for again by leaving that attempt out of `acked`.
 
 ## Planning
 
-`plan(now, jobs, machines, history) -> [Decision]`, pure, called on every change and every 5 s. Each waiting job gets exactly one
+`plan(now, jobs, machines, history) -> [Decision]`, pure, called on every change and every 5 s. How loaded a machine is, which each says every few seconds, is
+no change: that waits for the next 5 s, and wakes nobody who holds a request open. Each waiting job gets exactly one
 of: *start now on M*, or *wait*, with its reason and estimate. Advice that has been thought through:
 
 - Conservative backfill over a timeline per machine. In order, each job takes the place and time that finish it first, counting its wait, the
@@ -233,12 +235,15 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
 - While a job waits for a card, a machine that has one it could use takes no job without `gpu` that another machine can take.
 - `risky` changes nothing but that a machine with a `share` takes none. (Until 28 December such a job had its card alone.)
 - Once a job has waited ten minutes, only what fits beside it starts before its turn, or what is surely over by then: by its limit, or
-  four times what is expected of it, and a minute to be prepared.
+  what is expected of it, and a minute to be prepared; once a machine has been kept free for it that way for 45 minutes, by its limit alone. (Until 28 December four
+  times what is expected. Lengths are spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job. An evening's jobs
+  planned again wait a third less, exclusive ones a fifth longer.)
 - Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
-- Expected length: the job's history, else the project's mean but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
-  had left that lasted longer than it has so far; without such, of the project's; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
-  and the estimate says "about".
+- Expected length: the job's history, without runs that failed within five seconds and with those that reached their limit, else the mean of the project's jobs that use a card, or of those that
+  don't, but no more than its limit, else (the project has no three runs) its limit. What a running job has left is the median of what those of its runs
+  had left that lasted longer than it has so far; without such, of the project's of its sort; without three of these, its limit, or as long again. A reservation behind a job that outlives its expectation moves,
+  and the estimate says "about". An exclusive job's turn comes when the last of n jobs ends, later than any one is expected to: of each, the length that n runs all stay under half of the time.
 - Among places that finish within a tenth of each other, or five seconds, the one whose machine other waiting or usual work needs least; then one the
   pool would not switch off anyway; then the fullest, so that the emptiest runs dry.
 
@@ -272,6 +277,9 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
   second when the machine leaves the pool. They tell whoever works there by hand, in that machine's own way.
 - `busy_cores` counts all processes but those at nice 19: work that stands aside takes no room. `now.load_cores` (optional) is what work outside the
   pool would use if it could, in processors, and may exceed the machine's.
+
+On macOS a LaunchAgent (`com.doperpowers.devcloud-pool-runner`) keeps the runner, and a job is watched instead of held by a control group. Its graphics
+part is told as one card whose memory is the machine's, and a program on it takes there all the memory it has, since both are one.
 
 Each attempt has a directory of its own, short enough for a socket's path, in its environment as `DEVCLOUD_RUNTIME` and `TMPDIR`, removed at its end: a
 daemon that programs find again by a fixed path of the user would otherwise be shared between two jobs and end with the first. A repository points such a path there with
@@ -358,6 +366,8 @@ is committed before the first request, a machine has at most one open, and it st
   processor used from outside the pool, for the kind's `idle` since the last time one of these was not so. Where the cloud bills by the started hour, a machine goes only in the last five minutes of
   one, since it costs nothing until then. A cloud where a stopped machine costs the same deletes instead of stopping. An output that a queued job needs keeps no
   machine that is to be deleted, idle or by hand: it is sent away before the runner's yes, and the job may wait for hours for something else.
+- **Nobody pays.** When a cloud refuses a start or a creation because billing is off, no machine of that cloud is asked to go or deleted until one starts there again, or for
+  six hours after the last such refusal: what runs goes on running, what stops doesn't come back. The clouds say it nowhere else (Google's project still reads as paid).
 - **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
   `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
   the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,
@@ -401,6 +411,15 @@ A unit at every boot joins the tailnet again when the node is forgotten, with th
 | `GET /v1/report?from=<unix>&to=<unix>` | below |
 
 `Machine` gains `cloud`, `power` and `price`; `top` gains `kinds`: `[{"name", "projects", "paused_until", "error"}]` and `changes`: the open ones and the last ten.
+
+## What jobs compiled
+
+`devcloud pool coordinator <target> --cache GB` runs `pool.coord.cache` beside the coordinator on the next port: bytes by key at
+`<url>/<owner>/<repository>/<key>` for `GET`, `HEAD` and `PUT` (`Content-Length`, at most 256 MB) with `Authorization: Bearer <token>`. A job
+has the address up to its project as `DEVCLOUD_CACHE` and the token as `DEVCLOUD_CACHE_TOKEN`; a token opens its own project's entries only and holds
+for 14 days. A key is 8 to 300 of `A-Za-z0-9_.-/`. An entry goes when the store is over its bound or the disk short, the least recently used
+first. It isn't synced, so a reader checks what it gets. A build that gets no answer goes on without. `state/cache-use.json` counts by the
+hour what was asked for (`asked`), was there (`had`) and came (`came`), and the bytes `out` and `into`; `report` has their sums as `compiled`.
 
 ## The report
 

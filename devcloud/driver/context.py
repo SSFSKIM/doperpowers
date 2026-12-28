@@ -17,12 +17,15 @@ import subprocess
 import sys
 import time
 
+from devcloudlib import macs as macs_file
+
 from . import compare, hostfile
 from . import labels as label_rules
 from . import tailnet as tailnet_mod
 from . import profile as profile_mod
 from . import provider
-from .errors import FAILED, UNUSABLE, DriverError, NotOwned
+from . import macs as macs_mod
+from .errors import FAILED, UNUSABLE, USAGE, DriverError, NotOwned
 from .gsm import SecretManager
 from .hostctl import Host, alias
 from .ssh import Ssh
@@ -87,7 +90,8 @@ class Context:
     def __init__(self, paths, env=None, secrets=None, remote=None, clock=time.time, sleep=time.sleep,
                  out=sys.stdout, err=sys.stderr, machine=None, tailnet=None, sminos_machines=None, creator=None,
                  timeouts=None, plugin=PLUGIN_DIR, key_pushed=None, token_hex=None, monotonic=time.monotonic,
-                 host_file=None, tailnet_api=None, thread=None, timezone=None, setup_here=None):
+                 host_file=None, tailnet_api=None, thread=None, timezone=None, setup_here=None, is_here=None,
+                 at_mac=None):
         self.paths = paths
         self.env = dict(os.environ if env is None else env)
         self.clock = clock
@@ -100,6 +104,7 @@ class Context:
         self._secrets = secrets
         self._remote = remote
         self._profile = None
+        self._macs = None
         self._clients = {}
         self.tailnet = tailnet or tailnet_nodes
         # The Tailscale API, for the nodes of a host the driver is done with (tailnet.remove).
@@ -121,6 +126,9 @@ class Context:
         self.timezone = timezone or local_timezone
         # What a new Claude Code session loads on this Mac (compare.py); DriverError without an answer.
         self.setup_here = setup_here or (lambda: compare.here(self))
+        # Whether a Mac of macs.toml is this one, and devcloud's lines in a Mac's authorized_keys (macs.py).
+        self.is_here = is_here or (lambda mac: address_is_here(mac.address))
+        self.at_mac = at_mac or (lambda mac, args: macs_mod.ask(mac, args, within=self.remaining()))
         self._deadline = None
 
     # --- lazily loaded --------------------------------------------------------------
@@ -131,8 +139,18 @@ class Context:
             self._profile = profile_mod.load(self.paths.profile)
         return self._profile
 
+    @property
+    def macs(self):
+        """The person's Macs (macs.toml), whose hosts' keys macs.py looks after."""
+        if self._macs is None:
+            try:
+                self._macs = macs_file.read(self.paths.profile)
+            except (OSError, ValueError) as error:
+                raise DriverError(USAGE, str(error)) from None
+        return self._macs
+
     def reload_profile(self):
-        self._profile = None
+        self._profile = self._macs = None
         self._clients = {}
 
     @property
@@ -345,6 +363,19 @@ def tailnet_nodes():
         return []
     return [{"name": (p.get("DNSName") or p.get("HostName") or "").split(".")[0] or p.get("HostName", ""),
              "online": bool(p.get("Online")), "tags": p.get("Tags") or []} for p in peers.values()]
+
+
+def address_is_here(address):
+    """Whether an address is one of this machine's: another's cannot be bound."""
+    try:
+        found = socket.getaddrinfo(address, 22, type=socket.SOCK_DGRAM)
+    except (OSError, UnicodeError):
+        return False
+    for family, kind, proto, _, where in found[:4]:
+        with contextlib.suppress(OSError), socket.socket(family, kind, proto) as s:
+            s.bind((where[0], 0, *where[2:]))
+            return True
+    return False
 
 
 def _sminos(env):

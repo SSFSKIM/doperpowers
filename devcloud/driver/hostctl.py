@@ -14,6 +14,9 @@ import pathlib
 import re
 import shlex
 
+from devcloudlib import macs
+
+from . import authorized
 from .compose import SEED_PATH, SRC, STAGE, recipe_tar
 from .errors import FAILED, DriverError
 
@@ -159,6 +162,27 @@ def idle(ctx, host, timeout=10):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         return None
     return data
+
+
+def macs_key(ctx, host, word):
+    """The base64 word of the public key the host made for the person's Macs (devcloudlib/macs.py). `word`, which `up` drew
+    and gave the new server alone in its descriptor, comes back with it: on a provider with `metadata_seed` the first
+    contact is by a name on the tailnet, and another machine there may answer to it."""
+    command = f"sed -n 's/^DEVCLOUD_MOVES=//p' {BOOT_ENV} && cat ~{ctx.user()}/{macs.KEY}.pub"
+    result = ctx.remote.run(host.name, host.alias, command, timeout=60)
+    said, _, line = result.out.strip().partition("\n")
+    key = re.fullmatch(rf"ssh-ed25519 ({authorized.KEY})(?: .*)?", line)
+    if result.code != 0 or said.strip('"') != word or not key:
+        raise DriverError(FAILED, f"{host.name} gave no key of its own for the Macs (exit {result.code}), so none was put on "
+                                  "them and a session could not move back from it")
+    return key[1]
+
+
+def no_way_to(ctx, host, name):
+    """Why `ssh <name>`, as a session on the host says it, does not get there; "" when it does."""
+    command = f"ssh -o BatchMode=yes -o ConnectTimeout=10 {shlex.quote(name)} true"
+    result = ctx.remote.run(host.name, host.alias, command, user=ctx.user(), timeout=60)
+    return "" if result.code == 0 else ((result.err or result.out).strip().splitlines() or [f"exit {result.code}"])[-1]
 
 
 def reachable(ctx, host, timeout=10):

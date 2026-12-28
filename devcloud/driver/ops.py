@@ -5,7 +5,7 @@ import concurrent.futures
 import json
 import shlex
 
-from . import adopt, caps, hostctl, reaper, tailnet
+from . import adopt, caps, hostctl, macs, reaper, tailnet
 from .errors import FAILED, GUARD, USAGE, DriverError
 from .profile import duration, format_duration
 from .up import iso, price_text
@@ -256,5 +256,6 @@ def _delete(ctx, entry, what, left_desk=False):
     if not ctx.delete(entry):
         raise DriverError(FAILED, f"{entry.vm['name']} was not deleted: its labels changed since it was read")
     name = entry.vm["name"]
-    ctx.say(f"{name}: {what}{reaper.desk_note(ctx, entry.vm, left_desk)}{tailnet.remove(ctx, name)}")
+    keys = macs.forget(ctx, entry)
+    ctx.say(f"{name}: {what}{reaper.desk_note(ctx, entry.vm, left_desk)}{tailnet.remove(ctx, name)}{keys}")
     return 0

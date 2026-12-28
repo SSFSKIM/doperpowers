@@ -40,6 +40,7 @@ class _Run:
     cores: float | None     # used, on average, by the processor time at its end
     cut: bool               # the machine went away under it
     card: tuple | None      # of a job that had a card and is over: (seconds there, those with nothing of it on the card, of the card's time used)
+    copied: float           # GB of outputs that were fetched from other machines for it, as they went over the line
     h: float = 0
     unpriced_h: float = 0
     cost: dict = field(default_factory=dict)
@@ -66,7 +67,7 @@ def report(store, since, until):
         "machines": sorted(machines, key=lambda m: (-sum(m["cost"].values()), -m["on_h"], m["name"])),
         "unpriced": sorted(m["name"] for m in machines if m["unpriced_h"]),
         "projects": _by(runs, "project"), "sessions": _by(runs, "project", "by"),
-        "used": _used(past, machines), "made": _made(past), "waits": waits, "waste": wasted, "cards": _cards(runs), "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
+        "used": _used(past, machines), "made": _made(past), "waits": waits, "waste": wasted, "cards": _cards(runs), "copied": _copied(runs), "compiled": _compiled(store.path / "cache-use.json", since, until), "idle": sorted(idle, key=lambda g: -g["h"]), "asked": _asked(past),
         "starts": _starts(past), "failed_starts": _failed(past),
         "cut_short": [dict(job=r.job.id, name=r.job.name, project=r.job.project, machine=r.machine, h=r.h, cost=r.cost)
                       for r in runs if r.cut],
@@ -109,7 +110,7 @@ def _read(store, since, until):
         states = "','".join(("queued", "granted", "running", *wire.FINAL))
         db.execute(f"INSERT OR IGNORE INTO mine SELECT id FROM jobs WHERE state IN ('{states}') AND submitted>=? AND submitted<?", (since - BEFORE_S, until))
         jobs = rows("SELECT id,submission,submitted,state,ended FROM jobs WHERE id IN (SELECT id FROM mine)")
-        attempts = rows("SELECT a.job,a.attempt,a.machine,a.granted,a.state,a.end,json_extract(a.grant_body,'$.gpu') AS gpu "
+        attempts = rows("SELECT a.job,a.attempt,a.machine,a.granted,a.state,a.end,json_extract(a.grant_body,'$.gpu') AS gpu,json_extract(a.report,'$.workspace.copied_gb') AS copied "
                         "FROM attempts a WHERE a.job IN (SELECT id FROM mine) ORDER BY a.job,a.attempt")
         used = rows("SELECT * FROM use_history WHERE job IN (SELECT id FROM mine)")
         before = rows("SELECT * FROM use_history WHERE job<(SELECT max(id) FROM mine) AND job NOT IN (SELECT id FROM mine) ORDER BY job DESC LIMIT 5000")
@@ -165,7 +166,7 @@ def _place_runs(past, attempts):
         run = _Run(job, a["attempt"], a["machine"], a["granted"], max(ended, a["granted"]), a["gpu"],
                    end["cpu_s"] / seconds if seconds and seconds > 0 and end.get("cpu_s") is not None else None,
                    a["state"] == "lost" or bool(end) and end["why"] == "interrupted" or not end and job.state == "lost",
-                   (seconds, end["gpu_off_s"], end.get("gpu_s") or 0) if seconds and end.get("gpu_off_s") is not None else None)
+                   (seconds, end["gpu_off_s"], end.get("gpu_s") or 0) if seconds and end.get("gpu_off_s") is not None else None, a["copied"] or 0)
         job.runs.append(run)
         if run.end > past.since and run.start < past.until:
             m.runs.append(run)
@@ -453,7 +454,7 @@ class _Warmth:
 
 
 def _waits(past):
-    forecast = _Forecast([History(**{k: u[k] for k in ("project", "name", "seconds", "machine", "cores", "gb", "gpu", "gpu_gb")})
+    forecast = _Forecast([History(**{k: u[k] for k in ("project", "name", "seconds", "machine", "cores", "gb", "gpu", "gpu_gb", "exit")})
                           for u in [*past.before, *past.used]])
     warmth, calendars, waited = _Warmth(past, forecast), {}, []
     jobs, starting = set(), 0
@@ -562,7 +563,8 @@ def _asked(past):
     runs = defaultdict(list)
     for u in past.used:
         job = past.jobs.get(u["job"])
-        if job and job.runs and past.since < job.runs[-1].end <= past.until:
+        # A run that failed, or ended at once, says nothing of what the work takes.
+        if job and job.runs and past.since < job.runs[-1].end <= past.until and u["exit"] == 0 and u["seconds"] >= 5:
             runs[job.project, job.name].append((job, u))
     found = []
     for (project, name), those in runs.items():
@@ -589,6 +591,28 @@ def _cards(runs):
     return dict(jobs=len(had), h=ran, off_h=off, used_h=used, most=[
         dict(job=r.job.id, name=r.job.name, by=r.job.by, project=r.job.project, h=r.card[0] / 3600, off_h=r.card[1] / 3600)
         for r in sorted(had, key=lambda r: -r.card[1]) if r.card[1] >= max(120, r.card[0] / 4)][:20])
+
+
+def _copied(runs):
+    """What came from other machines for jobs, and the jobs, by name, for which most did."""
+    by = defaultdict(lambda: [0, 0])
+    for r in runs:
+        if r.copied:
+            found = by[r.job.project, r.job.name, r.job.by]
+            found[0] += r.copied
+            found[1] += 1
+    return dict(gb=sum(gb for gb, _ in by.values()), most=[
+        dict(project=project, name=name, by=who, gb=gb, runs=n) for (project, name, who), (gb, n) in sorted(by.items(), key=lambda b: -b[1][0])[:20]])
+
+
+def _compiled(at, since, until):
+    """What the store of compiled files was asked for and had, from the hours it wrote down (cache.py)."""
+    try:
+        hours = json.loads(at.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+    mine = [n for hour, n in hours.items() if since - 3600 < int(hour) < until]
+    return {k: sum(n.get(k, 0) for n in mine) for k in ("asked", "had", "came", "out", "into")} if mine else None
 
 
 def _named(past, change):

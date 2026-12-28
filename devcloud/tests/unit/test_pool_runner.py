@@ -6,6 +6,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import tarfile
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from unittest import mock
 
 import pool_runner_standin as standin
 from pool import wire
-from pool.runner import gpu, launch, loop, machine, procs, record, workspace
+from pool.runner import gpu, install, launch, loop, machine, outputs, procs, record, workspace
 
 HOG = "python3 -c 'x = bytearray(%d * 2**20); x[::4096] = b\"1\" * len(x[::4096]); import time; time.sleep(%s)'"
 
@@ -1024,6 +1025,97 @@ class Store(unittest.TestCase):
             r.repos.tidy(stopped, r.sources_in_use)
         self.assertFalse(repo.exists(), "a source that nothing asked for in days")
 
+    def test_what_is_on_its_way_stays_when_room_is_made(self):
+        """A machine short of room threw away what had come of a directory so far, and the job had the rest, as if it were all."""
+        served = self.base / "elsewhere"
+        for n in range(6):
+            (served / "9-1/out/bin").mkdir(parents=True, exist_ok=True)
+            (served / f"9-1/out/bin/{n}").write_bytes(os.urandom(2 << 20))
+        server = outputs.Server(("127.0.0.1", 0), served, "key")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        r = self.runner()
+        r.take(self.grant(r, 1))
+        a = r.attempts["1-1"]
+        a.workspace = r.spaces.make(self.grant(r, 1), "1-1", time.time())
+        a.workspace.tree.mkdir(parents=True, exist_ok=True)
+        a.origin = {}
+        given = {"job": 9, "attempt": 1, "path": "bin", "url": f"{server.url}/out/9-1/bin", "ticket": wire.ticket("key", "9-1/bin", int(time.time()) + 60)}
+        read, reads = outputs.Reading.read, []
+
+        def slowly(reading, size=-1):
+            reads.append(size)
+            if len(reads) == 6:
+                clean()
+            return read(reading, size)
+        free = mock.patch.multiple(machine, disk_wanted=lambda _: 100.0, disk_free=lambda _: 0 if reads else 100)
+        clean = lambda: r.drop_fetched(0, short=True)
+        with free, mock.patch.object(outputs.Reading, "read", slowly):
+            r.input(a, given)
+        self.assertGreater(len(reads), 6)
+        got = a.workspace.tree / "bin"
+        self.assertEqual({p.name: p.read_bytes() for p in got.iterdir()}, {p.name: p.read_bytes() for p in (served / "9-1/out/bin").iterdir()})
+
+        reads.clear()       # and whoever takes it away all the same is noticed
+        clean = lambda: [outputs.delete(at / "new") for at in self.base.glob("tree/.scratch-*")]
+        (self.base / "tree/of").mkdir(parents=True)
+        with mock.patch.object(outputs.Reading, "read", slowly), self.assertRaises(OSError):
+            outputs.fetch(given["url"], given["ticket"], self.base / "tree/of", "bin", threading.Event())
+        self.assertFalse((self.base / "tree/of/bin").exists())
+
+    @unittest.skipUnless(shutil.which("zstd"), "no zstd")
+    def test_outputs_come_compressed_whole_or_not_at_all(self):
+        tree = self.base / "attempts/1-1/out/bin"
+        tree.mkdir(parents=True)
+        (tree / "tool").write_bytes(b"many times the same " * 400_000)
+        (tree / "tool").chmod(0o755)
+        (tree / "noise").write_bytes(os.urandom(3 << 20))
+        server = outputs.Server(("127.0.0.1", 0), self.base / "attempts", "key")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"{server.url}/out/1-1/"
+        root, never = self.base / "tree", threading.Event()
+        root.mkdir()
+
+        def fetch(path, to, stopped=never):
+            return outputs.fetch(url + path, wire.ticket("key", f"1-1/{path}", int(time.time()) + 60), root, to, stopped)
+        with mock.patch.object(shutil, "which", lambda _: None):
+            plain = fetch("bin", "plain"), fetch("bin/tool", "tool0")
+        for came, asked in zip(plain, (("bin", "bin"), ("bin/tool", "tool"))):
+            self.assertLess(fetch(*asked), came / 2)
+        for at in (root / "bin/tool", root / "tool", root / "tool0", root / "plain/tool"):
+            self.assertEqual((at.read_bytes(), at.stat().st_mode & 0o777), ((tree / "tool").read_bytes(), 0o755))
+        self.assertEqual((root / "bin/noise").read_bytes(), (tree / "noise").read_bytes())
+        whole = outputs.Chunked.write
+        for cut in (lambda *_: (_ for _ in ()).throw(OSError("the line broke")), lambda self, data: whole(self, data[:len(data) // 2])):
+            with mock.patch.object(outputs.Chunked, "write", cut), \
+                    self.assertRaises((OSError, http.client.HTTPException)):
+                fetch("bin", "cut")
+            self.assertFalse((root / "cut").exists())
+        stopped = threading.Event()
+        stopped.set()
+        with self.assertRaises(loop.Stopped):
+            fetch("bin", "cut", stopped)
+
+        def by_length(handler, at):         # as the coordinator sends a directory
+            _, _, length, pieces = outputs.packed(at)
+            data = b"".join(pieces)
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/x-tar")
+            handler.send_header("Content-Length", str(length))
+            handler.end_headers()
+            handler.wfile.write(data[:cut])
+            handler.close_connection = True
+        with mock.patch.object(outputs.Handler, "send", by_length):
+            for cut in (512, 1 << 20):      # after the first header it reads as a whole archive
+                with self.assertRaises((OSError, http.client.HTTPException)):
+                    fetch("bin", "cut")
+            cut = None
+            fetch("bin", "whole")
+        self.assertEqual((sorted(os.listdir(root / "whole")), (root / "cut").exists()), (["noise", "tool"], False))
+
     def test_a_number_of_a_process_is_not_the_process(self):
         r = self.runner()
         r.take(self.grant(r, 1, gpu=0))
@@ -1138,6 +1230,45 @@ class Cards(unittest.TestCase):
         self.assertEqual(gpu.fault("NVRM: Xid (PCI:0000:00:03): 109, pid=1819157, name=exe, channel 0x00000021, errorString CTX SWITCH TIMEOUT, "
                                    "Info 0x1bc01f")[:2], (109, 1819157))
         self.assertIsNone(gpu.fault("NVRM: loading"))
+
+
+class Mac(unittest.TestCase):
+    """A Mac's own graphics part, and launchd."""
+
+    def registry(self, *clients):
+        return [{"model": "Apple M9", "PerformanceStatistics": {"Device Utilization %": 40}, "IORegistryEntryChildren": [
+            {"IOUserClientCreator": f"pid {pid}, prog", "AppUsage": [] if ns is None else [{"API": "Metal", "accumulatedGPUTime": ns}]}
+            for pid, ns in clients] + [{"IOObjectClass": "of another sort"}]}]
+
+    def test_who_works_on_the_card(self):
+        found = gpu.parse_registry(self.registry((7, 5), (7, 6), (8, None), (9, 0)), {7: 2.0}, 64.0)
+        self.assertEqual(found, [{"index": 0, "name": "Apple M9", "gb": 64.0, "used_gb": 2.0, "use": 0.4, "programs": {7: 2.0, 9: 0.0}}])
+
+    def test_the_time_a_program_had(self):
+        with mock.patch.object(gpu, "_last", (0.0, {})), mock.patch.object(gpu, "_had", {}):
+            self.assertEqual(gpu._since(self.registry((7, 10 ** 9)), lambda: 10.0), {})
+            shares = gpu._since(self.registry((7, 10 ** 9), (7, 5 * 10 ** 8), (8, 9 ** 9)), lambda: 12.0)
+            self.assertEqual(shares, {7: 0.25})
+
+    @unittest.skipIf(procs.LINUX, "launchd is macOS's")
+    def test_the_service(self):
+        with tempfile.TemporaryDirectory() as at, mock.patch.object(install, "AGENT", f"com.doperpowers.test-{os.getpid()}"):
+            config = pathlib.Path(at).resolve() / "config.json"
+            config.write_text(json.dumps({"name": "mac", "coordinator": "http://127.0.0.1:9", "token": "t"}))
+            lock = config.parent / "store/lock"
+            try:
+                for _ in range(2):          # an update takes the place of the one that runs
+                    status, said = install.install(config)
+                    self.assertEqual((status, record.locked(lock)), (0, True), said)
+                first = int(lock.read_text())
+                os.kill(first, 9)
+                until = time.monotonic() + 20
+                while not (record.locked(lock) and int(lock.read_text() or 0) not in (0, first)):
+                    self.assertLess(time.monotonic(), until, "launchd did not start it again")
+                    time.sleep(.1)
+            finally:
+                status, said = install.uninstall(config)
+            self.assertEqual((status, record.locked(lock), (install.AGENTS / f"{install.AGENT}.plist").exists()), (0, False, False), said)
 
 
 class Processes(unittest.TestCase):

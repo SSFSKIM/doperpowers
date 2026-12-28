@@ -339,6 +339,39 @@ class Store(unittest.TestCase):
     def paths(self):
         return [urllib.parse.parse_qs(call.args[3].partition("?")[2])["path"][0] for call in self.sent.call_args_list]
 
+    def test_short_of_room_the_old_outputs_go_to_the_coordinator_first(self):
+        r, size, there = self.runner(), 30, lambda: [(a.at / "out").exists() for a in r.attempts.values()]
+        r.config["disk_wanted_gb"] = 60
+        for job, ago in ((1, 9 * 3600), (2, 8 * 3600), (3, 7 * 3600), (4, 2 * 3600), (5, 60)):
+            self.ended(r, job, f"of {job}", ago=ago)
+        r.keeping = {"2-1": {"of 2"}}
+        with mock.patch.object(loop.machine, "disk_free", lambda _: 20), mock.patch.object(outputs, "bytes_in", lambda _: size * 1e9):
+            for size, expected in ((70, ["of 1"]), (1, ["of 1", "of 3", "of 4"])):
+                r.send_off()
+                self.assertEqual(self.paths(), expected)
+                for a in r.attempts.values():
+                    a.to_go = min(a.to_go, 1e9)
+            a = r.attempts["1-1"]
+            self.assertEqual((a.outputs, list(a.not_kept), record.read(a.at / "kept.json")["outputs"]), ([], ["of 1"], []))
+            r.clear_moved()                 # the coordinator doesn't know yet, and sends jobs here
+            for a in r.attempts.values():
+                a.told = a.version
+            for later, left in ((0, [True] * 5), (600, [True] * 5), (700, [False, True, False, False, True])):       # tickets hold for so long
+                with mock.patch.object(loop.time, "monotonic", lambda t=time.monotonic() + later: t):
+                    r.clear_moved()
+                self.assertEqual(there(), left)
+
+    def test_outputs_that_changed_while_they_were_sent_stay(self):
+        r = self.runner()
+        a, b = self.ended(r, 1, "one", ago=9 * 3600), self.ended(r, 2, "two", ago=8 * 3600)
+        self.assertIsNone(r.leaving.send_off(a))
+        a.outputs.append("late")
+        r.expire(a, time.time())
+        self.assertIsNone(r.leaving.send_off(b))
+        r.heard({"generation": 5})          # a coordinator that has nothing of it
+        r.expire(b, time.time())
+        self.assertEqual((a.outputs, b.outputs), (["one", "late"], ["two"]))
+
     def test_what_is_owed(self):
         r = self.runner()
         for job, ago in ((1, 4 * DAY), (2, 4 * DAY), (3, DAY)):

@@ -238,6 +238,7 @@ def launch(t, m, decision, now, policy):
     j = t.job
     j.state, j.began, j.machine, j.gpu = "running", now, m.name, decision.gpu
     j.reserve_gpu_gb = decision.reserve_gpu_gb
+    m.emptied = (m.emptied or now) if t.alone else 0
     t.left = t.duration(m)
     ws = next((w for w in m.workspaces if w["id"] == decision.workspace), None)
     if policy != "plan":
@@ -273,6 +274,8 @@ def replay(tasks, machines, policy):
             for d in actions:
                 if not d.machine:
                     t = waiting[d.job]
+                    if d.head and t.job.head is None:
+                        t.job.head = now
                     if t.estimate is None:
                         t.estimate = d.reason["until"]
                     continue

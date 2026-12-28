@@ -35,6 +35,7 @@ class Clouds:
         self.open_accounts = {a["name"]: self.open(a["provider"], a["secret"], a.get("vars") or {}, self.store.path / "clouds" / a["name"])
                               for a in self.profile.get("accounts", [])}
         self.store.accounts = frozenset(self.open_accounts)
+        self.store.providers = {a["name"]: a["provider"] for a in self.profile.get("accounts", [])}
 
     def set(self, body):
         names = [a["name"] for a in body["accounts"]]

@@ -44,7 +44,13 @@ until when" is one command. The primitive built is general: any repository's job
       made on purpose seen and blamed rightly (acceptance 8; 9 with one card so far).
 - [x] (2026-12-27) `devcloud ssh` from every host by the coordinator's signature; a machine that keeps its owner's work takes jobs that
       stand still while that work needs it (devcloud 0.25.0).
-- [ ] Phase 3: all of Palladion's machines, exclusive and timed runs.
+- [x] (2026-12-28) Copies between machines no longer hold the GPU line: compressed, over larger windows, and kept on the coordinator's disk
+      when a machine is short of room (devcloud 0.26.11). Exclusive jobs follow each other instead of emptying a machine for each.
+- [x] (2026-12-28) One store of compiled files for the pool's machines (devcloud 0.26.12): 59% of the objects compiled in six hours had been
+      compiled on another machine. The access rules let workers reach its port since the 28th.
+- [x] (2026-12-28) Phase 3: all of Palladion's machines are in the pool whole, both GPU machines too; what is left of the older line is its
+      landings' lock on two of them. Acceptance 9 with two cards: in the first hour 63 GPU jobs ran, and no waiting one could have ended
+      sooner on the other card. Left to see: the GPU machines' first stop after idle minutes, and two days of use (acceptance 13).
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
 
@@ -346,7 +352,7 @@ were set, each needed:
 The core is therefore ours, with the states of §3 and the predecessor's queue rules as its starting point.
 
 **U3. Tailnet isolation of workers: holds.** The access rules name two tags, `tag:devcloud-worker` and `tag:devcloud-coord`. The person's own
-devices and today's hosts reach everything as before; a worker reaches only the coordinator (tcp 8733) and other workers' outputs (tcp 8791 to
+devices and today's hosts reach everything as before; a worker reaches only the coordinator (tcp 8733, and 8734 for what jobs compiled) and other workers' outputs (tcp 8791 to
 8799); the coordinator opens nothing. Checked from a new worker: no port of either Mac or of a devcloud host opened, and both Macs reached it. The
 rules carry tests of this that Tailscale runs at every change. A machine that is switched off joins as a lasting node, since an ephemeral one is forgotten meanwhile. Workers join with a key made by an OAuth client that can only add machines under the worker tag, the coordinator with one of its own.
 

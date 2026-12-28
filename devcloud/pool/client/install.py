@@ -92,8 +92,8 @@ def add(link, args):
         entry["cloud"] = {"account": account, "place": where, "name": name, "kind": None, "spot": None}
     say(f"copying the runner to {args.target}")
     there = order(args.target, {"do": "place", "dir": RUNNER_DIR}, package("runner"))
-    if there["system"] != "Linux":
-        raise ClientError(REFUSED, f"{args.target} runs {there['system']}; the runner is for Linux so far")
+    if there["system"] not in ("Linux", "Darwin"):
+        raise ClientError(REFUSED, f"{args.target} runs {there['system']}; the runner is for Linux and macOS")
     config = there["config"]
     mine = config.get("name") == args.name and config.get("coordinator") == link.url and config.get("token")
     if config.get("name") not in (None, args.name) and config.get("coordinator") == link.url:
@@ -132,8 +132,9 @@ def add(link, args):
                 say(f"it is {state} and takes no job until: devcloud machines {args.name} --state open")
             return 0
         time.sleep(1)
+    status = ('systemctl --user status "devcloud*"' if there["system"] == "Linux" else f"tail {RUNNER_DIR}/runner.log")
     raise ClientError(UNREACHABLE, f"the runner is installed on {args.name}, but no report of it came within {args.wait} s. Look at "
-                                   f"it with: devcloud ssh {args.name} -- 'systemctl --user status \"devcloud*\"'. If its token "
+                                   f"it with: devcloud ssh {args.name} -- '{status}'. If its token "
                                    "was refused, run the same command with --renew")
 
 
@@ -192,7 +193,7 @@ def coordinator(args):
     url = f"http://{listen}"
     held = _works(url)
     say("installing its service")
-    answer = order(args.target, {"do": "coord", "dir": COORD_DIR, "listen": listen,
+    answer = order(args.target, {"do": "coord", "dir": COORD_DIR, "listen": listen, "cache": args.cache,
                                  "client": None if held else platform.node().split(".")[0] or "client"})
     if not held:
         _write_settings({"url": url, "token": answer["token"]})

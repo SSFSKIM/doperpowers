@@ -11,7 +11,7 @@ import sys
 import time
 
 from .common import (LEFT, NO_STATUS, REFUSED, UNREACHABLE, ClientError, Left, clock, number, pending, seconds, session,
-                     settings, span)
+                     settings, size, span)
 from .repository import Reading, Repository
 
 SUBMIT_S = 120      # how long an unanswered submission is repeated before it is left to who asked
@@ -527,7 +527,8 @@ def account(job):
             f" job {tree['from']}'s checkout as it was" if job.get("in") is not None else
             f" the checkout job {tree['from']} used, its ignored files (a build tree) kept,") if tree.get("from") \
             else " a used checkout, its ignored files (a build tree) kept,"
-        times.append(f"prepared{kind} in {span(began - job['granted'])}")
+        copied = f"{'' if kind.endswith(',') else ','} {size(tree['copied_gb'] * 1e9)} copied from other machines," if tree.get("copied_gb", 0) >= .1 else ""
+        times.append(f"prepared{kind}{copied} in {span(began - job['granted'])}")
     if ran is not None:
         times.append(f"ran {span(ran)}")
     if times:

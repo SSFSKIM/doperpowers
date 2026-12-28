@@ -9,6 +9,7 @@ person's configuration repository.
     secrets.toml            the materializer's input (I3)
     home/                   files copied into the user's home, secret-free
     build.env               the image's user inputs, read where the image is built
+    macs.toml               the person's Macs, for a host that sessions move to (macs.py)
 
 Only managed-settings.json is required; an absent profile.env, secrets.toml or
 home/ is nothing to do."""
@@ -41,8 +42,9 @@ class Profile:
             return None
         return value if isinstance(value, str) and value else None
 
-    def host_settings(self, marketplace=None):
-        """managed-settings.json as a host gets it. With `marketplace`, the
+    def host_settings(self, marketplace=None, env=None):
+        """managed-settings.json as a host gets it, with `env` (what this host
+        alone needs) over its own. With `marketplace`, the
         root-owned copy of the doperpowers marketplace, its plugins are seated
         as the Macs seat them (plugins.managed: the bridge outside the guard,
         the driver's §10). Without one, an empty `prependPlugins` unless the
@@ -55,10 +57,12 @@ class Profile:
         the sminos bridge among them (Design §6). An empty file is left as it
         is then: the engine counts no managed settings and seats nothing."""
         settings = json.loads(self.managed_settings)
+        if env:
+            settings = {**settings, "env": {**(settings.get("env") or {}), **env}}
         if marketplace is not None:
             return (json.dumps(plugins.managed(settings, marketplace), indent=2) + "\n").encode()
         if not settings or "prependPlugins" in settings:
-            return self.managed_settings
+            return self.managed_settings if not env else (json.dumps(settings, indent=2) + "\n").encode()
         return (json.dumps({**settings, "prependPlugins": []}, indent=2) + "\n").encode()
 
     def driver_keys(self):
