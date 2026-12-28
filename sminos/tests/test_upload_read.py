@@ -11,8 +11,8 @@ docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md):
 - The same for `append_verbatim`'s look for the event held at a position the
   file has (an echo of an own event): the event it finds and its outcome are
   the whole read's (its look with no indexes).
-- Flatness: a draw after an append, and an echo of a recent event, read what
-  was appended and a bounded check, not the writer's history.
+- Flatness: a draw after an append, an echo of a recent event and a replay
+  of old events read a bounded check, not the writer's history.
 Hermetic: every test has its own SMINOS_HOME under /tmp.
 Run: python3 -B sminos/tests/test_upload_read.py
 """
@@ -281,6 +281,73 @@ class Echoes(unittest.TestCase):
                 for _ in range(rng.randint(20, 60)):
                     store.mutate(rng.choice(WRITERS), check)
                     check()
+
+    def test_old_events_stop_at_the_wanted_line(self):
+        store = Store(self, random.Random(1))
+        w = "other/" + SIDS[0]
+        events = [{"ts": "2026-12-15T10:00:00.000Z", "writer": w, "seq": i, "kind": "say",
+                   "text": "x" * 900} for i in range(1, 2049)]
+        store.append(w, b"".join(json.dumps(e).encode() + b"\n" for e in events))
+        hl = hublog.HubLog(store.project, {"machine": "testhost"})
+        hl.have = {}
+
+        def replay(start, count):
+            before = hl.read_stats["bytes"]
+            frame = [{"event": e, "signer": {"kind": "machine"}} for e in events[start:start + count]]
+            self.assertEqual(hl.take(frame), (0, []))
+            return hl.read_stats["bytes"] - before
+
+        # Even a cold replay from the start has no need for the rest of the log.
+        self.assertLess(replay(0, 1), 2048)
+        replay(len(events) - 1, 1)   # index through the end
+        self.assertEqual(list(hl.uploads()), [])   # an upload pass between frames, no own writer
+        self.assertLess(replay(700, 1), hublog.UPLOAD_MARK + 2048)
+        with mock.patch.object(sminos, "_last_seq", wraps=sminos._last_seq) as tail:
+            self.assertLess(replay(300, 100), hublog.UPLOAD_MARK + 100 * 1100)
+            self.assertEqual(tail.call_count, 1)
+
+    def test_late_event_after_an_early_high_seq(self):
+        store = Store(self, random.Random(1))
+        w = WRITERS[0]
+        hl = hublog.HubLog(store.project, {"machine": "testhost"})
+
+        def event(seq, text="first"):
+            return {"ts": "2026-12-15T10:00:00.000Z", "writer": w, "seq": seq, "kind": "say", "text": text}
+
+        events = [event(4000), *(event(i) for i in range(1, 4000)), event(3000, "second"), event(4001)]
+        store.append(w, b"".join(json.dumps(e).encode() + b"\n" for e in events))
+        self.assertEqual(hl.events_past(store.path(w), 4000), [event(4001)])
+        for seq in (3000, 4000):
+            before = hl.read_stats["bytes"]
+            self.assertEqual(self.look(store.project, event(seq), hl.indexes, hl.read_stats), ("present", [event(seq)]))
+            self.assertLess(hl.read_stats["bytes"] - before, hublog.UPLOAD_MARK + 512)
+
+    def test_one_writer_run(self):
+        os.makedirs(sminos.root(), exist_ok=True)
+        store = Store(self, random.Random(1))
+        w = WRITERS[0]
+        hl = hublog.HubLog(store.project, {"machine": "testhost"})
+
+        def wrap(seq, text="original"):
+            return {"event": {"ts": "2026-12-15T10:00:00.000Z", "writer": w, "seq": seq, "kind": "say",
+                              "text": text}, "signer": {"kind": "machine"}}
+
+        store.append(w, b'{"torn":')
+        kept = []
+        with mock.patch.object(sminos, "_last_seq", wraps=sminos._last_seq) as tail:
+            self.assertEqual(hl.take([wrap(i) for i in (1, 2, 1, 2, 4, 3)], kept), (3, []))
+            self.assertEqual(tail.call_count, 1)
+        self.assertEqual([e["seq"] for e in kept], [1, 2, 3])
+        # A refusal spends under the same writer lock. It must neither deadlock
+        # nor spend an own event already held, and a later event can pass a tombstone.
+        appended, refused = hl.take([wrap(1), wrap(2, "changed"), wrap(2), {**wrap(4), "signer": None},
+                                     wrap(5)], kept)
+        self.assertEqual(appended, 1)
+        self.assertEqual([r["reason"] for r in refused], ["conflict", "bad-shape"])
+        self.assertEqual(hl.spent(), {w: {4}})
+        self.assertEqual(hl.unreported(), refused)
+        self.assertEqual([e["seq"] for e in kept], [1, 2, 3, 5])
+        self.assertEqual(hublog.read_events(store.path(w)), kept)
 
     def per_echo(self, n, echoes=200):
         store = Store(self, random.Random(n))
