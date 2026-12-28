@@ -532,8 +532,8 @@ moved session goes on using them and its way home starts on the host
 (`devcloudlib/macs.py`). Step 8 makes it a key of its own,
 `~/.ssh/devcloud_macs`, which never leaves it, writes every Mac's names, address
 and host key for ssh (`/etc/ssh/ssh_config.d/10-devcloud-macs.conf`,
-`/etc/devcloud/known_macs`), and makes `/private/tmp`, macOS's name for `/tmp`, a
-link to it. Step 10 gives `CLAUDE_CODE_SHELL` this host's path where the
+`/etc/devcloud/known_macs`), makes `/private/tmp`, macOS's name for `/tmp`, a
+link to it, and has TCP send with BBR, which the way to a Mac at home needs. Step 10 gives `CLAUDE_CODE_SHELL` this host's path where the
 settings name a path only the Macs have. A changed `macs.toml` reaches a host
 as any other profile change does. The Macs admit the key by the driver's hand
 ("The hosts' key on the Macs", below).

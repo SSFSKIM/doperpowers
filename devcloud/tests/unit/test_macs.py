@@ -7,10 +7,12 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import _path  # noqa: F401
 from devcloudlib import descriptor, ledger, macs, proc, profile, steps
 
+PROC_RUN = proc.run
 GOOD = """\
 [[mac]]
 names = ["desk", "desk-1"]
@@ -70,7 +72,8 @@ class SeatTest(Folder):
 
     def seat(self):
         return macs.seat(self.user, "dc-a-0001", macs.read(self.dir), config=self.dir / "etc/macs.conf",
-                         known=self.dir / "etc/known", private_tmp=self.dir / "private/tmp", ledger_path=self.dir / "ledger")
+                         known=self.dir / "etc/known", private_tmp=self.dir / "private/tmp", ledger_path=self.dir / "ledger",
+                         sysctl=self.dir / "etc/sysctl.conf")
 
     def ssh(self, name):
         said = subprocess.run(["ssh", "-G", "-F", str(self.dir / "etc/macs.conf"), name], capture_output=True, text=True,
@@ -102,6 +105,16 @@ class SeatTest(Folder):
             harm()                          # a run cut short between the two files, or another key's half in its place
             self.seat()
             self.assertEqual((key.read_bytes(), public.read_text().split()[1]), (first, word))
+
+    def test_a_host_whose_kernel_does_not_take_the_sender_is_seated_all_the_same(self):
+        with mock.patch.object(proc, "run", side_effect=lambda argv, **kw: self.refuse(argv) or PROC_RUN(argv, **kw)):
+            self.assertIn("the Macs desk", self.seat())
+        self.assertIn("bbr", (self.dir / "etc/sysctl.conf").read_text())
+
+    @staticmethod
+    def refuse(argv):
+        if argv[0] == "sysctl":
+            raise proc.StepError("sysctl exited 1")
 
     def test_the_macs_name_for_tmp_is_made_and_one_that_is_there_stays(self):
         self.seat()
