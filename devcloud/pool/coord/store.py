@@ -520,6 +520,11 @@ class Store(fleet.Fleet):
             self._plan()
             return self._job(job)
 
+    def tidy_sources(self):
+        with self._tx(False):
+            needed = {r["submission"]["commit"] for r in self._run(_CURRENT + "WHERE " + _LIVE) if r["submission"].get("commit")}
+        self.sources.tidy(needed)
+
     def source(self, machine, project, commit, have, token=None):
         with self._tx(False):
             self._runner(machine, token)

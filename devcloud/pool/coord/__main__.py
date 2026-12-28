@@ -17,6 +17,8 @@ from .clouds import Clouds
 from .server import Server
 from .store import Store
 
+TIDY_S = 600
+
 
 def admin(argv):
     parser = argparse.ArgumentParser(prog="pool.coord admin")
@@ -51,7 +53,17 @@ def serve(path, address):
             clouds = Clouds(store)
             with Server(address, store, clouds) as server:
                 threading.Thread(target=clouds.run, daemon=True).start()
+                threading.Thread(target=tidying, args=(store,), daemon=True).start()
                 answer(path, server)
+
+
+def tidying(store):
+    while True:
+        time.sleep(TIDY_S)
+        try:
+            store.tidy_sources()
+        except Exception as error:      # the disk can wait for the next time, and jobs can't for this thread
+            print(f"tidying: {error}", file=sys.stderr, flush=True)
 
 
 def answer(path, server):
