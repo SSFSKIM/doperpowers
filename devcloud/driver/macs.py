@@ -46,9 +46,9 @@ PROGRAM = pathlib.Path(authorized.__file__)
 MARK = "devcloud-macs"      # the label of a host whose lines are on the Macs, or about to be
 LOOK_EVERY = 6 * 3600       # another Mac is looked at this often, though nothing says that it holds a stale line
 TRY_EVERY = 600             # a bounded run brings another Mac what it is owed, but tries one that is asleep this often
-TIMEOUT = 30
+TIMEOUT = 90                # a Mac at a load of 230 took up to 41 s to let an ssh in
 MIN_LEFT = 2                # a bounded run with less left asks no Mac
-SSH = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=no", "-o", "ControlPath=none",
+SSH = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=60", "-o", "ControlMaster=no", "-o", "ControlPath=none",
        "-o", "ClearAllForwardings=yes", "-T")
 UNNAMED = "this Mac"
 

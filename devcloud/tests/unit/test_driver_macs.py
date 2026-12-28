@@ -486,11 +486,11 @@ class AskTest(MacsBase):
         def run(argv, timeout, **kw):
             waited.append(timeout)
             return subprocess.CompletedProcess(argv, 0, b'{"hosts": []}\n', b"")
-        for within in (None, 45, 7):
+        for within in (None, 120, 7):
             macs.ask(None, ["list"], run=run, within=within)
         with self.assertRaises(macs.NotDone):
             macs.ask(None, ["list"], run=run, within=1)
-        self.assertEqual(waited, [30, 30, 7])
+        self.assertEqual(waited, [macs.TIMEOUT, macs.TIMEOUT, 7])
 
 
 if __name__ == "__main__":
