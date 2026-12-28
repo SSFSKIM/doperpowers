@@ -47,8 +47,10 @@ until when" is one command. The primitive built is general: any repository's job
 - [x] (2026-12-28) Copies between machines no longer hold the GPU line: compressed, over larger windows, and kept on the coordinator's disk
       when a machine is short of room (devcloud 0.26.11). Exclusive jobs follow each other instead of emptying a machine for each.
 - [x] (2026-12-28) One store of compiled files for the pool's machines (devcloud 0.26.12): 59% of the objects compiled in six hours had been
-      compiled on another machine. It serves once the access rules let workers reach its port.
-- [ ] Phase 3: all of Palladion's machines, exclusive and timed runs. One GPU machine is still shared with its owner's older line.
+      compiled on another machine. The access rules let workers reach its port since the 28th.
+- [x] (2026-12-28) Phase 3: all of Palladion's machines are in the pool whole, both GPU machines too; what is left of the older line is its
+      landings' lock on two of them. Acceptance 9 with two cards: in the first hour 63 GPU jobs ran, and no waiting one could have ended
+      sooner on the other card. Left to see: the GPU machines' first stop after idle minutes, and two days of use (acceptance 13).
 - [ ] Phase 4: the mini and the other projects.
 - [ ] Phase 5: agent hosts on the same machine layer; the old scripts go.
 
