@@ -91,7 +91,8 @@ from sminos_move_process import Refused, same  # noqa: E402
 TIMES = {
     "poll": 1.0,             # between looks at a session coming to rest, at B's answer, at B for a word
     "renew": 5.0,            # the lease renewed
-    "ttl": 30.0,             # and what it is good for
+    "ttl": 120.0,            # counted from the start of a successful renewal: on a loaded machine successive
+                             # bridge answers took 6–16 s apiece. Leave room for a missed answer between two slow ones.
     "pass_s": 20.0,          # a copy pass shorter than this was the last one ahead
     "quiet_s": 60.0,         # a call older than this is a long one
     "patience": 300.0,       # how long a moment without one is waited for
@@ -212,7 +213,9 @@ class Lease(threading.Thread):
         """No renewal after this: one in flight would hold again what is about to be let go."""
         self.over.set()
         if self.is_alive():
-            self.join(TIMES["ttl"])
+            # A renewal waits 20 s for the bridge (25 s socket timeout). Do not spend the
+            # whole lease joining it: a held agent may have only stall_left before it is ended.
+            self.join(min(30.0, TIMES["ttl"]))
 
     def check(self):
         if self._late():

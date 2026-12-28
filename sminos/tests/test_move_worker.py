@@ -515,6 +515,30 @@ class SlowWord(unittest.TestCase):
             self.assertIsNotNone(undo)
             self.assertIn("no answer", undo["why"])
 
+    def test_slow_bridge_answers_do_not_lose_the_hold_or_buy_an_agent_more_time(self):
+        # The model's scaled-down times cannot answer this one. Two slow questions and one
+        # unanswered take over a minute, even though the bridge held the session throughout.
+        with unittest.mock.patch.dict(os.environ, {"SMINOS_MOVE_TIMES": ""}):
+            source = runpy.run_path(W.__file__)["Source"]
+        w = source.__new__(source)
+        w.j = unittest.mock.Mock(op="0" * 16, rec={"session": S, "limit": 600, "peer": {"machine": "b"}})
+        w.P = unittest.mock.Mock()
+        w.say_waits = lambda *a: None
+        w.call = unittest.mock.Mock()
+        w.P.rest.state.side_effect = [{"at_rest": True, "stall_at": 1_150_000}, {"at_rest": True}]
+        with unittest.mock.patch.object(time, "time", return_value=1000) as wall, \
+                unittest.mock.patch.object(time, "monotonic", return_value=1000) as mono, \
+                unittest.mock.patch("threading.Thread.start"):
+            w.hold()
+            self.assertTrue(w.at_rest())
+            wall.return_value = mono.return_value = 1072
+            self.assertIsNone(w.at_rest())
+            self.assertTrue(w.stalling, "the first stall deadline still counts")
+            self.assertEqual(w.call.call_count, 1, "the hold should not have to start over")
+            wall.return_value = mono.return_value = 1125
+            with self.assertRaisesRegex(J.Refused, "not renewed in time"):
+                w.lease.check()
+
     def test_a_hold_not_renewed_in_time_is_taken_again(self):
         """The machine stood still for longer than the hold lasts, while nothing was stopped yet."""
         w, held = W.Source.__new__(W.Source), []
