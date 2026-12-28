@@ -959,6 +959,22 @@ def log_tails(p, since=None, skip=None):
                         break
 
 
+def has_word_for(p, writer, after, session):
+    """Whether any of a writer's events later than `after` is addressed to the session."""
+    try:
+        f = open(sminos.writer_path(p, writer), "rb")
+    except FileNotFoundError:
+        return False
+    with f:
+        for _, line in sminos._lines_backward(f, f.seek(0, os.SEEK_END)):
+            e = sminos.parse_event(line.decode("utf-8", "replace"))
+            if e is not None and e["seq"] <= after:
+                return False
+            if e is not None and sminos.addressed_to(e, session, carried=True):
+                return True
+    return False
+
+
 def takes(facts):
     """Whether this machine can be the session's home, from what `home.check` found at its present one.
     The project writer heads travel with that answer: the same question is asked again at the cut."""
@@ -1301,7 +1317,7 @@ def judge_log(f, to, facts, got):
                     senders.add(w)
                     if seq < e["seq"]:
                         missing.add(w)
-            elif not to_it:
+            elif not to_it and not (seq < e["seq"] and has_word_for(p, w, seq, facts["session"])):
                 continue   # the session waits for nothing in it, and one from before the project's hub never leaves its machine
             writers.add(w)
             if seq < e["seq"]:

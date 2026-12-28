@@ -186,6 +186,7 @@ SOCKET_PATH_MAX = 103          # sun_path on macOS (104 with the NUL); Linux all
 BODY_MAX = 32 * 1024 * 1024
 SUBSCRIBER_BACKLOG = 10000     # a subscriber this far behind is cut off and resubscribes
 COMMAND_WAIT_MAX = 25000       # ms: under the 30 s an engine fetch waits
+MOVE_WAIT_MAX = 60000          # ms: a move's questions, which no fetch asks: a session on a busy machine takes its time
 AGENTS_KEPT = 200
 RPCS_KEPT = 100                # the mod's answers to commands a desk RPC sent, kept by its nonce
 END_TEXT_KEPT = 4096           # characters of a kept end's texts (a run's readback and settled, a side question's answer)
@@ -2024,7 +2025,8 @@ class _Handler(sminos_http.Handler):
             except ValueError:
                 return self._send(400, {"error": "wait is milliseconds"})
             try:
-                status, out = bridge.command(body, max(0, min(wait, COMMAND_WAIT_MAX)))
+                most = MOVE_WAIT_MAX if body["op"].startswith("move-") else COMMAND_WAIT_MAX
+                status, out = bridge.command(body, max(0, min(wait, most)))
             except OSError:
                 return self._send(503, {"error": "the session is gone"})
             return self._send(status, out)

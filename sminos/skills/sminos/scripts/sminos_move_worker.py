@@ -507,7 +507,7 @@ def other_options(proof, options):
 
 
 class Source(Worker):
-    wake = lease = waits = None
+    wake = lease = waits = held_since = stall = None
     lapses = 0
     carried_at, gone = 0.0, 0   # when the copy was last said to be how far, and what this try of it has sent
 
@@ -705,16 +705,24 @@ class Source(Worker):
         if self.lease is not None:
             self.lease.end()
         for n in range(HOLDS):
-            lease = Lease(lambda: self.P.rest.hold(s, op, there, limit, TIMES["ttl"]))
+            lease = Lease(lambda: self.mind_stall(self.P.rest.hold(s, op, there, limit, TIMES["ttl"])))
             try:
-                self.call("rest.hold", s, op, there, limit, TIMES["ttl"])
+                self.mind_stall(self.call("rest.hold", s, op, there, limit, TIMES["ttl"]))
                 break
             except Refused as e:   # it may be held all the same: the same words again hold it once
                 if not is_late(e) or n == HOLDS - 1:
                     raise
                 print("%s it is asked again to hold: %s" % (time.strftime("%H:%M:%S"), words_of(e)), flush=True)
-        self.lease, self.stall = lease, None
+        self.lease = lease
         lease.start()
+
+    def mind_stall(self, got):
+        """When the engine ends an agent of the session for standing still, from any answer: the first there was counts for as
+        long as the same hold lasts, since an agent that was ended for it is in no later answer."""
+        since, at = (got or {}).get("since"), (got or {}).get("stall_at")
+        if since != self.held_since and got:
+            self.held_since, self.stall = since, None
+        self.stall = min((a for a in (self.stall, at) if a), default=None)
 
     def holds_on(self):
         """Whether the session has been held all the while; held anew where that is not sure."""
@@ -747,7 +755,12 @@ class Source(Worker):
                     raise Refused("an agent of it had stood still for as long as the engine lets one" if self.stalling else
                                   "the last rows of its conversation did not reach the disk")
                 self.lease.end()
-                self.call("rest.release", self.s, self.op)
+                try:
+                    self.call("rest.release", self.s, self.op)
+                except Refused as e:   # it does what it is asked in the order it was asked: it lets go before it is held again
+                    if not is_late(e):
+                        raise
+                self.stall = None
                 time.sleep(TIMES["again"])
                 self.hold()
                 tries, still = tries + 1, None
@@ -768,8 +781,7 @@ class Source(Worker):
             got = {}
         waits = got.get("waits_for") or ()
         self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
-        # The first there was counts until the session is let go: an agent that was ended for it is in no later answer.
-        self.stall = min((at for at in (self.stall, got.get("stall_at")) if at), default=None)
+        self.mind_stall(got)
         self.stalling = bool(self.stall) and time.time() > self.stall / 1000 - TIMES["stall_left"]
         if got:
             self.say_waits(got, waits)

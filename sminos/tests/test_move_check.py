@@ -477,6 +477,9 @@ class Check(Stands):
         del heads["old/human"]
         report = self.run_check()
         self.assertEqual(([], []), (report["refusals"], report["warnings"]), "nobody waits for an old writer's log")
+        recorded(self.p, "quiet/human", 1, 3 * 86400, "say", to=[{"session": self.sid}])
+        recorded(self.p, "quiet/human", 2, 2 * 86400)
+        self.assertEqual(["project-log"], [w["code"] for w in self.run_check()["warnings"]], "but what it wrote to the session, under later words")
 
     def test_a_message_the_hub_withheld_never_counts_as_missing_mail(self):
         self.parts.home.check = lambda s, to, op=None: {"facts": {"session": s, "project": {"id": self.p.id}}}

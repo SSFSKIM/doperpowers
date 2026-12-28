@@ -540,6 +540,29 @@ class SlowWord(unittest.TestCase):
             with self.assertRaisesRegex(J.Refused, "not renewed in time"):
                 w.lease.check()
 
+    def test_a_late_answer_buys_an_agent_no_more_time(self):
+        """How long the engine lets a held agent stand still is known from the hold's own answer, before the session has said how it stands."""
+        class Late(J.Refused):
+            pass
+        w = W.Source.__new__(W.Source)
+        w.j = unittest.mock.Mock(op="0" * 16, rec={"session": S, "limit": 600, "peer": {"machine": "b"}})
+        w.P, w.call = unittest.mock.Mock(), unittest.mock.Mock()
+        ends = (time.time() + W.TIMES["stall_left"] + 0.3) * 1000
+        w.call.side_effect = [Late("too busy"), {"since": 5, "stall_at": ends}]
+        w.P.rest.state.side_effect = Late("too busy")
+        with unittest.mock.patch("builtins.print"), unittest.mock.patch("threading.Thread.start"), \
+                unittest.mock.patch.object(W.Lease, "check"):
+            w.hold()
+            self.assertIsNone(w.at_rest())
+            self.assertFalse(w.stalling)
+            time.sleep(0.4)
+            self.assertIsNone(w.at_rest())
+            self.assertTrue(w.stalling)
+            w.mind_stall({"since": 5, "stall_at": None})
+            self.assertEqual(w.stall, ends, "the agent that was ended for it is in no later answer")
+            w.mind_stall({"since": 9, "stall_at": None})
+            self.assertIsNone(w.stall, "another hold")
+
     def test_a_hold_not_renewed_in_time_is_taken_again(self):
         """The machine stood still for longer than the hold lasts, while nothing was stopped yet."""
         w, held = W.Source.__new__(W.Source), []
