@@ -20,7 +20,7 @@ from contextlib import closing, contextmanager
 from functools import partial
 
 from .. import wire
-from . import fleet
+from . import fleet, hosts
 from .cache import leave
 from .fleet import encode, fail
 from .plan import eligible, plan
@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS jobs(
  cancelled INTEGER DEFAULT 0, ended REAL, why TEXT DEFAULT '', reason JSON, estimate JSON,
  missing INTEGER DEFAULT 0, priority INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS live ON jobs(state, submitted);
+CREATE INDEX IF NOT EXISTS submitted ON jobs(submitted);
 CREATE TABLE IF NOT EXISTS aliases(id INTEGER PRIMARY KEY, job INTEGER);
 CREATE TABLE IF NOT EXISTS before_recovery(job INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS missing_reports(machine TEXT PRIMARY KEY);
@@ -203,7 +204,7 @@ class Store(fleet.Fleet):
         self.db = sqlite3.connect(self.path / "record.sqlite", detect_types=sqlite3.PARSE_DECLTYPES,
                                   isolation_level=None, check_same_thread=False, timeout=30)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA + fleet.SCHEMA)
+        self.db.executescript(SCHEMA + fleet.SCHEMA + hosts.SCHEMA)
         for table, column, kind in fleet.COLUMNS:
             if column not in {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
@@ -890,7 +891,9 @@ class Store(fleet.Fleet):
             return dict(job=job, attempt=n, path=path, machine=None, url=self.url + "/out/" + urllib.parse.quote(output),
                         ticket=wire.ticket(wire.digest(self._meta()["signing_key"]), output, expires))
         if path in report.get("not_kept", {}):
-            fail(410, "gone", report["not_kept"][path])
+            why = report["not_kept"][path]
+            early = why.startswith("kept until 2") and why[11:27] > time.strftime("%Y-%m-%d %H:%M", time.gmtime(self.clock()))
+            fail(410, "gone", f"it was to be {why}, but is not there any more (a full disk, mostly); make it again" if early else why)
         if path not in report.get("outputs", []) and not self._workspace(row):
             fail(410, "gone", f"Job {job} no longer has {path} or its workspace.")
         serve = (m["facts"] or {}).get("serve")

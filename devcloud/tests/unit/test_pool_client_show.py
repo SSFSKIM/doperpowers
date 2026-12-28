@@ -122,6 +122,18 @@ class ShowTest(ClientBase):
         self.assertIn("there are: blue, green, new", err)
         self.assertEqual(self.client("machines", "blue", "--may", "fly")[0], 240)
 
+    def test_the_machines_that_agents_live_on_stand_below_the_pool_s(self):
+        self.three()
+        now, price = time.time(), dict(on=.4659, off=.0069, currency="USD")
+        host = dict(name="dc-a", account="g", made=now - 7200, since=now - 7200, type="e2", owner="abc123", expires=None, price=price, **{"is": "on"})
+        self.pool.hosts = [host, host | dict(name="dc-b", owner=None, price={}, expires=now + 60, **{"is": "off"})]
+        out = self.client("machines")[1].split("\n\n")
+        self.assertEqual(len(out), 2)
+        head, a, b = out[1].splitlines()
+        self.assertRegex(a, r"^dc-a +on +e2 +\$0\.47 +2h00m ago +- +abc123$")
+        self.assertRegex(b, r"^dc-b +off since \S+ +e2 +not known +2h00m ago +\S.* +-$")
+        self.assertNotIn("dc-a", self.client("machines", "blue")[1] + self.client("machines", "--json")[1])
+
     def test_first(self):
         code, out, _ = self.client("first", "2h", "--why", "a demo")
         self.assertEqual(code, 0)

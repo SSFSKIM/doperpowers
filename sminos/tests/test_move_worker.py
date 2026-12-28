@@ -29,7 +29,7 @@ import unittest.mock
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SCRIPTS = os.path.join(HERE, "..", "skills", "sminos", "scripts")
-TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2,
+TIMES = {"poll": 0.02, "renew": 0.08, "ttl": 0.5, "pass_s": 20, "patience": 0.2, "rest_grace": 2, "settle": 0.05, "write_wait": 0.2, "blind_wait": 0.2,
          "offer_wait": 6, "link_wait": 1.5, "ahead_wait": 2.2, "proof_age": 3, "proof_every": 0.3, "start_wait": 2, "stall_left": 0.1, "launch_wait": 0.2, "launch_limit": 4, "ready_wait": 0.6,
          "ask": 0.15, "ask_max": 0.5, "revive_wait": 2, "live_wait": 1, "again": 0.03, "again_max": 0.2, "silence": 0.02,
          "worker_life": 1.0, "later": 0.1, "slow": 0.5, "hub_wait": 3600, "carry": 2, "far": 10}
@@ -110,6 +110,9 @@ MORE = {
     "B's second process is stopped as it opens": ({"later": {"start": 1}}, ("committed", 1.2), "done", "b.write.opening.after:kill"),
     "B does not allow its mode": ({"ceiling": True}, None, "undone"),
     "the session is slow to answer": ({"late_hold": 2, "late_state": 4}, None, "done"),
+    "what it does cannot be told at first": ({"unseen": 3, "blind": 2}, None, "done"),
+    "what it does cannot be told": ({"unseen": True}, None, "undone"),
+    "what it does cannot be told once it is held": ({"blind": True}, None, "undone"),
     "the session's bridge is dead": ({"mute": True}, None, "undone"),
     "B's session ends as it opens and the worker with it": ({"dies": 1}, None, "done", "b.call.gate.open:kill"),
     **{"called off at %s" % s: ({"cancel": s}, None, None) for s in J.NEXT[J.SOURCE]},

@@ -74,7 +74,7 @@ machine, there is none for you to use; run the work as you did before.
 once the machine is yours, for a series you run over `devcloud ssh`. It ends by
 itself when unused; `devcloud cancel <id>` gives it back at once.
 
-By hand: `devcloud machines` lists the machines you may use and
+By hand: `devcloud machines` lists the machines you may use (and, below them, the hosts agents live on, which take no jobs) and
 `devcloud ssh <name>` opens one from any of the hosts, for looking and small
 things; `rsync -e "devcloud ssh" … <name>:<path>` copies. Heavy work by
 hand takes room the queue can't see, so send it through `run`. A machine that

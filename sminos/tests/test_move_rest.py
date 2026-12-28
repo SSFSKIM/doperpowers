@@ -598,6 +598,80 @@ class Look(unittest.TestCase):
             R.look("5e551011-0000-4000-8000-000000000000")
 
 
+class Unseen(unittest.TestCase):
+    """A module loaded again while main waits for its agents has seen nothing of it, and there is nothing to see."""
+    TOLD = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "waiting"}], "stop_reason": "end_turn"}},
+            {"type": "system", "subtype": "stop_hook_summary"}, {"type": "system", "subtype": "turn_duration"}]
+    RELOAD = [{"type": "user", "isMeta": True, "message": {"content": "(no content)"}}, {"type": "user", "message": {"content": "(no content)"}},
+              {"type": "system", "subtype": "local_command", "content": ""}, {"type": "queue-operation"}]
+    TYPED = [{"type": "user", "isMeta": True, "message": {"content": "<local-command-caveat>The command below</local-command-caveat>"}},
+             {"type": "user", "message": {"content": "<command-name>/model</command-name>\n  <command-message>model</command-message>\n  <command-args></command-args>"}},
+             {"type": "user", "message": {"content": "<local-command-stdout>ok</local-command-stdout>"}}]
+    PROMPT = [{"type": "user", "message": {"content": "go on"}}]
+
+    def path(self, rows):
+        f = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        self.addCleanup(os.unlink, f.name)
+        with f:
+            f.writelines(json.dumps({"uuid": str(uuid.uuid4()), **r}) + "\n" for r in rows)
+        return f.name
+
+    def test_whether_mains_turn_is_over_by_its_record(self):
+        result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}
+        for over, rows in ((True, self.TOLD), (True, self.TOLD + self.RELOAD * 2), (True, self.TOLD + self.TYPED), (False, self.TOLD + self.PROMPT),
+                           (False, self.TOLD + self.PROMPT + self.RELOAD), (False, self.TOLD + self.RELOAD[:2]), (False, self.TOLD[:2]),
+                           (False, self.TOLD + self.TYPED[:2]), (False, self.TOLD + [{"type": "user", "message": {"content": "<command-name> how do I parse this?"}}] + self.RELOAD),
+                           (False, [*self.TOLD, {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "done"}}]),
+                           (False, [*self.TOLD, {"type": "system", "subtype": "compact_boundary"}]), (False, [*self.TOLD, result]), (False, [])):
+            with self.subTest(rows=[r["type"] for r in rows]):
+                self.assertIs(R._is_over(self.path(rows)), over)
+        path = self.path(self.TOLD)
+        with open(path, "a") as f:
+            f.write('{"type":"user","mess')
+        self.assertFalse(R._is_over(path), "a row that is just being written")
+
+    def test_what_a_slash_command_left_is_no_message_that_main_has_not_acted_on(self):
+        import sminos_move_parts as parts
+        for rows, told in ((self.TOLD + self.RELOAD, False), (self.TOLD + self.TYPED, False), (self.TOLD + self.PROMPT + self.RELOAD, True)):
+            path = self.path(rows)
+            with self.subTest(told), mock.patch.object(S, "transcript_now", lambda s: path):
+                self.assertEqual(["go on" in t for t in parts.gate._unanswered("s")], [True] * told)
+
+    def test_the_module_is_told_so_each_time_and_only_then(self):
+        line = {"type": "system", "subtype": "informational", "content": "sminos: this session is being moved to bee, and is held until then."}
+
+        def said(session, op, body, wait_ms):
+            asked.append({k: v for k, v in body.items() if k != "move"})
+            if body.get("unwritten") and draws:   # what the engine kept back reaches the disk, and the line after it
+                self.add(path, [*kept, line])
+                kept.clear()
+            return {"since": hold[0], "loops": [{"id": "a1", "state": "unknown"}, {"id": "main", "state": "idle" if body.get("mainOver") else "unknown"}]}
+
+        def main(op="move-state", **body):
+            asked.clear()
+            got = R._asked("s", op, {"move": "op", **body})
+            return next(v["state"] for v in got["loops"] if v["id"] == "main"), list(asked)
+        drawn, over = {"unwritten": True}, {"mainOver": True}
+        asked, kept, draws, hold, path = [], [], True, [5], self.path(self.TOLD + self.RELOAD)
+        with mock.patch.object(R, "ask", said), mock.patch.object(R, "_transcript", lambda s: path), mock.patch.object(R, "DRAWN_S", 0.1), \
+                mock.patch.dict(R._DRAWN, clear=True):
+            self.assertEqual(main("move-who"), ("idle", [{}, over]), "nothing is held yet, and nothing written for it")
+            draws = False
+            self.assertEqual(main(), ("unknown", [{}, drawn]), "the engine wrote nothing")
+            self.add(path, [{"type": "queue-operation"}])
+            self.assertEqual(main(), ("unknown", [{}, drawn]), "or something else")
+            draws = True
+            self.assertEqual(main(), ("idle", [{}, drawn, over]))
+            self.assertEqual(main(sealMs=9), ("idle", [{"sealMs": 9}, {"sealMs": 9, **over}]))
+            hold[0], kept = 6, list(self.PROMPT)
+            self.assertEqual(main(), ("unknown", [{}, drawn]), "let go and held again: a prompt came, which the engine kept back")
+            self.assertEqual(main(), ("unknown", [{}]))
+
+    def add(self, path, rows):
+        with open(path, "a") as f:
+            f.writelines(json.dumps({"uuid": str(uuid.uuid4()), **r}) + "\n" for r in rows)
+
+
 class AnothersPid(unittest.TestCase):
     def test_a_pid_given_to_another_is_no_helper(self):
         """A helper that ended between the two looks, its pid now a process of a command that runs on."""

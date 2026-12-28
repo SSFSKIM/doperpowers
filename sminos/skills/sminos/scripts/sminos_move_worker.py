@@ -77,6 +77,7 @@ import contextlib
 import fcntl
 import importlib.util
 import json
+import math
 import os
 import sys
 import threading
@@ -98,6 +99,7 @@ TIMES = {
     "patience": 300.0,       # how long a moment without one is waited for
     "rest_grace": 120.0,     # past the limit on a running call, what coming to rest may still take
     "write_wait": 20.0,      # every loop held, and a last row not on disk: then let go, and held again
+    "blind_wait": 60.0,      # nothing left to wait for but loops that nobody can tell the state of: then given up, since the session stands still for it
     "settle": 3.0,           # a thawed process that is still there after this stays
     "offer_wait": 1800.0,    # B's time to place, start and prove
     "link_wait": 180.0,      # how long the link may be gone while B is asked
@@ -125,6 +127,7 @@ TIMES = {
     "keep": 7 * 86400.0,     # an undone move's journal once B has heard; and a move at B never offered to be proven
 }
 TIMES.update(json.loads(os.environ.get("SMINOS_MOVE_TIMES") or "{}"))
+UNSEEN = "what it does cannot be told yet, since its plugins were loaded again in the middle of a step: try again in some minutes"
 PASS_BYTES = 64 << 20
 PASSES = 6
 HOLDS = 3                    # times the session is brought to rest before its unwritten rows, or a hold not renewed, call the move off
@@ -683,8 +686,10 @@ class Source(Worker):
             if seconds < TIMES["pass_s"] or sent < PASS_BYTES:
                 break
         until, last = time.monotonic() + TIMES["patience"], time.monotonic()
-        while time.monotonic() < until:
-            if self.P.rest.longest(self.s) < TIMES["quiet_s"]:
+        while (longest := self.P.rest.longest(self.s)) >= TIMES["quiet_s"]:
+            if time.monotonic() > until:
+                if longest == math.inf:   # nothing is held yet, so it costs the session nothing
+                    raise Refused(UNSEEN)
                 break
             self.cancelled()
             time.sleep(TIMES["poll"])
@@ -739,7 +744,7 @@ class Source(Worker):
 
     def come_to_rest(self):
         """Until every loop is at rest, and at most until the time is over that `rest` gave it."""
-        tries, still = 1, None
+        tries, still, blind = 1, None, None
         while True:
             self.cancelled()
             if time.time() > self.until:
@@ -749,6 +754,9 @@ class Source(Worker):
             # The engine keeps a last row to itself at times, until something later is written: nothing but a step of the
             # session's brings it out, and a session held for it would stand still for as long as it is. And it ends an
             # agent that has stood still for its time, which is lost then: a step starts that time anew.
+            blind = (blind or time.monotonic()) if self.unseen else None
+            if blind and time.monotonic() - blind > TIMES["blind_wait"]:
+                raise Refused(UNSEEN)
             still = (still or time.monotonic()) if self.unwritten else None
             if self.stalling or still and time.monotonic() - still > TIMES["write_wait"]:
                 if tries == HOLDS:
@@ -769,7 +777,7 @@ class Source(Worker):
     def at_rest(self):
         """The session as it stands at rest, or None while it does not, or no longer may."""
         if not self.holds_on():
-            self.unwritten = self.stalling = False
+            self.unwritten = self.unseen = self.stalling = False
             return None
         try:
             got = self.P.rest.state(self.s, self.op) or {}
@@ -780,7 +788,7 @@ class Source(Worker):
             print("%s it is asked again how it stands: %s" % (time.strftime("%H:%M:%S"), words_of(e)), flush=True)
             got = {}
         waits = got.get("waits_for") or ()
-        self.unwritten = bool(waits) and all(w.get("state") == "writing" for w in waits)
+        self.unwritten, self.unseen = (bool(waits) and all(w.get("state") == state for w in waits) for state in ("writing", "unknown"))
         self.mind_stall(got)
         self.stalling = bool(self.stall) and time.time() > self.stall / 1000 - TIMES["stall_left"]
         if got:

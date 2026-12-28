@@ -5,6 +5,7 @@ import { PARKED } from '../../hooks/mods/move-gate'
 import type { Plan, Revival } from '../../hooks/mods/move-gate'
 import { NOT_REPORTED, ended, notRun } from '../../hooks/mods/move-rest'
 import { loopOf, moving, wordsOf, writeList } from '../../hooks/mods/move-state'
+import { state } from '../../hooks/mods/bridge-state'
 import { HOME, OP, SID, gateFile, markerFile, moveHarness } from './move-harness'
 
 tier('user')
@@ -89,6 +90,23 @@ describe('coming to rest', () => {
     await h.pass(12_000)
     expect(h.requests).toEqual(['main'])
     expect((await h.op('move-state')).code).toBe('not-held')
+  })
+
+  test('main that a module loaded again never saw is idle once its own record says so', async () => {
+    const h = moveHarness()
+    await h.start()
+    state.isTurnUnknown = true
+    const main = async (body = {}) => ((await h.op('move-state', body)).result?.loops as { id: string; state: string }[]).find((l) => l.id === 'main')?.state
+    await h.op('move-rest', REST)
+    expect(await main()).toBe('unknown')
+    expect((await h.op('move-state')).result?.isAtRest).toBe(false)
+    expect(await main({ mainOver: true })).toBe('idle')
+    expect((await h.op('move-state', { mainOver: true, sealMs: 1_000 })).result?.isAtRest).toBe(true)
+    expect(await main()).toBe('unknown')
+    expect(state.isTurnUnknown).toBe(true)
+    await h.turn(undefined, 'go')
+    expect(await main({ mainOver: true })).toBe('held')
+    state.isTurnUnknown = false
   })
 
   test('a renewal that comes to it only as it is let go holds nothing', async () => {

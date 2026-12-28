@@ -24,16 +24,18 @@ move is answered from there.
 
 - [x] (2026-12-26) Findings of five investigations gathered (ledger).
 - [x] (2026-12-27) Architectural spec review folded.
-- [x] M1 MAWS: a session's binding can be transferred (hub, endpoint, app): MAWS PRs 1298 and 1299, reviewed, not yet landed.
+- [x] M1 MAWS: a session's binding can be transferred (hub, endpoint, app): MAWS PRs 1298 and 1299, released.
 - [x] M2 sminos: a session's home, its transfer and its fence.
 - [x] M3 sminos: cargo and worktrees.
 - [x] M4 sminos: rest, gate, notice and revival.
 - [x] M5 sminos: the mover, its journal, preflight and recovery.
 - [x] (2026-12-27) First whole moves committed between the two Macs on the live rig; most of A1 to A8 seen once.
-- [ ] The assembled branch's review at xhigh (65 findings, triaged) mended, the scenarios passed twice on the final code.
-- [ ] Stage 1 proven on disposable sessions, both directions; independent review.
-- [ ] Stage 1 installed on both Macs; the owner's chosen session moved.
-- [ ] Stage 2: Linux.
+- [x] (2026-12-28) The assembled branch's review at xhigh (65 findings, triaged) mended; every scenario of A1 to A11 passed at least twice, and once more on what sminos 1.152.0 releases.
+- [x] (2026-12-28) Stage 1 on both Macs with all of the owner's plugins, both directions, on disposable sessions; then the session the owner chose.
+- [x] (2026-12-28) Stage 2: a container, a small rented host and a large one (Linux, x86-64), there and back, from either Mac.
+- [x] (2026-12-28) What real sessions on a starved machine found, mended: 1.153.0 to 1.155.1 (Outcomes).
+- [ ] The first real session on a Linux host.
+- [ ] What another program keeps for a session comes along (carriers, 1.154.0): shown with a stand-in; the model gateway's own export and import are still to come.
 
 ## Design
 
@@ -369,4 +371,29 @@ owner's to choose, after A1 to A11.
 
 ## Outcomes & Retrospective
 
-Pending.
+A session with agents at work at any depth goes from one machine to another and works on: the conversations, worktrees with
+their uncommitted work, files, messages, questions, schedules and running commands of A1 to A9 come over, no command of
+some thousands ran twice or was lost, and a move that fails leaves the session at work where it was.
+
+**What a person feels.** The session works on while it is copied. It then stands still for 15 to 45 s between two Macs, one of them
+at a load of 300 to 500; 17 to 38 s between a calm Mac and a Linux host; 110 to 440 s an agent off a Mac so busy that an ordinary step
+takes minutes there. A command under way is waited for up to the limit (10 min unless said otherwise) and counts on top. 0 or 1 extra
+model step for each agent. Copying goes at 2 to 4 MB/s; a second move sends only what changed (1.2 GB in 40,008 files: 7 min there,
+2 min 20 s back).
+
+**What does not come.** An Astra agent's earlier reasoning, which the model gateway keeps and not the session: it is dropped once, at the
+move, and kept from then on. A compiled program between two kinds of machine. A plugin or program the other machine lacks: the check names it.
+
+**What real sessions found that the rig had not.** All of it came from a source machine at a load of 200 and more, or from what other
+people's tools do to a session, and each cost the session nothing but a move called off:
+
+- a session's bridge can take over 20 s for one answer, and its process can stand still for a minute: a question may
+  now take a minute and is asked again, and the hold outlasts two minutes without a renewal (1.154.0, 1.155.0);
+- a plugin update makes an idle session load its plugins again, and the module, new, knows nothing of a main agent that waits for its
+  agents. The mover then goes by what main's transcript says, for one look at a time (1.155.1). Shown live by updating the plugin under
+  such a session and moving it: 51 s in all, 23 s of them for its agent;
+- the check has to say what the session will miss at the other end in the words of its own work, or nobody reads it.
+
+**What was learned for the next such thing.** The rig with a home, hub and disk of its own, and agents that log every command, made
+"exactly once" countable, and paid for itself in the first night. What it could not stand in for was an overloaded machine with everybody's plugins: a move is worth showing there early. A move is only as good as its undoing: of the
+moves that failed on real sessions, none lost anything, and that is what made it possible to go on trying.
