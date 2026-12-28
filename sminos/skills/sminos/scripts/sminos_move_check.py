@@ -1292,17 +1292,20 @@ def judge_log(f, to, facts, got):
                 continue
             w = e["writer"]
             seq = got["heads"].get(w, [0])[0]
-            writers.add(w)
-            if seq < e["seq"]:
-                behind.add(w)
+            to_it = sminos.addressed_to(e, facts["session"], carried=True)
             if sminos.writer_session(w) == facts["session"]:
                 own.add(w)
             elif e["ts"] >= day:
                 recent.add(w)
-                if sminos.addressed_to(e, facts["session"], carried=True):
+                if to_it:
                     senders.add(w)
                     if seq < e["seq"]:
                         missing.add(w)
+            elif not to_it:
+                continue   # the session waits for nothing in it, and one from before the project's hub never leaves its machine
+            writers.add(w)
+            if seq < e["seq"]:
+                behind.add(w)
     except (OSError, ValueError, sminos.PositionsUnread) as e:
         return f.warn("project-log", "This machine could not read the project's log: %s" % sentence(e))
     if not behind:
@@ -1311,7 +1314,7 @@ def judge_log(f, to, facts, got):
     why = ("it does not know this session" if own and own.isdisjoint(known) else
            "it lacks messages from most of this session's recent senders" if 2 * len(missing) > len(senders) else
            "it does not know most of the project's recent writers" if 2 * len(recent - known) > len(recent) else "")
-    (f.refuse if why else f.warn)("project-log", "%s is still taking in the project's messages: %d of %d writer logs caught up "
+    (f.refuse if why else f.warn)("project-log", "%s is still taking in the project's messages: %d of the %d writer logs that matter to it caught up "
                                  "through five minutes ago%s. %s" % (to, len(writers - behind), len(writers), "; " + why if why else "",
                                  "Ask again in a few minutes." if why else "Messages may wait until it catches up."))
 
