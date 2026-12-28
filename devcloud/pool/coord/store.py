@@ -890,7 +890,9 @@ class Store(fleet.Fleet):
             return dict(job=job, attempt=n, path=path, machine=None, url=self.url + "/out/" + urllib.parse.quote(output),
                         ticket=wire.ticket(wire.digest(self._meta()["signing_key"]), output, expires))
         if path in report.get("not_kept", {}):
-            fail(410, "gone", report["not_kept"][path])
+            why = report["not_kept"][path]
+            early = why.startswith("kept until 2") and why[11:27] > time.strftime("%Y-%m-%d %H:%M", time.gmtime(self.clock()))
+            fail(410, "gone", f"it was to be {why}, but went before, when the coordinator's disk was full; make it again" if early else why)
         if path not in report.get("outputs", []) and not self._workspace(row):
             fail(410, "gone", f"Job {job} no longer has {path} or its workspace.")
         serve = (m["facts"] or {}).get("serve")

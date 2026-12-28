@@ -876,21 +876,26 @@ class Fleet:
         return old
 
     def evicted(self, short):
-        """And of the oldest others that nobody has asked for, while the disk is `short` of that many bytes; none of the last twelve hours, in which 19 of
-        20 of those are asked for that ever are."""
+        """And of others that nobody has asked for, while the disk is `short` of that many bytes: the largest and oldest first, since a twentieth of them
+        takes three quarters of the room, while a small one that many jobs begin with costs none. None that was made or that a job named in
+        the last twelve hours: nine in ten jobs that name one do so within six."""
         if short <= 0:
             return []
-        gone = []
+        gone, now, there = [], self.clock(), []
         with self._tx():
-            wanted = self._inputs()
-            for r in list(self._run("SELECT k.* FROM kept k JOIN jobs j ON j.id=k.job WHERE j.ended<? AND NOT EXISTS("
-                                    "SELECT 1 FROM keeps w WHERE w.job=k.job AND w.path=k.path AND w.until>?) ORDER BY j.ended", self.clock() - 12 * 3600, self.clock())):
+            wanted, other = self._inputs(), dict(tuple(r) for r in self._run("SELECT id,job FROM aliases"))
+            named = {other.get(r[0], r[0]) for r in self._run("SELECT DISTINCT json_extract(a.value,'$.job') FROM jobs j, json_each(j.submission,'$.after') a "
+                                                             "WHERE j.submitted>? AND j.state!='cancelled'", now - 12 * 3600)}
+            for r in self._run("SELECT k.*,j.ended FROM kept k JOIN jobs j ON j.id=k.job WHERE j.ended<? AND NOT EXISTS("
+                               "SELECT 1 FROM keeps w WHERE w.job=k.job AND w.path=k.path AND w.until>?)", now - 12 * 3600, now):
+                if r["job"] not in named and (r["job"], r["path"]) not in wanted:
+                    file = self.kept_path(r["job"], r["attempt"], r["path"], r["tar"] & ZIPPED)
+                    there.append((r, file.stat().st_blocks * 512 if file.exists() else 0))
+            for r, size in sorted(there, key=lambda x: x[1] * (now - x[0]["ended"]), reverse=True):
                 if short <= 0:
                     break
-                file = self.kept_path(r["job"], r["attempt"], r["path"], r["tar"] & ZIPPED)
-                if (r["job"], r["path"]) not in wanted:
-                    short -= file.stat().st_blocks * 512 if file.exists() else 0
-                    gone.append(r)
+                short -= size
+                gone.append(r)
             return self._forget_kept(gone)
 
 
