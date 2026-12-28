@@ -101,7 +101,12 @@ describe('coming to rest', () => {
     expect(await main()).toBe('unknown')
     expect((await h.op('move-state')).result?.isAtRest).toBe(false)
     expect(await main({ mainOver: true })).toBe('idle')
-    expect((await h.op('move-state')).result?.isAtRest).toBe(true)
+    expect((await h.op('move-state', { mainOver: true, sealMs: 1_000 })).result?.isAtRest).toBe(true)
+    expect(await main()).toBe('unknown')
+    expect(state.isTurnUnknown).toBe(true)
+    await h.turn(undefined, 'go')
+    expect(await main({ mainOver: true })).toBe('held')
+    state.isTurnUnknown = false
   })
 
   test('a renewal that comes to it only as it is let go holds nothing', async () => {

@@ -54,9 +54,15 @@ LOOK_S = 60              # how long one that has much to do is asked how it stan
 TREE_S = 20              # how long a child that cannot be named is looked at again: one between two programs is another at the next look
 MODEL_ROWS = ("user", "assistant")
 SAID_ROWS = (*MODEL_ROWS, "queued_command", "compact_boundary")   # with what a loop was given on the way to its next request
+# What a slash command leaves as rows of the person's: its output, and before that its name, or nothing where a plugin ran it.
+OUTPUT_ROW = re.compile(r"\s*<local-command-(stdout|stderr)>.*</local-command-\1>\s*", re.S)
+COMMAND_ROW = re.compile(r"\s*(\(no content\)|<local-command-caveat>.*</local-command-caveat>|<command-name>[^<]*</command-name>\s*"
+                         r"<command-message>.*?</command-message>\s*(<command-args>.*</command-args>)?)?\s*", re.S)
 
 
 # ------------------------------------------------------------------ the bridge
+
+_UNSEEN = {}   # the sessions whose module knows nothing of main: {session: the move for which the engine was made to write what it kept back}
 
 
 class Late(Refused):
@@ -84,32 +90,50 @@ def ask(session, op, body, wait_ms=20000):
 
 def _asked(session, op, body):
     """An answer that says how each loop stands. A module loaded again in a session has seen nothing of main until its next
-    step, and there is none for as long as it waits for its agents: main's own record says then that its turn is over."""
-    got = ask(session, op, body, wait_ms=int(LOOK_S * 1000))
+    step, and there is none for as long as it waits for its agents. Main's own record says then whether its turn is over: read
+    anew for each question, since the module keeps nothing of it, and once the session is held only after the engine wrote what it kept back."""
+    got, told = None, False
+    if session in _UNSEEN:
+        told = _is_over(_transcript(session))
+    got = ask(session, op, {**body, "mainOver": True} if told else body, wait_ms=int(LOOK_S * 1000))
     main = next((v for v in got.get("loops") or () if v["id"] == MAIN), {})
-    if main.get("state") == "unknown" and _is_over(_transcript(session)):
+    if main.get("state") != "unknown" or told:
+        return got
+    if op == "move-state" and _UNSEEN.get(session) != body["move"]:
+        path = _transcript(session)
+        was = os.path.getsize(path)
+        ask(session, op, {"move": body["move"], "unwritten": True}, wait_ms=int(LOOK_S * 1000))
+        _until(lambda: os.path.getsize(path) > was, DRAWN_S, 0.1)
+        _UNSEEN[session] = body["move"]
+    else:
+        _UNSEEN.setdefault(session, None)
+    if _is_over(_transcript(session)):
         got = ask(session, op, {**body, "mainOver": True}, wait_ms=int(LOOK_S * 1000))
     return got
 
 
 def spoken(mm):
-    """A transcript's rows, last first, without those a slash command left, which are nobody's words to the model: its name and
-    its output, and the empty prompt of one that a plugin ran, with the engine's `local_command` after it (2.1.358)."""
+    """A transcript's rows, last first, without those a slash command left, which are nobody's words to the model: its output,
+    and what stands right before that, its name and the engine's caveat, or the empty prompts of one that a plugin ran (2.1.358)."""
     ran = False
     for row, _ in A._rows_back(mm):
-        ran = ran or _kind(row) == "local_command"
-        text = (row.get("message") or {}).get("content") if row.get("type") == "user" else None
-        if not isinstance(text, str) or not (text.lstrip().startswith(S.COMMAND_ROW_TAGS) or ran and text.strip() in ("", "(no content)")):
+        kind = _kind(row)
+        text = (row.get("message") or {}).get("content") if kind == "user" else None
+        if kind == "local_command" or isinstance(text, str) and OUTPUT_ROW.fullmatch(text):
+            ran = True
+        elif not (ran and isinstance(text, str) and COMMAND_ROW.fullmatch(text)):
+            ran = ran and kind not in SAID_ROWS
             yield row
 
 
 def _is_over(transcript):
-    """Whether the last turn of a transcript is over: nothing said after the row that the engine ends each with (2.1.358)."""
+    """Whether the last turn of a transcript is over: whole to its end, and nothing said after the row that the engine ends each
+    turn with (2.1.358)."""
     mm = A._open_map(transcript)
     if mm is None:
         return False
     with contextlib.closing(mm):
-        return next((k for k in map(_kind, spoken(mm)) if k == "turn_duration" or k in MODEL_ROWS), None) == "turn_duration"
+        return mm[-1:] == b"\n" and next((k for k in map(_kind, spoken(mm)) if k == "turn_duration" or k in SAID_ROWS), None) == "turn_duration"
 
 
 def look(session):

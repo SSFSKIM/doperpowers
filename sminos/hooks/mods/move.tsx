@@ -577,10 +577,8 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
   }
   const released = releases.get(command.move)
   await known($)
-  if (command.mainOver === true && state.mainTurn === undefined) {
-    // By its own record (sminos_move_rest._asked): since this module was loaded it began no turn, or it were known here.
-    state.isTurnUnknown = false
-  }
+  // Main's turn is over by its own record (sminos_move_rest._asked). It counts for this one look, where nothing is known here.
+  const isMainOver = command.mainOver === true
   switch (command.op) {
     case 'move-rest': {
       if (!isText(command.move) || !isText(command.to)) {
@@ -628,13 +626,13 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
         $.ui.log(`sminos: this session is being moved to ${rest.to}, and is held until then.`)
       }
       if (command.sealMs === undefined) {
-        return { ok: true, result: await restNow($, now) }
+        return { ok: true, result: await restNow($, now, isMainOver) }
       }
       // Before the look: one that fires in between is caught.
       const scheduled = await schedules($)
       // Sealed before it is looked at, so that no request goes between the look and its answer.
       rest.sealedUntil = (await $.clock.now()) + Math.min(LEASE_MAX_MS, ms(command.sealMs, 0))
-      const answer = await restNow($, now)
+      const answer = await restNow($, now, isMainOver)
       if (!answer.isAtRest) {
         rest.sealedUntil = 0
         wakeAll()
@@ -679,7 +677,7 @@ export async function moveAnswer($: EngineInterface, command: Command): Promise<
           effort: state.override?.effort ?? moving.effort ?? null,
           gate: gateView(),
           held: [...moving.loops.values()].filter((l) => l.phase === 'held').map((l) => l.id),
-          loops: viewLoops(await $.agent.list(), state.isTurnUnknown === false),
+          loops: viewLoops(await $.agent.list(), state.isTurnUnknown === false || isMainOver),
         },
       }
     }
@@ -711,10 +709,10 @@ async function keepRest($: EngineInterface) {
 }
 
 /** Where the session stands on its way to rest. */
-async function restNow($: EngineInterface, now: number): Promise<Record<string, unknown> & { isAtRest: boolean }> {
+async function restNow($: EngineInterface, now: number, isMainOver = false): Promise<Record<string, unknown> & { isAtRest: boolean }> {
   const rest = moving.rest
   const isUnknown = (await state.isTurnStillUnknown?.()) ?? state.isTurnUnknown
-  const loops = viewLoops(await $.agent.list(), !isUnknown)
+  const loops = viewLoops(await $.agent.list(), !isUnknown || isMainOver)
   const isAtRest = rest !== undefined && loops.every((l) => l.isAtRest)
   const held = firstHeld()
   return {

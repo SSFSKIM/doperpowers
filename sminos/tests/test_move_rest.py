@@ -604,7 +604,9 @@ class Unseen(unittest.TestCase):
             {"type": "system", "subtype": "stop_hook_summary"}, {"type": "system", "subtype": "turn_duration"}]
     RELOAD = [{"type": "user", "isMeta": True, "message": {"content": "(no content)"}}, {"type": "user", "message": {"content": "(no content)"}},
               {"type": "system", "subtype": "local_command", "content": ""}, {"type": "queue-operation"}]
-    TYPED = [{"type": "user", "message": {"content": "<command-name>/model</command-name>"}}, {"type": "user", "message": {"content": "<local-command-stdout>ok"}}]
+    TYPED = [{"type": "user", "isMeta": True, "message": {"content": "<local-command-caveat>The command below</local-command-caveat>"}},
+             {"type": "user", "message": {"content": "<command-name>/model</command-name>\n  <command-message>model</command-message>\n  <command-args></command-args>"}},
+             {"type": "user", "message": {"content": "<local-command-stdout>ok</local-command-stdout>"}}]
     PROMPT = [{"type": "user", "message": {"content": "go on"}}]
 
     def path(self, rows):
@@ -618,9 +620,15 @@ class Unseen(unittest.TestCase):
         result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}}
         for over, rows in ((True, self.TOLD), (True, self.TOLD + self.RELOAD * 2), (True, self.TOLD + self.TYPED), (False, self.TOLD + self.PROMPT),
                            (False, self.TOLD + self.PROMPT + self.RELOAD), (False, self.TOLD + self.RELOAD[:2]), (False, self.TOLD[:2]),
-                           (False, [*self.TOLD, result]), (False, [])):
+                           (False, self.TOLD + self.TYPED[:2]), (False, self.TOLD + [{"type": "user", "message": {"content": "<command-name> how do I parse this?"}}] + self.RELOAD),
+                           (False, [*self.TOLD, {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "done"}}]),
+                           (False, [*self.TOLD, {"type": "system", "subtype": "compact_boundary"}]), (False, [*self.TOLD, result]), (False, [])):
             with self.subTest(rows=[r["type"] for r in rows]):
                 self.assertIs(R._is_over(self.path(rows)), over)
+        path = self.path(self.TOLD)
+        with open(path, "a") as f:
+            f.write('{"type":"user","mess')
+        self.assertFalse(R._is_over(path), "a row that is just being written")
 
     def test_what_a_slash_command_left_is_no_message_that_main_has_not_acted_on(self):
         import sminos_move_parts as parts
@@ -629,15 +637,27 @@ class Unseen(unittest.TestCase):
             with self.subTest(told), mock.patch.object(S, "transcript_now", lambda s: path):
                 self.assertEqual(["go on" in t for t in parts.gate._unanswered("s")], [True] * told)
 
-    def test_the_module_is_told_so_and_only_then(self):
+    def test_the_module_is_told_so_each_time_and_only_then(self):
         def said(session, op, body, wait_ms):
             asked.append(body)
+            if body.get("unwritten") and kept:   # what the engine kept back reaches the disk
+                with open(path, "a") as f:
+                    f.write(json.dumps({"uuid": "u1", **kept.pop()}) + "\n")
             return {"loops": [{"id": "a1", "state": "unknown"}, {"id": "main", "state": "idle" if body.get("mainOver") else "unknown"}]}
-        for rows, state, times in ((self.TOLD + self.RELOAD, "idle", 2), (self.TOLD + self.PROMPT, "unknown", 1)):
-            asked, path = [], self.path(rows)
-            with self.subTest(state), mock.patch.object(R, "ask", said), mock.patch.object(R, "_transcript", lambda s: path):
-                self.assertEqual([v["state"] for v in R._asked("s", "move-state", {"move": "op"})["loops"]], ["unknown", state])
-                self.assertEqual(asked, [{"move": "op"}, {"move": "op", "mainOver": True}][:times])
+
+        def main():
+            return next(v["state"] for v in R._asked("s", "move-state", {"move": "op"})["loops"] if v["id"] == "main")
+        plain, over, drawn = {"move": "op"}, {"move": "op", "mainOver": True}, {"move": "op", "unwritten": True}
+        for kept, state, first, later in (([], "idle", [plain, drawn, over], [over]), (list(self.PROMPT), "unknown", [plain, drawn], [plain])):
+            asked, path = [], self.path(self.TOLD + self.RELOAD)
+            with self.subTest(state), mock.patch.object(R, "ask", said), mock.patch.object(R, "_transcript", lambda s, path=path: path), \
+                    mock.patch.object(R, "DRAWN_S", 0.1), mock.patch.dict(R._UNSEEN, clear=True):
+                self.assertEqual((main(), asked), (state, first))
+                asked.clear()
+                self.assertEqual((main(), asked), (state, later))
+                with open(path, "a") as f:
+                    f.write(json.dumps({"uuid": "u2", **self.PROMPT[0]}) + "\n")
+                self.assertEqual(main(), "unknown", "what came since counts")
 
 
 class AnothersPid(unittest.TestCase):
