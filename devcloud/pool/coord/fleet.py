@@ -25,13 +25,14 @@ CREATE TABLE IF NOT EXISTS changes(
  next REAL, ended REAL, error TEXT DEFAULT '');
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_change ON changes(machine) WHERE state='open';
 CREATE TABLE IF NOT EXISTS power_spans(machine TEXT, since REAL, until REAL, "is" TEXT, price JSON);
+CREATE TABLE IF NOT EXISTS unpaid(cloud TEXT PRIMARY KEY, at REAL);
 CREATE TABLE IF NOT EXISTS due_accounts(account TEXT PRIMARY KEY, copied REAL);
 CREATE TABLE IF NOT EXISTS kept(job INTEGER, attempt INTEGER, path TEXT, until REAL, bytes INTEGER, mode TEXT, tar INTEGER,
  PRIMARY KEY(job, attempt, path));
 """
 COLUMNS = (("machines", "power", "JSON"), ("jobs", "reruns", "INTEGER DEFAULT 0"), ("jobs", "before", "JSON"),
            ("use_history", "asked_cores", "REAL"), ("use_history", "asked_gb", "REAL"), ("use_history", "exit", "INTEGER"),
-           ("use_history", "asked_gpu_gb", "REAL"))
+           ("use_history", "asked_gpu_gb", "REAL"), ("jobs", "head", "REAL"))
 
 POOL, KIND, CHANGE = "devcloud-pool", "devcloud-kind", "devcloud-change"
 UP_S = {"create": 240, "start": 90}     # until a kind or a machine has shown its own
@@ -310,7 +311,14 @@ class Fleet:
                 return False
             if now["what"] in ("stop", "delete") and not step.get("sent"):
                 why, back = None, step.get("was")
-                if not m["config"]["permissions"].get(now["what"]):
+                if not now["by"] and self._unpaid(m):
+                    if step.get("unheard"):
+                        self._step(now, self.clock() + ANSWER_S, now["error"])
+                        return False
+                    why = "nobody pays its cloud: it would not come back"
+                if why:
+                    pass
+                elif not m["config"]["permissions"].get(now["what"]):
                     why = f"the pool may not {now['what']} it any more"
                 elif back == "off" and there and there != "off":
                     why, back = "somebody started it", "on"
@@ -338,6 +346,10 @@ class Fleet:
             if not c:
                 return
             m, now, step = self._machine(c["machine"]), self.clock(), c["step"]
+            if refused and refused.startswith("unpaid:"):
+                self._run("INSERT OR REPLACE INTO unpaid VALUES(?,?)", self._cloud(m), now)
+            elif not refused and not unclear and c["what"] in ("create", "start"):
+                self._run("DELETE FROM unpaid WHERE cloud=?", self._cloud(m))
             if unclear:
                 tries = step.get("tries", 0) + 1
                 self._step(c, now + min(60, 5 * 2 ** min(tries, 5)), unclear, tries=tries)
@@ -518,7 +530,7 @@ class Fleet:
             # What it printed so far stays the beginning of its log, whose bytes a reader counts.
             if not again:
                 before = [*before, [row["attempt"], None, why]]             # how much that is, is settled by the next grant
-            self._run("UPDATE jobs SET state='queued',reruns=reruns+?,reason=NULL,estimate=NULL,before=? WHERE id=?", int(not again), encode(before), row["id"])
+            self._run("UPDATE jobs SET state='queued',reruns=reruns+?,reason=NULL,estimate=NULL,head=NULL,before=? WHERE id=?", int(not again), encode(before), row["id"])
 
     # --- the listing: machines the record doesn't know -------------------------------
 
@@ -600,15 +612,14 @@ class Fleet:
 
     def _let_go(self):
         now = self.clock()
-        held, unpaid = None, self._unpaid()
+        held = None
         for m in list(self._run("SELECT * FROM machines WHERE json_extract(config,'$.cloud') IS NOT NULL")):
             power, cfg, what = m["power"] or {}, m["config"], self._is(m)
-            stays = self.providers.get(cfg["cloud"]["account"], cfg["cloud"]["account"]) in unpaid
             may, change = cfg["permissions"], self._change(m["name"])
             spec = (self._one("SELECT spec FROM kinds WHERE name=?", cfg.get("kind")) or {"spec": {}})["spec"]
             ours = cfg["state"] in ("open", "draining")         # one taken out of the pool is a person's
             if what == "off" and ours and may.get("delete") and not change and power.get("paused", 0) <= now:
-                if not stays and now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
+                if not self._unpaid(m) and now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
                     if not self._disk_holds(m):
                         self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
                     elif (not power.get("consent") or self._waited_output(m["name"])) and may.get("start") and account_there(m, self.accounts) and (
@@ -637,20 +648,20 @@ class Fleet:
                 continue
             if price.get("hourly") and (now - power.get("made", now)) % 3600 < 3600 - HOUR_END_S:
                 continue
-            if stays:
+            if self._unpaid(m):
                 continue
             how = "delete" if may.get("delete") and price.get("stops") is False else "stop" if may.get("stop") else None
             if how and (how == "delete" or price.get("stops") is not False):
                 self._ask_to_go(m, how, "idle")
 
-    def _unpaid(self):
-        """The clouds that refuse to start anything because nobody pays: there a machine that goes doesn't come back, and nothing else says
-        so (Google's project still reads as paid). Until one starts there again, or the last refusal is six hours old."""
-        return {self.providers.get(r[0], r[0]) for r in self._run(
-            "SELECT json_extract(m.config,'$.cloud.account') AS account FROM changes c JOIN machines m ON m.name=c.machine "
-            "WHERE c.what IN ('start','create') AND c.error LIKE '%billing%' AND coalesce(c.ended,c.made)>? AND NOT EXISTS("
-            "SELECT 1 FROM changes d JOIN machines n ON n.name=d.machine WHERE d.what IN ('start','create') AND d.state='done' AND d.ended>c.made "
-            "AND json_extract(n.config,'$.cloud.account')=account)", self.clock() - UNPAID_S)}
+    def _cloud(self, m):
+        account = m["config"]["cloud"]["account"]
+        return self.providers.get(account, account)
+
+    def _unpaid(self, m):
+        """Its cloud refuses to start anything because nobody pays: a machine that goes doesn't come back then, and nothing else says so
+        (Google's project still reads as paid). Until one starts there again, or that refusal is six hours old."""
+        return self._one("SELECT 1 FROM unpaid WHERE cloud=? AND at>?", self._cloud(m), self.clock() - UNPAID_S)
 
     def _disk_holds(self, m):
         """Why a machine that is off can't be deleted yet, or None."""

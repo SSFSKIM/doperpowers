@@ -237,7 +237,7 @@ class Create(GceCase):
     def test_refusals_in_the_answer(self):
         for (status, body), kind in [(error(403, "quotaExceeded", QUOTA[1]), "quota"), (error(429, "QUOTA_EXCEEDED", QUOTA[1]), "quota"),
                                      (error(503, *STOCKOUT), "unavailable"), (error(403, "limitExceeded"), "limit"),
-                                     (error(403, "forbidden", "This API method requires billing to be enabled. Please enable billing on project #1"), "limit"),
+                                     (error(403, "forbidden", "This API method requires billing to be enabled. Please enable billing on project #1"), "unpaid"),
                                      (error(400, "invalid", "Invalid value for field 'resource.machineType': ''."), "unavailable"),
                                      (error(400, "invalid", "Invalid value for field 'resource.name': 'X'."), "invalid"),
                                      (error(412, "conditionNotMet", "Constraint constraints/compute.vmExternalIpAccess violated"), "invalid"),
