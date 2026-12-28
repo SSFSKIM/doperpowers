@@ -1240,8 +1240,11 @@ def let_be(found, paths):
 
 def look_again(source, far, found):
     """Only a unit selected on the preceding pass can skip its look. In particular, a folder
-    left behind then may be clear now, or a launch option may have begun to name it."""
-    new = {u["key"] for u in found["units"]} - set(source.kept["looked"])
+    left behind then may be clear now, or a launch option may have begun to name it. A folder
+    outside the session's own that nobody named is looked at every time: another session may
+    have put something in its way since, and that folder then stays behind, not the session."""
+    looked, named = set(source.kept["looked"]), set(map(real, (source.kept["options"] or {}).get("with", ())))
+    new = {u["key"] for u in found["units"] if u["key"] not in looked or optional(u) and u["path"] not in named}
     if new:
         said = ask_look(source, far, found, new)
         refused, dropped = weigh(source, found, said, new)
