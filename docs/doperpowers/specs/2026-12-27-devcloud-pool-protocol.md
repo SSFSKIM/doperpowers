@@ -186,7 +186,7 @@ A different incarnation whose record has the attempt with `began` and no `end.js
 One SQLite file, WAL, `synchronous=FULL`, one writer. Tables: `meta` (generation, disk id), `tokens`, `machines`, `jobs`, `attempts`
 (one row per grant, with machine, incarnation, generation, state, use, end), `first_windows`, `first_jobs`, `use_history` (project, job name or
 command, seconds, peaks, machine), `decisions` (every grant with alternatives and estimated finishes; a wait when its kind
-changes, and at most every five minutes when its machine or holders do; a week of them; of a wait only the names of the other machines it could have), `samples` (per machine per minute). Ids are never used twice, across
+changes, and at most every five minutes when its machine or holders do, or one resource for another; a week of them; of a wait only the names of the other machines it could have), `samples` (per machine per minute). Ids are never used twice, across
 generations too.
 
 The coordinator starts as `python3 -m pool.coord --dir <state> --listen <address>:<port>`; `python3 -m pool.coord admin --dir <state>` with `token client
