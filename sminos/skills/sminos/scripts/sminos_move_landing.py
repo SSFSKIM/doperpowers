@@ -435,7 +435,7 @@ class Landing:
                 u["stage"] = self.stage_root(u)
             new[u["key"]] = u
         for key in [k for k in have if k not in new]:
-            clear_stage(have[key])
+            remove(have[key]["stage"])
             remove(os.path.join(self.dir, "index", str(have[key]["n"])))
             self.idx.pop(key, None)
         self.meta["units"] = new
@@ -872,8 +872,6 @@ class Landing:
     def seal(self, head):
         """Everything is here: held against the source's digests, made ready to be put in place, and judged."""
         units, wrong = self.meta["units"], []
-        if units.keys() != head["digests"].keys():
-            raise FarError("the units here are not the ones to be sealed")
         for key, (n, want) in head["digests"].items():
             idx = self.load(key)
             for rel, (e, where) in list(idx.items()):

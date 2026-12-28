@@ -192,7 +192,7 @@ class cargo:
         progress({"sent": 1, "read": 1, "seconds": 0})
         with world() as w:
             w["cargo"] = {"disk": list(w["a"]["fence"]), "whole": True}
-            return {"dropped": w["scenario"].get("dropped", [])}
+            return {"dropped": w["scenario"].get("dropped", []), "selected": w["scenario"].get("brought", [])}
 
     @staticmethod
     def place(op):
@@ -399,6 +399,8 @@ class gate:
             if me() == "b":
                 for path, _ in w["scenario"].get("dropped", []):
                     sin(w, path in " ".join(plan["differs"]), "the session was not told what stayed")
+                for path in w["scenario"].get("brought", []):
+                    sin(w, path in " ".join(plan["differs"]), "the session was not told what came after all")
             if w[me()]["plan"] != "opened " + op:
                 w[me()]["plan"] = op
 

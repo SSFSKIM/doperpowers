@@ -961,6 +961,16 @@ def weigh(source, found, said, only=None):
             refuse(key, w["path"], "is registered in the clone there and its folder is gone", "git -C %s worktree prune" % top)
         if there["tips"] and not gitside.related(w["repo"], there["tips"]):
             refuse(key, top, "is another repository there: the two have no commit in common")
+    # Two --with paths can name a folder and something inside it. A dropped folder may
+    # actually be a link there. No other unit, even one checked on a prior pass, goes through it.
+    roots = {u["path"] for u, _ in dropped}
+    for u in found["units"]:
+        if u["path"] not in roots and any(finding.inside(u["path"], p) for p in roots):
+            why = "lies inside a folder that stays behind"
+            if optional(u):
+                dropped.append((u, why))
+            else:
+                refuse(u["key"], u["path"], why)
     return refused, dropped
 
 
@@ -1202,7 +1212,9 @@ def go(session, op, link, last, config=None, options=None, progress=None, cancel
                 out = {"sent": far.sent, "read": p.read, "files": p.files}
                 if last:
                     sealed = seal(source, far, found, states)
-                    out.update(sealed, dropped=list(source.kept["dropped"].values()))
+                    selected = {u["path"] for u in source.kept["units"].values()}
+                    out.update(sealed, selected=sorted(selected),
+                               dropped=[(x["path"], x["why"]) for x in found["left"] if x["path"] not in selected])
                 else:
                     out["meanwhile"] = p.meanwhile()
                     out["moved"] = [u for u, _ in source.finder().transcripts()[:1]] != [u["path"] for u in found["units"] if u["key"] == "transcript"]
@@ -1227,47 +1239,28 @@ def let_be(found, paths):
 
 
 def look_again(source, far, found):
-    """What is new since the check, or was never checked, is checked now; what was in the way of a folder outside stays."""
-    looked, dropped = set(source.kept["looked"]), {k: tuple(v) for k, v in source.kept.get("dropped", {}).items()}
-    # A launch option can have begun to name a folder that was optional on the preceding pass.
-    for u in found["units"]:
-        if not optional(u) and u["key"] in dropped:
-            del dropped[u["key"]]
-            looked.discard(u["key"])
-    found["units"] = [u for u in found["units"] if u["key"] not in dropped]
-    new = {u["key"] for u in found["units"]} - looked
+    """Only a unit selected on the preceding pass can skip its look. In particular, a folder
+    left behind then may be clear now, or a launch option may have begun to name it."""
+    new = {u["key"] for u in found["units"]} - set(source.kept["looked"])
     if new:
         said = ask_look(source, far, found, new)
-        refused, more = weigh(source, found, said, new)
+        refused, dropped = weigh(source, found, said, new)
         if refused:
             raise Refused("%s %s%s" % (refused[0]["path"], refused[0]["why"],
                                        " (and %d more like it)" % (len(refused) - 1) if len(refused) > 1 else ""))
-        dropped.update({u["key"]: (u["path"], why) for u, why in more})
-        found["units"] = [u for u in found["units"] if u["key"] not in dropped]
-    source.kept["looked"] = sorted(looked | new)
-    source.kept["dropped"] = dropped
+        out = {u["key"] for u, _ in dropped}
+        found["left"].extend({"path": u["path"], "why": why} for u, why in dropped)
+        found["units"] = [u for u in found["units"] if u["key"] not in out]
+    source.kept["looked"] = sorted(u["key"] for u in found["units"])
 
 
 def seal(source, far, found, states):
     """The far end holds everything, held against what the last pass read, and has judged that it can put it in place."""
     digests = {key: [len(source.entries(key)), digest(source.entries(key))] for key in source.kept["units"]}
-    while True:
-        said = far.call({"do": "seal", "digests": digests, "worktrees": [states[w["path"]] for w in found["worktrees"]]})
-        if not said["conflicts"]:
-            break
-        # Nothing has been placed. Withdraw whole units at both ends, including their stages, then
-        # prove the remaining set again against the very same reading. Each retry strictly shrinks it.
-        units = source.kept["units"]
-        for key, path, why in said["conflicts"]:
-            if key not in units or not optional(units[key]):
-                more = len(said["conflicts"]) - 1
-                raise Refused("%s %s at the other end%s" % (path, why, " (and %d more like it)" % more if more else ""))
-        for key, path, why in said["conflicts"]:
-            source.kept["dropped"].setdefault(key, (units[key]["path"], "%s %s" % (path, why)))
-            digests.pop(key, None)
-        source.take_units([u for key, u in units.items() if key in digests])
-        if far.call({"do": "units", "units": list(source.kept["units"].values())})["gen"] != source.kept["gen"]:
-            raise LinkLost("the other end lost the staged copy")
+    said = far.call({"do": "seal", "digests": digests, "worktrees": [states[w["path"]] for w in found["worktrees"]]})
+    if said["conflicts"]:
+        _, path, why = said["conflicts"][0]
+        raise Refused("%s %s at the other end%s" % (path, why, " (and %d more like it)" % (len(said["conflicts"]) - 1) if len(said["conflicts"]) > 1 else ""))
     source.kept["final"] = {"when": time.time(), "worktrees": list(states.values()), "steps": said["steps"]}
     whole = digest({key: ["l", d[1]] for key, d in digests.items()})
     return {"entries": sum(n for n, _ in digests.values()), "digest": whole}
@@ -1283,7 +1276,7 @@ def final(session, op, link, progress=None, cancelled=None, leave=()):
     """The last pass, after `fence`. What it returns is proved: the far end's copy equals what was read here. `leave`:
     absolute paths of files that stay at the other end as they are, whatever is here of them and whatever an earlier
     pass sent: a command that machine still runs writes its output there, and a file put in its place would cut it off.
-    The last call's list holds. `dropped`: [path, why] for each optional unit left out because of a conflict."""
+    The last call's list holds. `selected` and `dropped` (path, why) name what came and stayed on this pass."""
     return go(session, op, link, True, None, None, progress, cancelled, leave=leave)
 
 

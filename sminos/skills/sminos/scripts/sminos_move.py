@@ -330,8 +330,8 @@ def wait(op, quiet):
                 print(json.dumps(shown(rec)))
             elif rec["undo"]:
                 print(rec["undo"]["why"])
-            elif rec.get("dropped"):
-                print("\n".join(W.stayed(rec)))
+            elif changes := W.stayed(rec):
+                print("\n".join(changes))
             return 1 if rec["undo"] else 0
         time.sleep(1)
 
@@ -348,7 +348,8 @@ def shown(rec):
             "why": (rec["undo"] or {}).get("why") if rec["undo"] else rec.get("failure"),
             "owes": sorted(k for k, v in (rec.get("owed") or {}).items() if v), "problems": rec["problems"],
             "kept": (rec.get("cargo") or {}).get("kept") or rec.get("kept") or [], "waits": waits(rec),
-            "dropped": rec.get("dropped", []) if not rec["undo"] else []}
+            "dropped": rec.get("dropped", []) if not rec["undo"] else [],
+            "brought": rec.get("brought", []) if not rec["undo"] else []}
 
 
 def cmd_moves(a):
@@ -428,9 +429,12 @@ def account(rec):
     """What the notice calls the whole account of the move: a text of everything that did not come or differs."""
     with contextlib.suppress(Refused, KeyError, TypeError):
         report = J.get(J.files(rec["op"], "check.json"))
+        if "dropped" in rec:
+            # The size estimate and the lists beside it described a selection that may have changed.
+            report["cargo"].update(items=[], bytes=0, left=[])
         return "# %s, moved from %s to %s\n\n%s\n" % (
             rec["alias"], rec["self"]["machine"], rec["peer"]["machine"],
-            "\n".join([W.load_parts().check.words(report), *W.stayed(rec)]))
+            "\n".join([W.load_parts().check.words(report), *W.stayed(rec, complete=True)]))
     return ""
 
 

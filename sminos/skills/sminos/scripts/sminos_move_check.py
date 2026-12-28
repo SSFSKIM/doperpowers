@@ -925,13 +925,23 @@ def parts_here():
     return sminos.sibling_module("sminos_move_worker").load_parts()
 
 
-def log_tails(project, since=None):
-    """The last event of each writer, or with `since` back through the first older one. Use the
-    project log itself, not the hub's acknowledgements or the files' local arrival times. A writer
-    has one file per audience; neither the audience nor the writer is inferred from the file name."""
+def log_state(project):
+    """The same settled positions as the uplink. A refusal leaves a tombstone (spent) on
+    receiving machines and can leave the original event (withheld) on the writing one."""
     p = sminos.known_project_strictly(project)
     if p is None:
         raise ValueError("the project is not registered")
+    log = sminos.sibling_module("sminos_hublog").HubLog(p, {"machine": sminos.host_name()})
+    settled = log.spent()
+    for writer, seqs in log.withheld().items():
+        settled.setdefault(writer, set()).update(seqs)
+    return p, settled
+
+
+def log_tails(p, since=None, skip=None):
+    """The last event of each writer, or with `since` back through the first older one. Use the
+    project log itself, not the hub's acknowledgements or the files' local arrival times. A writer
+    has one file per audience; neither the audience nor the writer is inferred from the file name."""
     folder = os.path.join(p.home, "log")
     try:
         names = os.listdir(folder)
@@ -943,7 +953,7 @@ def log_tails(project, since=None):
         with open(os.path.join(folder, name), "rb") as f:
             for _, line in sminos._lines_backward(f, f.seek(0, os.SEEK_END)):
                 e = sminos.parse_event(line.decode("utf-8", "replace"))
-                if e is not None:
+                if e is not None and not (skip and e["seq"] in skip.get(e["writer"], ())):
                     yield e
                     if since is None or e["ts"] < since:
                         break
@@ -959,7 +969,17 @@ def takes(facts):
     pid = (facts.get("project") or {}).get("id")
     if pid:
         try:
-            answer["heads"] = {e["writer"]: [e["seq"], e["ts"]] for e in log_tails(pid)}
+            p, settled = log_state(pid)
+            heads = {e["writer"]: [e["seq"], e["ts"]] for e in log_tails(p)}
+            frontier = sminos.sibling_module("sminos_hublog").frontier
+            for writer, seqs in settled.items():
+                # As in the uplink's hello vector, even a writer with no file may be caught up.
+                # A tombstone has no event time, and never closes an earlier hole.
+                seq = heads.get(writer, [0])[0]
+                last = frontier(seq, seqs)
+                if last > seq:
+                    heads[writer] = [last, None]
+            answer["heads"] = heads
         except (OSError, ValueError, sminos.PositionsUnread) as e:
             answer["heads_error"] = sentence(e)
     return answer
@@ -1266,7 +1286,8 @@ def judge_log(f, to, facts, got):
     writers, behind, own = set(), set(), set()
     recent, senders, missing = set(), set(), set()
     try:
-        for e in log_tails(facts["project"]["id"], day):
+        p, settled = log_state(facts["project"]["id"])
+        for e in log_tails(p, day, skip=settled):
             if e["ts"] >= grace:
                 continue
             w = e["writer"]

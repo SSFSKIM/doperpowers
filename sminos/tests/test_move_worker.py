@@ -69,7 +69,7 @@ SCENARIOS = {
 }
 MORE = {
     "the check says no at once": ({"check": 1}, None, "undone"),
-    "a folder stayed": ({"dropped": [["/scratch", "a file is in the way"]]}, None, "done"),
+    "the folders changed": ({"dropped": [["/scratch", "a file is in the way"]], "brought": ["/cleared"]}, None, "done"),
     "what another program keeps for it cannot be read": ({"carrier": "export"}, None, "undone"),
     "what another program keeps for it cannot be put in place": ({"carrier": "import"}, None, "undone"),
     "B's disk is full": ({"disk_full": True}, None, "undone"),
@@ -187,6 +187,7 @@ class Case:
         self.at("a")
         self.op = os.urandom(8).hex()
         J.create(self.op, J.SOURCE, session=S, thread="t", alias="worker", project="p", limit=0.5, asker=None,
+                 announced=self.scenario.get("brought", []),
                  self={"machine": "a", "ref": "ref-a"}, peer={"machine": "b", "ref": "ref-b", "ssh": "b", "back": "" if self.scenario.get("no_way_back") else "a"})
         os.environ.update(SMINOS_MOVE_FAULT=self.fault and self.fault + (str(PAUSE * self.scale) if self.fault[-1] == "=" else ""),
                           SMINOS_MOVE_FAULT_TRACE=os.path.join(self.root, "trace") if self.trace else "")
@@ -330,6 +331,8 @@ class Case:
         if done and w["scenario"].get("dropped"):
             for path, _ in w["scenario"]["dropped"]:
                 must(path in w["told"][-1][2], "the asker was not told what stayed")
+            for path in w["scenario"]["brought"]:
+                must(path in w["told"][-1][2], "the asker was not told what came after all")
         if "differs_again" in w["scenario"]:
             must("Changed there" in w["told"][-1][2], "nobody was told of the files")
         kinds = ["done" if t[1] == "attention" else t[1] for t in w["told"]]

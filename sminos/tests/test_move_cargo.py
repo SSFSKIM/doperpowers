@@ -425,41 +425,60 @@ class Conversation(Case):
         write(os.path.join(other, "new"), "made meanwhile")
         self.assertEqual([other], [i["path"] for i in self.plan(back=True)["left"]], "even an empty new folder is not ours")
 
-    def test_a_seal_cannot_ignore_a_staged_unit(self):
+    def test_a_conflict_first_seen_at_the_seal_still_refuses(self):
         self.rig.session(self.A.home)
-        self.copy()
-        with self.B.here():
-            landed = landing.Landing(OP)
-            self.addCleanup(landed.end)
-            with self.assertRaises(wire.FarError):
-                landed.seal({"digests": {}, "worktrees": []})
-
-    def test_the_last_pass_leaves_only_whole_optional_units_behind(self):
-        transcript = self.rig.session(self.A.home)
         scratch = self.A.at("scratch")
-        tmp = self.A.at("tmp", "claude-%d" % os.getuid(), self.rig.slug, SESSION)
-        for folder in (scratch, tmp):
-            write(os.path.join(folder, "early"), "already copied")
-        opts = {"with": [scratch]}
-        self.assertFalse(self.plan(options=opts)["left"])
-        self.copy(options=opts)
-        # A file appears at A in a unit already looked at, and a different one at B.
-        for folder in (scratch, tmp):
-            write(os.path.join(folder, "late"), "from here")
-            write(self.rig.there(os.path.join(folder, "late", "work")), "theirs")
-        said = self.depart()
-        self.assertEqual({scratch, tmp}, {path for path, why in said["dropped"] if "late" in why})
-        with self.B.here():
-            landed = landing.Landing(OP)
-            self.assertEqual(set(landed.meta["units"]), set(landed.record("expect.json")["digests"]))
-            self.assertFalse({u["kind"] for u in landed.meta["units"].values()} & {"outside", "tmp"})
+        write(os.path.join(scratch, "early"), "already copied")
+        self.copy(options={"with": [scratch]})
+        write(os.path.join(scratch, "late"), "from here")
+        write(self.rig.there(os.path.join(scratch, "late", "work")), "theirs")
+        with self.assertRaisesRegex(cargo.Refused, "late"):
+            self.depart()
+        self.assertEqual({"late": None, "late/work": b"theirs"}, snapshot(self.rig.there(scratch)))
+
+    def test_a_unit_inside_one_dropped_stays_with_it(self):
+        self.rig.session(self.A.home)
+        root, part = self.A.at("scratch"), self.A.at("scratch/part")
+        write(os.path.join(part, "file"), "mine")
+        other = self.B.at("elsewhere")
+        os.mkdir(other)
+        os.symlink(other, self.rig.there(root))
+        options = {"with": [part, root]}
+        plan = self.plan(options=options)
+        self.assertEqual({root, part}, {i["path"] for i in plan["left"]})
+        self.copy(options=options)
+        final = self.depart()
         self.arrive()
-        self.settle()
-        self.assertTrue(os.path.isfile(self.rig.there(transcript)))
-        for folder in (scratch, tmp):
-            self.assertEqual({"late": None, "late/work": b"theirs"}, snapshot(self.rig.there(folder)))
-            with self.A.here():
-                self.assertIsNone(landing.known_of(dict(path=folder, shape="tree")))
+        self.assertEqual({root, part}, {path for path, _ in final["dropped"]})
+        self.assertEqual({}, snapshot(other))
+
+    def test_a_path_blocked_earlier_but_brought_is_not_said_to_stay(self):
+        self.rig.session(self.A.home)
+        path = write(self.A.at("scratch"), "a file")
+        os.mkdir(self.rig.there(path))
+        options = {"with": [path]}
+        self.assertEqual([path], [x["path"] for x in self.plan(options=options)["left"]])
+        self.copy(options=options)
+        os.unlink(path)
+        write(os.path.join(path, "note"), "a folder now")
+        final = self.depart()
+        self.arrive()
+        self.assertEqual(b"a folder now", read(self.rig.there(os.path.join(path, "note"))))
+        self.assertFalse(final["dropped"])
+
+    def test_a_folder_that_grew_too_large_is_said_to_stay(self):
+        call = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": "ls ~/.local/share/mine"}}]}}, separators=(",", ":")) + "\n"
+        self.rig.session(self.A.home, extra=call * 4)
+        path = os.path.join(self.A.home, ".local/share/mine")
+        note = write(os.path.join(path, "file"), "fits")
+        options = {"folder_limit": 100}
+        self.assertIn(path, [x["path"] for x in self.plan(options=options)["items"]])
+        self.copy(options=options)
+        write(note, "x" * 200)
+        final = self.depart()
+        self.arrive()
+        self.assertFalse(os.path.lexists(self.rig.there(path)))
+        self.assertEqual([path], [p for p, why in final["dropped"] if "larger" in why])
 
     def test_a_file_in_the_way_refuses(self):
         path = self.rig.session(self.A.home)

@@ -639,7 +639,8 @@ class Source(Worker):
         kept.end()
         for text in self.stayed:
             j.problem(text)
-        j.to("offered", dropped=final.get("dropped") or [])
+        selected = set(final.get("selected", ()))
+        j.to("offered", dropped=final.get("dropped") or [], brought=[p for p in j.rec.get("announced", ()) if p in selected])
         self.over("link.place", self.far, "place", {"plan": self.plan(), "launch": launch, "options": options,
                                                     "last": self.stopped().get("last"), "tasks": tasks,
                                                     "account": self.P.account(j.rec)})
@@ -950,10 +951,10 @@ class Source(Worker):
                 " %d more: `sminos moves --json` there." % (len(rec["kept"]) - 5) if len(rec["kept"]) > 5 else "")
         if rec.get("changed"):
             text += " " + changed_text(rec["changed"])
-        if rec.get("dropped"):
-            text += " " + " ".join(stayed(rec))
-        new = any(path not in rec.get("announced", ()) for path, _ in rec.get("dropped", ()))
-        return self.told("attention" if missing or rec.get("changed") or new else "done", text)
+        changes = stayed(rec)
+        if changes:
+            text += " " + " ".join(changes)
+        return self.told("attention" if missing or rec.get("changed") or changes else "done", text)
 
     def told(self, kind, text):
         """The asker told; a telling nobody can take is given up after a day, on the record."""
@@ -1090,9 +1091,12 @@ class Source(Worker):
             self.wake = None
 
 
-def stayed(rec):
-    """What actually stayed, by the sealed cargo, which may differ from the check."""
-    return ["Stayed on %s: %s (%s)." % (rec["self"]["machine"], path, why) for path, why in rec.get("dropped", ())]
+def stayed(rec, complete=False):
+    """What changed from the check to the sealed cargo. The full account names even the expected omissions."""
+    known = set() if complete else set(rec.get("announced", ()))
+    return ["Stayed on %s: %s (%s)." % (rec["self"]["machine"], path, why)
+            for path, why in rec.get("dropped", ()) if path not in known] + [
+        "Came after all: %s." % path for path in rec.get("brought", ())]
 
 
 def changed_text(changed):
