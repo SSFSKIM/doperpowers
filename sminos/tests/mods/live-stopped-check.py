@@ -219,7 +219,11 @@ class Stopped(PC.Peer):
         said = self.answered("speaker", "MessageAgent", "ELDER")
         self.check("a second Esc: refused again", WAIT in said, said)
 
-        r = self.cli("say", "--to", "@" + LB.NAME, "go on\nRUN-now", peer=True)
+        # The first message after an Esc is read beside the cut call's result, where the scripted model finds no script.
+        self.cli("say", "--to", "@" + LB.NAME, "a word first", peer=True)
+        wait_for("the first message's turn", 40, lambda: "done again" in json.dumps(self.rows()))
+        self.idle()
+        self.cli("say", "--to", "@" + LB.NAME, "go on\nRUN-now", peer=True)
         wait_for("the peer's turn", 40, lambda: "gates/n1" in json.dumps(self.rows()))
         self.keys("-l", "please go on")
         time.sleep(0.4)
