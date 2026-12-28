@@ -474,6 +474,21 @@ class SlowWord(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "gone"):
             self.carries(5, 0.06, 8)
 
+    def test_what_begins_from_nothing_each_time_is_not_made_again_for_ever(self):
+        w, asked = W.Source.__new__(W.Source), []
+        w.j = unittest.mock.Mock(op="0" * 16, rec={"op": "0" * 16})
+        w.cancelled = lambda: None
+
+        def silent():
+            asked.append(1)
+            time.sleep(0.25)
+            raise W.L.NoRoute("gone")
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.dict(os.environ, {"SMINOS_HOME": d}), \
+                unittest.mock.patch.dict(W.TIMES, {"poll": 0.01, "link_wait": 0.2}), unittest.mock.patch("builtins.print"):
+            with self.assertRaisesRegex(W.L.NoRoute, "gone"):
+                w.over("link.carry", silent, grows=False)
+        self.assertEqual(len(asked), 1)
+
     def test_a_hold_not_renewed_in_time_is_taken_again(self):
         """The machine stood still for longer than the hold lasts, while nothing was stopped yet."""
         w, held = W.Source.__new__(W.Source), []

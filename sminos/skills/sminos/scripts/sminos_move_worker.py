@@ -562,10 +562,10 @@ class Source(Worker):
             with contextlib.suppress(OSError):
                 os.unlink(p)
 
-    def over(self, name, fn, *a, wait="link_wait", **k):
+    def over(self, name, fn, *a, wait="link_wait", grows=True, **k):
         """Something that goes over the link, made again while the link is lost, for `wait` at most: each such step
         can be, and the session may be standing still for it. moves/<op>/lost.json says since when it is lost, for who looks on. A copy that was at it for longer than that before the
-        link went, or sent much, got somewhere, and what it sent stands: the time begins anew. `name` is its fault point."""
+        link went, or sent much, got somewhere, and what it sent stands: the time begins anew, but not for what begins from nothing each time (`grows`). `name` is its fault point."""
         lost, p, pause = None, J.files(self.op, "lost.json"), TIMES["poll"]
         while True:
             began, self.gone = time.monotonic(), 0
@@ -580,7 +580,7 @@ class Source(Worker):
                 if not isinstance(e, L.NoRoute) and type(e).__name__ != "LinkLost":
                     raise
                 now = time.monotonic()
-                far = now - began > TIMES[wait] or self.gone > PASS_BYTES
+                far = grows and (now - began > TIMES[wait] or self.gone > PASS_BYTES)
                 lost = began if lost is None or far else lost
                 if now - lost > TIMES[wait] and not far:
                     raise
@@ -650,7 +650,7 @@ class Source(Worker):
         self.stayed = self.call("carriers.carry", self.s, self.op, self.give, TIMES["carry"], lambda: self.called_off() or bool(self.rec["undo"]))
 
     def give(self, name, data, seconds):
-        return self.over("link.carry", self.link.carry, self.op, name, data, seconds)
+        return self.over("link.carry", self.link.carry, self.op, name, data, seconds, grows=False)
 
     def carried(self, got):
         """moves/<op>/carried.json: how far the pass that runs is, for who looks on (sminos_move.waits)."""

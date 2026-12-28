@@ -7,6 +7,7 @@ import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from 
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -161,6 +162,46 @@ class Two(unittest.TestCase):
         with self.assertRaisesRegex(J.Refused, "called off"):
             self.carry(60, off.is_set)
         self.assertLess(time.monotonic() - began, 10)
+
+    def test_one_that_reads_late(self):
+        self.says("b", "import", "sleep 0.8")
+        self.assertEqual((self.carry(), self.there()), ([], SECRET))
+
+    def test_an_import_counts_for_as_long_as_it_runs(self):
+        """The far verb that started it is gone, and with it the connection."""
+        with open(self.kept("a", S + ".state"), "wb") as f:
+            f.write(SECRET[:500])   # all of it is in the pipe by then
+        self.says("b", "import", 'echo $PPID > "$d/far.new"; mv "$d/far.new" "$d/far"; sleep 1.5')
+        lost = threading.Thread(target=lambda: self.assertRaises(Exception, self.carry))
+        lost.start()
+        while not os.path.exists(self.kept("b", "far")):
+            time.sleep(0.02)
+        with open(self.kept("b", "far")) as f:
+            os.kill(int(f.read()), signal.SIGKILL)
+        lost.join()
+        self.assertIsNone(self.there())
+        with mock.patch.dict(os.environ, {"SMINOS_HOME": self.home("b")}):
+            with self.assertRaisesRegex(J.Refused, "still under way"), K.at_it(OP, 0.1):
+                pass
+            with K.at_it(OP, 10):
+                self.assertEqual(self.there(), SECRET[:500])
+
+    def test_an_undone_move_ends_an_import(self):
+        self.says("b", "import", ': > "$d/begun"; sleep 60')
+        got = []
+
+        def go():
+            try:
+                self.carry(60)
+            except J.Refused as e:
+                got.append(str(e))
+        t = threading.Thread(target=go)
+        t.start()
+        while not os.path.exists(self.kept("b", "begun")):
+            time.sleep(0.02)
+        L.Link("b").call("undone", {"op": OP})
+        t.join(15)
+        self.assertEqual((got, self.there()), (["it was called off"], None))
 
     def test_none_begins_once_the_session_may_start_there(self):
         b = L.Link("b")
