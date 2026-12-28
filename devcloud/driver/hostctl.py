@@ -169,11 +169,11 @@ def macs_key(ctx, host):
     that says it is this host."""
     result = ctx.remote.run(host.name, host.alias, f"hostname && cat ~/{macs.KEY}.pub", user=ctx.user(), timeout=60)
     name, _, line = result.out.strip().partition("\n")
-    words = line.split()
-    if result.code != 0 or name != host.name or words[:1] != ["ssh-ed25519"] or not re.fullmatch(authorized.KEY, words[1]):
+    key = re.fullmatch(rf"ssh-ed25519 ({authorized.KEY})(?: .*)?", line)
+    if result.code != 0 or name != host.name or not key:
         raise DriverError(FAILED, f"{host.name} gave no key of its own for the Macs (exit {result.code}), so none was put on "
                                   "them and a session could not move back from it")
-    return words[1]
+    return key[1]
 
 
 def no_way_to(ctx, host, name):

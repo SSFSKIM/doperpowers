@@ -256,6 +256,6 @@ def _delete(ctx, entry, what, left_desk=False):
     if not ctx.delete(entry):
         raise DriverError(FAILED, f"{entry.vm['name']} was not deleted: its labels changed since it was read")
     name = entry.vm["name"]
-    keys = macs.forget(ctx, name) if entry.vm["labels"].get("devcloud-enroll") else ""
+    keys = macs.forget(ctx, entry) if entry.vm["labels"].get("devcloud-enroll") else ""
     ctx.say(f"{name}: {what}{reaper.desk_note(ctx, entry.vm, left_desk)}{tailnet.remove(ctx, name)}{keys}")
     return 0

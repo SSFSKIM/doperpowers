@@ -8,6 +8,8 @@ macs.py runs this file on each Mac, its text on standard input
                                base64 word of an ssh-ed25519 public key
     drop <host>...             their lines out
 
+<host> is <name>@<account>: the account says who can tell that the server is gone.
+
 Each prints {"hosts": [...]}, the hosts that have a line afterwards.
 
 The file is the person's. A line is devcloud's only when it is in every part
@@ -28,7 +30,7 @@ import tempfile
 # Tailscale's own two ranges: a tailnet machine's address is in one of them whatever the tailnet.
 FROM = "100.64.0.0/10,fd7a:115c:a1e0::/48"
 MARK = "devcloud-host:"
-HOST = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+HOST = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?@[a-z0-9][a-z0-9-]{0,39}"
 KEY = r"AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}"
 # `from` is left open here: a line that an earlier devcloud wrote with other ranges is still its own.
 OURS = re.compile((r'from="[^"\\]*" ssh-ed25519 (?:%s) %s(%s)\r?\n?' % (KEY, MARK, HOST)).encode())

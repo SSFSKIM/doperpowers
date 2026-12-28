@@ -983,15 +983,15 @@ node is removed by its id, and the deletion's line names that id.
 --enroll` opens a shell on every Mac of `macs.toml` until it is deleted. `up`
 reads the public half from the host once it has booted, and puts one line into
 each Mac's `~/.ssh/authorized_keys`: valid from Tailscale's address ranges
-alone, and marked `devcloud-host:<name>`. The program that does it
+alone, and marked `devcloud-host:<name>@<account>`. The program that does it
 (`driver/authorized.py`) runs on the Mac whose file it is, over the person's own
 ssh for the other one, touches no line but devcloud's, and replaces the file
 whole or not at all. Only a host this Mac made and read the key from gets a
 line; nothing a cloud account says of a server ever does, since whoever holds
 the account's credential could say it. `down` and the reaper take the line off
 with the server. A Mac that did not answer then loses it at a later run of the
-scheduled reaper, which also drops the line of any host that no account lists
-any more; one that did not answer at the creation is given it the same way. The
+scheduled reaper, which also drops the line of any host that its account no
+longer lists; one that did not answer at the creation is given it the same way. The
 Macs therefore need to reach each other by ssh, and one of them the scheduled
 reaper. Hosts made otherwise, adopted machines and the pool's have no such key.
 

@@ -1166,7 +1166,7 @@ def sessions_move_to_and_from():
         return json.loads(done.stdout)["hosts"]
     shut = ssh("laptop")
     check(shut.returncode == 255 and "Permission denied" in shut.stderr, f"before its line: {shut.stderr.strip()}")
-    check(at_laptop("add", name, out(MOVES, f"cat {key}.pub").split()[1]) == [name], "the line was not put")
+    check(at_laptop("add", f"{name}@main", out(MOVES, f"cat {key}.pub").split()[1]) == [f"{name}@main"], "the line was not put")
     laptop = out(LAPTOP, "hostname").strip()
     for target in ("laptop", "book", "laptop.tailnet"):
         done = ssh(target)
@@ -1175,7 +1175,7 @@ def sessions_move_to_and_from():
     public = ssh("laptop.public", f"-i {key}", "-o HostKeyAlias=devcloud-mac-laptop",
                  "-o GlobalKnownHostsFile=/etc/devcloud/known_macs")
     check(public.returncode == 255 and "Permission denied" in public.stderr, f"from outside the tailnet: {public.stderr.strip()}")
-    check(at_laptop("drop", name) == [], "the line stayed")
+    check(at_laptop("drop", f"{name}@main") == [], "the line stayed")
     check(ssh("laptop").returncode == 255, "the host still gets in without its line")
     # The host that nobody asked this for, from the first case of this group.
     for path in ("/private", key, "/etc/ssh/ssh_config.d/10-devcloud-macs.conf"):

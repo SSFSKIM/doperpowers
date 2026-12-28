@@ -54,10 +54,11 @@ class MacsBase(UpBase):
         self.remote.on("hostname && cat ~/.ssh/devcloud_macs.pub", out=f"{name}\nssh-ed25519 {key} {name}\n")
 
     def lines(self, name):
-        """The hosts with a line there; whatever else the file held has to be there still."""
+        """The hosts with a line there, by their names where their account is the profile's; whatever else the file held has
+        to be there still."""
         text = self.macs.file(name).read_text()
         self.assertTrue(text.startswith(THEIRS), text)
-        return re.findall(r"devcloud-host:(\S+)$", text, re.M)
+        return [host.removesuffix("@main") for host in re.findall(r"devcloud-host:(\S+)$", text, re.M)]
 
     def both(self):
         return self.lines("here"), self.lines("book")
@@ -66,7 +67,7 @@ class MacsBase(UpBase):
         """A server that `up --enroll` made earlier, its lines on both Macs."""
         self.add_server(name, vm_labels(**{"lifetime": "keep", "devcloud-enroll": "key", **kw}))
         for mac in (None, self.ctx.macs[1]):
-            self.macs.at(mac, ["add", name, KEY])
+            self.macs.at(mac, ["add", f"{name}@main", KEY])
         self.macs.calls.clear()
 
     def server_gone(self, name="dc-vm-7f3a"):
@@ -82,7 +83,7 @@ class LetInTest(MacsBase):
     def test_an_enrolled_host_gets_a_line_on_both_macs_and_tries_them(self):
         self.assertEqual(self.up(enroll=True), 0)
         self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
-        self.assertIn(f'from="100.64.0.0/10,fd7a:115c:a1e0::/48" ssh-ed25519 {KEY} devcloud-host:dc-vm-7f3a\n',
+        self.assertIn(f'from="100.64.0.0/10,fd7a:115c:a1e0::/48" ssh-ed25519 {KEY} devcloud-host:dc-vm-7f3a@main\n',
                       self.macs.file("book").read_text())
         tried = [c for c in self.remote.calls if c["command"].startswith("ssh -o BatchMode=yes")]
         self.assertEqual([(c["command"].split()[-2], c["user"], c["target"]) for c in tried],
@@ -214,11 +215,11 @@ class GoneTest(MacsBase):
         self.server_gone()
         self.reap()                     # the line here says that a host is gone, so the other Mac is looked at in the same run
         self.assertEqual(self.both(), ([], []))
-        self.assertIn("took the key of dc-vm-7f3a off book", (self.state_dir / "reap.log").read_text())
+        self.assertIn("took the key of dc-vm-7f3a@main off book", (self.state_dir / "reap.log").read_text())
 
     def test_a_line_this_mac_never_had_is_found_within_hours(self):
         self.reap()
-        self.macs.at(self.ctx.macs[1], ["add", "dc-old-0009", KEY])
+        self.macs.at(self.ctx.macs[1], ["add", "dc-old-0009@main", KEY])
         self.reap()
         self.assertEqual(self.lines("book"), ["dc-old-0009"])
         self.clock.now += macs.LOOK_EVERY
@@ -228,8 +229,26 @@ class GoneTest(MacsBase):
     def test_a_listing_that_fails_drops_nothing(self):
         self.enrolled()
         self.behave(fail={"list": 1})
+        self.server_gone()
         self.assertEqual(self.reap(), 1)
         self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
+        self.behave(fail={})
+        self.reap()                     # the other Mac's too, though it was looked at just now
+        self.assertEqual(self.both(), ([], []))
+
+    def test_a_profile_without_the_hosts_account_knows_nothing_of_it(self):
+        # A temporary profile, or one that has not been synced yet, run on the same Mac.
+        self.enrolled()
+        toml = self.profile_dir / "driver.toml"
+        toml.write_text(toml.read_text().replace('"main"', '"other"'))
+        for file in (self.profile_dir / "providers").glob("main.pass.json"):
+            file.rename(file.with_name("other.pass.json"))
+        (self.profile_dir / "providers/.pass/main").rename(self.profile_dir / "providers/.pass/other")
+        self.server_gone()
+        self.ctx = self.make_ctx()
+        self.assertEqual(self.reap(), 0, self.err.getvalue())
+        self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
+        self.assertIn("desk has the key of dc-vm-7f3a@main", self.err.getvalue())
 
     def test_a_host_made_while_the_reaper_runs_keeps_its_line(self):
         def up_elsewhere(name, args):

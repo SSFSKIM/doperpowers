@@ -245,7 +245,7 @@ def run(ctx, opts):
     if opts.enroll and ctx.macs:
         # Last of all that can fail: a creation that stops before this leaves nothing on the Macs.
         try:
-            macs.let_in(ctx, host)
+            macs.let_in(ctx, entry)
         except DriverError as error:
             raise DriverError(error.code, f"--enroll: {error}; {kept(name, leased)}") from None
     elapsed = int(ctx.clock() - begun)

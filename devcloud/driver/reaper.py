@@ -193,7 +193,7 @@ def _delete(ctx, entry, reason, left_desk, decided=True, bounded=False):
                       decided_state=vm["state"] if decided else None):
         return False
     nodes = tailnet.remove(ctx, vm["name"]) if vm["labels"].get("devcloud") == "vm" else ""
-    keys = macs.forget(ctx, vm["name"], bounded) if vm["labels"].get("devcloud-enroll") else ""
+    keys = macs.forget(ctx, entry, bounded) if vm["labels"].get("devcloud-enroll") else ""
     log(ctx, f"deleted {vm['name']} ({entry.account.name}, id {vm['id']}): {reason}" + desk_note(ctx, vm, left_desk)
         + nodes + keys, bounded)
     return True
@@ -287,7 +287,7 @@ def _run(ctx, bounded):
             ctx.warn(f"devcloud vm reap: account {account.name} images: {error}")
             failed = True
     try:
-        macs.tidy(ctx, {e.vm["name"] for e in survivors}, bounded, lambda line: log(ctx, line, bounded))
+        macs.tidy(ctx, {macs.line(e) for e in survivors}, bounded, lambda said: log(ctx, said, bounded))
     except Spent:
         raise
     except DriverError as error:
