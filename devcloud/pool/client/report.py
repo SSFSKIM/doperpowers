@@ -40,7 +40,7 @@ def _since(text, now):
 
 
 def _of(found, project):
-    mine = {part: [row for row in found[part] if row["project"] == project] for part in ("sessions", "waste", "asked", "cut_short", "first")}
+    mine = {part: [row for row in found[part] if row["project"] == project] for part in ("sessions", "waste", "asked", "cut_short", "first", "first_jobs") if part in found}
     return {"from": found["from"], "to": found["to"], "projects": [row for row in found["projects"] if row["name"] == project], **mine}
 
 
@@ -226,4 +226,8 @@ def _wasted(found):
         jobs = sorted({c["job"] for c in cut})
         lines.append(_line(f"cut short: {_many(len(cut), 'run')} ended when their machine went away, after {_h(sum(c['h'] for c in cut))} of machine time"
                            + (f" ({money(cost)})" if cost else "") + f": job{'' if len(jobs) == 1 else 's'} {', '.join(map(str, jobs[:10]))}{', …' if len(jobs) > 10 else ''}"))
+    named = {}
+    for row in found.get("first_jobs") or []:
+        named.setdefault((row["why"], row["by"]), []).append(row["job"])
+    lines += _most(list(named.items()), lambda n: f"put first: {', '.join(map(str, n[1][:10]))}{', …' if len(n[1]) > 10 else ''}, {n[0][0]} ({n[0][1]})")
     return lines + _most(found["first"], lambda w: f"put first until {clock(w['until'])}: {w['project']}, {w['why']} ({w['by']})")

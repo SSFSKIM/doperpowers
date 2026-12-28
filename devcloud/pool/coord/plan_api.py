@@ -10,6 +10,7 @@ class Job:
     submitted: float
     state: str = "queued"  # also granted, running (including unreachable)
     first: bool = False
+    turn: int | None = None  # of the jobs somebody put first by their numbers: before all others, in this order
     machine: str | None = None  # where granted/running, or required by a continuation
     workspace: str | None = None  # as above
     gpu: int | None = None

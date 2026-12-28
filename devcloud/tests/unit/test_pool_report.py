@@ -429,7 +429,7 @@ class Told(Record):
         self.assertNotIn("$21", mine)
         self.assertEqual(self.text("--project", "example/none"), "no job of example/none ran in the 7d since 2027-01-09 08:00")
         self.assertEqual(set(json.loads(self.text("--json", "--project", "example/p"))),
-                         {"from", "to", "projects", "sessions", "waste", "asked", "cut_short", "first"})
+                         {"from", "to", "projects", "sessions", "waste", "asked", "cut_short", "first", "first_jobs"})
 
     def test_cards_that_jobs_kept_idle(self):
         self.machine("one", on=[(0, 10 * H)], gpus=(24,))

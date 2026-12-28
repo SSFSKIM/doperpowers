@@ -56,6 +56,7 @@ CREATE INDEX IF NOT EXISTS begun ON attempts(machine, granted);
 CREATE TABLE IF NOT EXISTS keeps(job INTEGER, path TEXT, until REAL, PRIMARY KEY(job, path));
 CREATE TABLE IF NOT EXISTS projects(project TEXT PRIMARY KEY, pool_toml TEXT);
 CREATE TABLE IF NOT EXISTS first_windows(project TEXT, until REAL, why TEXT, by TEXT);
+CREATE TABLE IF NOT EXISTS first_jobs(job INTEGER PRIMARY KEY, turn INTEGER, at REAL, why TEXT, by TEXT);
 CREATE TABLE IF NOT EXISTS use_history(
  job INTEGER PRIMARY KEY, project TEXT, name TEXT, seconds REAL, machine TEXT, cores REAL, gb REAL, gpu REAL, gpu_gb REAL);
 CREATE TABLE IF NOT EXISTS decisions(made REAL, job INTEGER, decision JSON);
@@ -359,9 +360,13 @@ class Store(fleet.Fleet):
 
     def first(self, body):
         with self._tx():
-            if not positive(body["seconds"]) or not body["why"].strip():
-                raise ValueError("give the duration and the reason")
             now = self.clock()
+            if not body["why"].strip():
+                raise ValueError("give the reason")
+            if "jobs" in body:
+                return self._first_jobs(body, now)
+            if not positive(body["seconds"]):
+                raise ValueError("give the duration")
             old = self._one("SELECT * FROM first_windows WHERE project=? AND until>?", body["project"], now)
             if old:
                 fail(409, "first", f"{old['by']} has this window until {old['until']}: {old['why']}", **dict(old))
@@ -369,6 +374,29 @@ class Store(fleet.Fleet):
             self._run("INSERT INTO first_windows VALUES(?,?,?,?)", *args)
             self._plan()
             return dict(zip(("project", "until", "why", "by"), args))
+
+    def _first_jobs(self, body, now):
+        """These before all others, in this order, and right before each what it still waits for. One put first earlier keeps its turn."""
+        order = []
+
+        def visit(job):
+            row = self._row(job)
+            if row["state"] in wire.FINAL or row["id"] in order:
+                return
+            s = row["submission"]
+            for earlier in (*([s["in"]] if s.get("in") else ()), *(dep["job"] for dep in s.get("after", []))):
+                visit(earlier)
+            order.append(row["id"])
+
+        for job in body["jobs"]:
+            visit(job)
+        if not order:
+            fail(409, "first", "These jobs have ended.")
+        turn = self._one("SELECT coalesce(max(turn),0) FROM first_jobs")[0]
+        for i, job in enumerate(order, 1):
+            self._run("INSERT OR IGNORE INTO first_jobs VALUES(?,?,?,?,?)", job, turn + i, now, body["why"], body["by"])
+        self._plan()
+        return {"jobs": order, "why": body["why"], "by": body["by"]}
 
     def _windows(self, now):
         return {r["project"]: dict(r) for r in self._run("SELECT * FROM first_windows WHERE until>?", now)}
@@ -385,7 +413,7 @@ class Store(fleet.Fleet):
         unknown = row["state"] in ("granted", "running") and not reachable(row["heard"], now)
         if unknown:
             job["state"] = "unknown"
-        job.update(first=s["project"] in windows, began=r.get("began"), doing=r.get("doing", ""),
+        job.update(first=s["project"] in windows or bool(self._one("SELECT 1 FROM first_jobs WHERE job=?", row["id"])), began=r.get("began"), doing=r.get("doing", ""),
                    use=row["use"] or {}, workspace=r.get("workspace"), outputs=r.get("outputs", []) + self._held_here(row, r, now),
                    rerun_of_unknown_end=bool(row["reruns"]), reruns=row["reruns"], unknown=unknown)
         return job
@@ -449,9 +477,10 @@ class Store(fleet.Fleet):
             changes = [dict(r) for r in self._run(
                 "SELECT id,machine,what,made,why,by,state,ended,error FROM changes WHERE state='open' OR id IN "
                 "(SELECT id FROM changes WHERE state!='open' ORDER BY ended DESC LIMIT 10) ORDER BY id")]
+            named = [dict(r) for r in self._run("SELECT f.* FROM first_jobs f JOIN jobs j ON j.id=f.job WHERE j.ended IS NULL ORDER BY f.turn")]
             kinds = [dict(name=r["name"], projects=r["spec"]["projects"], error=r["error"], paused_until=r["paused"] if r["paused"] > now else None)
                      for r in self._run("SELECT * FROM kinds ORDER BY name")]
-            return dict(now=now, kinds=kinds, changes=changes, generation=self._meta()["generation"], first=list(windows.values()),
+            return dict(now=now, kinds=kinds, changes=changes, generation=self._meta()["generation"], first=list(windows.values()), first_jobs=named,
                         recover={"waiting_for": waiting} if waiting else None, copied=self._copied(), machines=list(self._machines(now)),
                         jobs=[self._view(r, now, windows) for r in jobs],
                         recent=[self._view(r, now, windows) for r in recent])
@@ -1103,9 +1132,10 @@ class Store(fleet.Fleet):
             return
         now, jobs, queue = self.clock(), [], {}
         windows = self._windows(now)
+        turns = dict(tuple(r) for r in self._run("SELECT f.job,f.turn FROM first_jobs f JOIN jobs j ON j.id=f.job WHERE j.ended IS NULL"))
         for r in list(self._run(_CURRENT + "WHERE " + _LIVE + " ORDER BY j.submitted,j.id")):
             s = r["submission"]
-            j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows,
+            j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows, turns.get(r["id"]),
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
                     (r["report"] or {}).get("began"), r["use"] or {}, head=r["head"], reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
                     full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]),      # not to be started twice, or was

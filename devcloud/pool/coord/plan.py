@@ -129,7 +129,7 @@ class _Request:
     def priority(self, emptied=0):
         # Emptying a machine is what an exclusive job costs: those that waited already when one began there come right after it.
         # Else a bounded head start, not a separate short queue.
-        return (not self.job.first, self.job.submission.get("background", False), not (self.needs.get("alone") and self.job.submitted < emptied),
+        return (self.job.turn is None, self.job.turn or 0, not self.job.first, self.job.submission.get("background", False), not (self.needs.get("alone") and self.job.submitted < emptied),
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
