@@ -192,6 +192,25 @@ class Journal(Home):
             import sminos_move_far
             self.assertEqual(sminos_move_far.ask({"op": OP}), {"decision": "undone", "known": True})
 
+    def test_what_was_copied_stays_a_day_for_the_next_try(self):
+        self.new(side=J.DESTINATION)
+        j = self.held()
+        j.hear("undone")
+        j.undo("no", "failure")
+        j.to("dropped")
+        cargo = os.path.join(J.path(OP)[:-len(".json")], "cargo")
+        os.makedirs(cargo)
+        with open(os.path.join(cargo, "meta.json"), "w") as f:
+            json.dump({"state": "back", "units": {}}, f)
+        for days, stays in ((0.9, True), (1.1, False)):
+            j.save("park", at={k: time.time() - days * 86400 for k in j.rec["at"]}, wait_until=None)
+            W._OVER.clear()
+            W.duty()
+            W.tidy()
+            self.assertEqual(os.path.isdir(cargo), stays)
+        self.assertIsNotNone(J.read(OP))
+        j.close()
+
     def test_a_move_that_is_over_costs_a_nudge_nothing(self):
         W._OVER.clear()
         self.new()

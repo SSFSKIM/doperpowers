@@ -25,6 +25,7 @@ from move_rig import OLDER, OP, SESSION, Link, Rig, git, read, snapshot, write  
 
 import sminos_move_cargo as cargo  # noqa: E402
 import sminos_move_landing as landing  # noqa: E402
+import sminos_move_parts as parts  # noqa: E402
 import sminos_move_wire as wire  # noqa: E402
 
 OP2, OP3 = "1123456789abcdef", "2123456789abcdef"
@@ -1254,7 +1255,7 @@ class Failures(Case):
         self.depart()
         self.arrive()
         with self.B.here():
-            cargo.take_back(OP)
+            self.assertEqual("", parts.cargo.take_back(OP))   # as a worker calls it
         with self.A.here():
             cargo.unfence(SESSION, OP)
         self.assertLess(self.copy(OP2)["sent"], 120000)

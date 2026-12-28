@@ -321,10 +321,9 @@ class cargo(metaclass=_Part):
 
     @staticmethod
     def take_back(op):
-        """What the move put down here taken back; a sentence on what had been made or changed there meanwhile, "" for nothing."""
-        c = _module("sminos_move_cargo")
-        got = c.take_back(op)
-        c.clean(op)
+        """What the move put down here taken back; a sentence on what had been made or changed there meanwhile, "" for nothing.
+        What was copied stays for the next try, a day (sminos_move_worker.tidy)."""
+        got = _module("sminos_move_cargo").take_back(op)
         aside = got.get("aside") or ()
         return "made or changed here meanwhile, and kept: %s%s" % (
             "; ".join("%s at %s" % tuple(x) for x in aside[:3]), " and %d more there" % (len(aside) - 3) if len(aside) > 3 else "") if aside else ""
