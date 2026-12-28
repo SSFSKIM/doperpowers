@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS jobs(
  cancelled INTEGER DEFAULT 0, ended REAL, why TEXT DEFAULT '', reason JSON, estimate JSON,
  missing INTEGER DEFAULT 0, priority INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS live ON jobs(state, submitted);
+CREATE INDEX IF NOT EXISTS submitted ON jobs(submitted);
 CREATE TABLE IF NOT EXISTS aliases(id INTEGER PRIMARY KEY, job INTEGER);
 CREATE TABLE IF NOT EXISTS before_recovery(job INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS missing_reports(machine TEXT PRIMARY KEY);
@@ -892,7 +893,7 @@ class Store(fleet.Fleet):
         if path in report.get("not_kept", {}):
             why = report["not_kept"][path]
             early = why.startswith("kept until 2") and why[11:27] > time.strftime("%Y-%m-%d %H:%M", time.gmtime(self.clock()))
-            fail(410, "gone", f"it was to be {why}, but went before, when the coordinator's disk was full; make it again" if early else why)
+            fail(410, "gone", f"it was to be {why}, but is not there any more (a full disk, mostly); make it again" if early else why)
         if path not in report.get("outputs", []) and not self._workspace(row):
             fail(410, "gone", f"Job {job} no longer has {path} or its workspace.")
         serve = (m["facts"] or {}).get("serve")

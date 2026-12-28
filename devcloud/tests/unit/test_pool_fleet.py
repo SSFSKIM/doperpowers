@@ -698,6 +698,10 @@ class Outputs(Fleet):
         needs = self.submit(after=[dict(job=g["job"], path="build/a b")], needs=dict(cores=1, gb=1), on=None)
         with self.store._tx():
             self.store._run("DELETE FROM keeps WHERE path!='tree'")
+        self.now += 13 * 3600
+        with self.store._tx():
+            self.store._run("DELETE FROM keeps WHERE path!='tree'")
+            self.store._run("UPDATE keeps SET until=?", self.now + 3600)
         self.assertEqual(self.store.evicted(1 << 40), [])       # one is a job's that may run again, somebody asked for the other
         self.store.cancel(needs)
         self.assertEqual(self.store.evicted(1 << 40), [(g["job"], "build/a b")])
@@ -711,7 +715,7 @@ class Outputs(Fleet):
         end |= dict(outputs=[], not_kept={"build/a b": promise, "tree": promise})
         self.go(10, end)
         put = f"/v1/runner/output?job={g['job']}&attempt=1&path=tree&mode=755&tar=0&until={self.now + 9e5}"
-        self.assertEqual(self.ask("POST", put, os.urandom(1 << 20), token)[0], 200)
+        self.assertEqual(self.ask("POST", put, os.urandom(4 << 20), token)[0], 200)
         with self.store._tx():
             self.store._run("UPDATE kept SET until=?", self.now + 9e5)
         self.now += 11 * 3600
@@ -724,7 +728,7 @@ class Outputs(Fleet):
         self.assertEqual(self.store.evicted(1), [])
         self.now += 11 * 3600
         self.assertEqual(self.store.evicted(1), [(g["job"], "tree")])
-        with self.assertRaisesRegex(wire.WireError, "2999.* went before"):
+        with self.assertRaisesRegex(wire.WireError, "2999.* not there any more"):
             self.store.ticket(g["job"], "tree")
 
     def test_a_deletion_does_not_wait_for_the_job_that_wants_an_output(self):
