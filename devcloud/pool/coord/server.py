@@ -120,23 +120,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             traceback.print_exc()
             self.close_connection = True
             status, payload, headers = 500, dict(error="Coordinator error.", code="error"), {}
+        kind = "application/octet-stream"
         if isinstance(payload, bytes):
-            kind = "application/octet-stream"
-        else:
+            payload = io.BytesIO(payload)
+        elif not hasattr(payload, "read"):
             kind = "application/json"
-            payload = encode(payload).encode()
+            payload = io.BytesIO(encode(payload).encode())
         try:
             self.send_response(status)
             self.send_header("Content-Type", kind)
-            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Content-Length", str(payload.seek(0, 2)))
+            payload.seek(0)
             for key, value in headers.items():
                 self.send_header(key, str(value))
             if self.close_connection:
                 self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(payload)
+            shutil.copyfileobj(payload, self.wfile)
         except (ConnectionError, TimeoutError):
             self.close_connection = True
+        finally:
+            payload.close()
 
     do_POST = do_GET
 

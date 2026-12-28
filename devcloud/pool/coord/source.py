@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -22,11 +23,11 @@ WHOLE_S = 6 * 86400                         # at most this often do old ones go,
 _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
-def git(repo, *args, data=b"", aside=False):
+def git(repo, *args, data=b"", aside=False, out=subprocess.PIPE):
     """`aside`: work that takes minutes, beside a coordinator that must answer: one processor at most, and little memory."""
     small = ["-c", "pack.threads=1", "-c", "pack.windowMemory=100m", "-c", "core.packedGitLimit=256m"] if aside else []
     return subprocess.run(["git", "-c", "gc.auto=0", "-c", "core.fsync=committed,reference", *small, *args],
-                          cwd=repo, input=data, capture_output=True, check=True,
+                          cwd=repo, input=data, stdout=out, stderr=subprocess.PIPE, check=True,
                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")}).stdout
 
 
@@ -103,14 +104,21 @@ class Sources:
         raise wire.WireError(409, dict(code="need-source", error="Send the missing source objects.", have=self.offer(project)))
 
     def pack(self, project, commit, have):
+        """A file, for a machine's first one of a project is the whole of it: a few of those in memory at once were more than there is."""
         known = set(self.have(project))
         if commit not in known:
             raise wire.WireError(410, dict(code="gone", error="The source state is missing."))
         asked = "\n".join([commit, *("^" + sha for sha in have if sha in known)]) + "\n"
-        try:
-            return git(self.repo(project), "pack-objects", "--stdout", "--revs", data=asked.encode())
-        except subprocess.CalledProcessError:       # a pack it had begun to read was rolled up
-            return git(self.repo(project), "pack-objects", "--stdout", "--revs", data=asked.encode())
+        for again in True, False:
+            out = tempfile.TemporaryFile(dir=self.root)
+            try:
+                git(self.repo(project), "pack-objects", "--stdout", "--revs", data=asked.encode(), out=out)
+                out.seek(0)
+                return out
+            except BaseException as e:
+                out.close()
+                if not (again and isinstance(e, subprocess.CalledProcessError)):        # a pack it had begun to read was rolled up
+                    raise
 
     def tidy(self, needed, now=None):
         """Once in a while. `needed`: the commits of the jobs that have not ended; those of jobs submitted since then have new refs."""
