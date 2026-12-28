@@ -1134,7 +1134,7 @@ def sessions_move_to_and_from():
     sh(FX, "cd /srv/work && git checkout -qb moves && cp /tmp/macs.toml devcloud/ && cp /tmp/settings.json . && git add -A "
            "&& git commit -qm macs && git push -q origin moves && git checkout -q main")
     name = "dc-moves-0a1b"
-    desc = descriptor(name, branch="moves", extra="DEVCLOUD_MOVES=1\n")
+    desc = descriptor(name, branch="moves", extra=f"DEVCLOUD_MOVES={'0a' * 16}\n")
     desc.write_text(desc.read_text().replace("KIND=container", "KIND=vm").replace("ROLE=sandbox", "ROLE=persistent")
                     .replace("TAILSCALE=host", "TAILSCALE=none"))
     docker("create", "--name", MOVES, "--hostname", name, "--network", NET, "--privileged",
@@ -1166,7 +1166,7 @@ def sessions_move_to_and_from():
         return json.loads(done.stdout)["hosts"]
     shut = ssh("laptop")
     check(shut.returncode == 255 and "Permission denied" in shut.stderr, f"before its line: {shut.stderr.strip()}")
-    check(at_laptop("add", f"{name}@main", out(MOVES, f"cat {key}.pub").split()[1]) == [f"{name}@main"], "the line was not put")
+    check(at_laptop("add", f"{name}@main.77", out(MOVES, f"cat {key}.pub").split()[1]) == [f"{name}@main.77"], "the line was not put")
     laptop = out(LAPTOP, "hostname").strip()
     for target in ("laptop", "book", "laptop.tailnet"):
         done = ssh(target)
@@ -1175,7 +1175,7 @@ def sessions_move_to_and_from():
     public = ssh("laptop.public", f"-i {key}", "-o HostKeyAlias=devcloud-mac-laptop",
                  "-o GlobalKnownHostsFile=/etc/devcloud/known_macs")
     check(public.returncode == 255 and "Permission denied" in public.stderr, f"from outside the tailnet: {public.stderr.strip()}")
-    check(at_laptop("drop", f"{name}@main") == [], "the line stayed")
+    check(at_laptop("drop", f"{name}@main.77") == [], "the line stayed")
     check(ssh("laptop").returncode == 255, "the host still gets in without its line")
     # The host that nobody asked this for, from the first case of this group.
     for path in ("/private", key, "/etc/ssh/ssh_config.d/10-devcloud-macs.conf"):

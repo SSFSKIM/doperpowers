@@ -128,7 +128,7 @@ class Context:
         self.setup_here = setup_here or (lambda: compare.here(self))
         # Whether a Mac of macs.toml is this one, and devcloud's lines in a Mac's authorized_keys (macs.py).
         self.is_here = is_here or (lambda mac: address_is_here(mac.address))
-        self.at_mac = at_mac or macs_mod.ask
+        self.at_mac = at_mac or (lambda mac, args: macs_mod.ask(mac, args, within=self.remaining()))
         self._deadline = None
 
     # --- lazily loaded --------------------------------------------------------------

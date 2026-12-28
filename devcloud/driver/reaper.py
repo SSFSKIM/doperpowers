@@ -290,7 +290,7 @@ def _run(ctx, bounded):
         macs.tidy(ctx, {macs.line(e) for e in survivors}, bounded, lambda said: log(ctx, said, bounded))
     except Spent:
         raise
-    except DriverError as error:
+    except (DriverError, OSError) as error:
         ctx.warn(f"devcloud vm reap: the hosts' keys on the Macs: {error}")
         failed = True
     if not bounded:

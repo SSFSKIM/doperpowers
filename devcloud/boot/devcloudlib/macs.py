@@ -1,5 +1,5 @@
 """The person's Macs, as a host that sessions move to and from reaches them
-(`devcloud vm up --enroll`, the descriptor's DEVCLOUD_MOVES=1). A moved session
+(`devcloud vm up --enroll`, the descriptor's DEVCLOUD_MOVES). A moved session
 goes on using files and commands on the Mac it came from, and the way home
 starts here, so the host has each Mac under the names sessions use for it,
 its host key beforehand (nobody is there to answer ssh's question), and a key
@@ -112,13 +112,11 @@ def seat(user, name, macs, config=SSH_CONFIG, known=KNOWN, private_tmp=PRIVATE_T
 
 
 def _own_key(user, name, key):
-    """The host's key for the Macs, made once. Its public half is made again from it where a run was cut short between the two."""
-    public = key.with_name(key.name + ".pub")
+    """The host's key for the Macs, made once. The public half, which the driver puts on them, is always the one that is its."""
     env = user.env()
     if not key.exists():
         proc.as_user(user, lambda: key.parent.mkdir(mode=0o700, exist_ok=True))
         proc.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(key)], user=user, env=env,
                  log="home", timeout=60)
-    elif not public.exists():
-        text = proc.run(["ssh-keygen", "-y", "-f", str(key)], user=user, env=env, log="home", capture=True, timeout=60)
-        proc.as_user(user, lambda: proc.write_file(public, text, mode=0o644))
+    text = proc.run(["ssh-keygen", "-y", "-f", str(key)], user=user, env=env, log="home", capture=True, timeout=60)
+    proc.as_user(user, lambda: proc.write_file(key.with_name(key.name + ".pub"), text, mode=0o644))

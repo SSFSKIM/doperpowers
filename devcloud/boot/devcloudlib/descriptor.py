@@ -38,6 +38,7 @@ _ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}\Z")
 _UNIX = re.compile(r"[0-9]{1,12}\Z")
 # A delegation's id in the org state (RL5): public, so the descriptor carries the value.
 _DELEGATION_ID = re.compile(r"[0-9a-f]{32}\Z")
+_MOVES = re.compile(r"[0-9a-f]{32}\Z")
 
 
 class DescriptorError(ValueError):
@@ -73,7 +74,8 @@ class Descriptor:
     currency: str | None = None
     creator_project: str | None = None   # that thread's project, by name or id: where a notice goes on to
     timezone: str | None = None      # the zone of the Mac that made it, before the profile's TZ
-    moves: bool = False              # sessions move to it and back, so it reaches the person's Macs (macs.py)
+    moves: str | None = None         # sessions move to it and back, so it reaches the person's Macs (macs.py): a word
+                                     # drawn for this machine, by which the driver knows whose key it reads
     ignored: tuple = ()              # the RETIRED keys it named, ignored
 
     @property
@@ -194,7 +196,9 @@ def _lifecycle(values, role, tailscale):
                               "DEVCLOUD_TAILSCALE=join")
     adopted = _flag(values, "DEVCLOUD_ADOPTED")
     spot = _flag(values, "DEVCLOUD_SPOT")
-    moves = _flag(values, "DEVCLOUD_MOVES")
+    moves = values.get("DEVCLOUD_MOVES") or None
+    if moves is not None and not _MOVES.match(moves):
+        raise DescriptorError("DEVCLOUD_MOVES is not 32 lower-case hex digits")
     maws_secret, delegation = _maws(values)
     if role == "sandbox":
         for key, present in (("DEVCLOUD_EXPIRES", expires is not None), ("DEVCLOUD_ADOPTED", adopted),

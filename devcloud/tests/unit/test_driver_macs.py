@@ -10,7 +10,7 @@ import unittest
 import _path  # noqa: F401
 from devcloudlib import descriptor
 from driver import macs, ops, reaper
-from driver.errors import DriverError
+from driver.ssh import Result
 
 from driver_fixtures import NOW, vm_labels
 from test_driver_up import UpBase
@@ -46,28 +46,38 @@ class MacsBase(UpBase):
             self.macs.file(name).parent.mkdir(parents=True)
             self.macs.file(name).write_text(THEIRS)
         self.behave(capabilities=["user_data"])     # no images, so the reaper builds none
-        self.gives("dc-vm-7f3a")
+        self.gives()
 
-    def gives(self, name, key=KEY):
-        """The host answers for itself as `name`, with `key`."""
+    def gives(self, key=KEY, word=None):
+        """What answers under the host's name gives `key`, and the word of its descriptor: the one `up` staged on the newest
+        server, unless it is another machine with one of its own."""
+        def answer(target, command):
+            self.assertIn("/etc/devcloud/boot.env && cat ~dev/.ssh/devcloud_macs.pub", command)
+            return Result(0, f'{word or self.staged().moves}\nssh-ed25519 {key} {target}\n', "", False)
         self.remote.rules = [r for r in self.remote.rules if "devcloud_macs" not in r["needle"]]
-        self.remote.on("hostname && cat ~/.ssh/devcloud_macs.pub", out=f"{name}\nssh-ed25519 {key} {name}\n")
+        self.remote.on("devcloud_macs.pub", fn=answer)
+
+    def staged(self):
+        """The newest server's descriptor, as its user-data carries it."""
+        request = [c for c in self.state()["calls"] if c["op"] == "create"][-1]["input"]
+        content = [base64.b64decode(c).decode() for c in re.findall(r"content: (\S+)", request["user_data"])]
+        return descriptor.parse(next(c for c in content if "DEVCLOUD_NAME" in c))
 
     def lines(self, name):
         """The hosts with a line there, by their names where their account is the profile's; whatever else the file held has
         to be there still."""
         text = self.macs.file(name).read_text()
         self.assertTrue(text.startswith(THEIRS), text)
-        return [host.removesuffix("@main") for host in re.findall(r"devcloud-host:(\S+)$", text, re.M)]
+        return [re.sub(r"@main\..*", "", host) for host in re.findall(r"devcloud-host:(\S+)$", text, re.M)]
 
     def both(self):
         return self.lines("here"), self.lines("book")
 
     def enrolled(self, name="dc-vm-7f3a", **kw):
         """A server that `up --enroll` made earlier, its lines on both Macs."""
-        self.add_server(name, vm_labels(**{"lifetime": "keep", "devcloud-enroll": "key", **kw}))
+        sid = self.add_server(name, vm_labels(**{"lifetime": "keep", "devcloud-enroll": "key", **kw}))
         for mac in (None, self.ctx.macs[1]):
-            self.macs.at(mac, ["add", f"{name}@main", KEY])
+            self.macs.at(mac, ["add", f"{name}@main.{sid}", KEY])
         self.macs.calls.clear()
 
     def server_gone(self, name="dc-vm-7f3a"):
@@ -83,8 +93,8 @@ class LetInTest(MacsBase):
     def test_an_enrolled_host_gets_a_line_on_both_macs_and_tries_them(self):
         self.assertEqual(self.up(enroll=True), 0)
         self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
-        self.assertIn(f'from="100.64.0.0/10,fd7a:115c:a1e0::/48" ssh-ed25519 {KEY} devcloud-host:dc-vm-7f3a@main\n',
-                      self.macs.file("book").read_text())
+        self.assertIn(f'from="100.64.0.0/10,fd7a:115c:a1e0::/48" ssh-ed25519 {KEY} devcloud-host:dc-vm-7f3a@main.'
+                      f'{self.servers()["dc-vm-7f3a"]["id"]}\n', self.macs.file("book").read_text())
         tried = [c for c in self.remote.calls if c["command"].startswith("ssh -o BatchMode=yes")]
         self.assertEqual([(c["command"].split()[-2], c["user"], c["target"]) for c in tried],
                          [("desk", "dev", "dc-vm-7f3a"), ("book", "dev", "dc-vm-7f3a")])
@@ -92,22 +102,15 @@ class LetInTest(MacsBase):
 
     def test_the_descriptor_says_so_and_no_label_holds_the_key(self):
         self.up(enroll=True)
-        staged = next(c for c in self.state()["calls"] if c["op"] == "create")["input"]
-        self.assertTrue(self.descriptor(staged).moves)
-        self.assertNotIn(KEY, str(staged))
-        self.assertNotIn(KEY, str(self.servers()))
-
-    def descriptor(self, request):
-        content = [base64.b64decode(c).decode() for c in re.findall(r"content: (\S+)", request["user_data"])]
-        return descriptor.parse(next(c for c in content if "DEVCLOUD_NAME" in c))
+        self.assertRegex(self.staged().moves, r"[0-9a-f]{32}")
+        self.assertNotIn(KEY, str(self.state()))
 
     def test_a_host_nobody_asked_it_for_is_as_before(self):
         # The MAWS project alone enrolls a host too; only --enroll asks for one that sessions move to.
         for kw in ({}, {"project": ["maws"]}):
             with self.subTest(kw=kw):
                 self.up(**kw)
-                staged = [c for c in self.state()["calls"] if c["op"] == "create"][-1]["input"]
-                self.assertFalse(self.descriptor(staged).moves)
+                self.assertIsNone(self.staged().moves)
         self.assertEqual(self.both(), ([], []))
         self.assertEqual(self.remote.commands("devcloud_macs"), [])
         self.assertNotIn("macs  ", self.out.getvalue())
@@ -124,15 +127,34 @@ class LetInTest(MacsBase):
         self.assertEqual(self.both(), ([], []))
 
     def test_only_the_host_itself_is_let_in(self):
-        for name, key in (("dc-other-0000", KEY), ("dc-vm-7f3b", "AAAAB3NzaRsa"), ("", "")):
-            with self.subTest(name=name, key=key):
-                self.gives(name, key)
+        # Another machine of the tailnet that answers to the name does not have the word of the new server's descriptor.
+        for given in ({"word": "0a" * 16}, {"word": " "}, {"key": "AAAAB3NzaRsa"}, {"key": ""}):
+            with self.subTest(given=given):
+                self.gives(**given)
                 self.ctx = self.make_ctx(token_hex=lambda: next(self.hexes))
-                code, message = self.refused(enroll=True)
+                code, message = self.refused(enroll=True, confirmed=True)
                 self.assertEqual(code, 1)
                 self.assertIn("gave no key of its own", message)
                 self.assertIn("kept for inspection", message)
                 self.assertEqual(self.both(), ([], []))
+
+    def test_an_up_killed_between_the_macs_is_finished_by_the_reaper(self):
+        def killed(name, args):
+            if name == "book":
+                raise KeyboardInterrupt
+        self.macs.on_call = killed
+        with self.assertRaises(KeyboardInterrupt):
+            self.up(enroll=True)
+        self.assertEqual(self.both(), (["dc-vm-7f3a"], []))
+        self.macs.on_call = lambda name, args: None
+        self.reap()
+        self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
+
+    def test_a_mac_that_can_note_nothing_gives_no_line(self):
+        self.state_dir.mkdir(exist_ok=True)
+        (self.state_dir / "macs").write_text("a file where the folder goes")
+        self.assertIn("could not note", self.refused(enroll=True)[1])
+        self.assertEqual(self.both(), ([], []))
 
     def test_macs_toml_that_does_not_read_makes_nothing(self):
         (self.profile_dir / "macs.toml").write_text(MACS.replace("host_key", "hostkey", 1))
@@ -162,6 +184,27 @@ class SleepingMacTest(MacsBase):
         self.reap()
         self.assertEqual(self.lines("book"), ["dc-vm-7f3a"])
         self.assertEqual(macs.owed(self.ctx, "book"), {})
+
+    def test_a_mac_without_a_scheduled_reaper_brings_it_with_its_next_up_or_ls(self):
+        self.macs.asleep = {"book"}
+        self.up(enroll=True)
+        self.macs.calls.clear()
+        self.reap(bounded=True)
+        self.reap(bounded=True)         # one that is asleep costs such a run ten seconds, so not every time
+        self.assertEqual([name for name, _ in self.macs.calls].count("book"), 1)
+        self.macs.asleep = set()
+        self.clock.now += macs.TRY_EVERY
+        self.reap(bounded=True)
+        self.assertEqual(self.lines("book"), ["dc-vm-7f3a"])
+
+    def test_what_is_owed_is_whole_or_not_there(self):
+        folder = self.state_dir / "macs" / "book" / "owed"
+        folder.mkdir(parents=True)
+        (folder / "dc-a-0001@main.7").write_text("")
+        (folder / ".dc-a-0002@main.8.devcloud-1.tmp").write_text(KEY)
+        (folder / "dc-a-0003@main.9").symlink_to(folder / "taken away by another run just now")
+        (folder / "dc-a-0004@main.5").write_text(KEY + "\n")
+        self.assertEqual(macs.owed(self.ctx, "book"), {"dc-a-0004@main.5": KEY})
 
     def test_one_asleep_through_the_hosts_whole_life_never_gets_it(self):
         self.macs.asleep = {"book"}
@@ -215,11 +258,42 @@ class GoneTest(MacsBase):
         self.server_gone()
         self.reap()                     # the line here says that a host is gone, so the other Mac is looked at in the same run
         self.assertEqual(self.both(), ([], []))
-        self.assertIn("took the key of dc-vm-7f3a@main off book", (self.state_dir / "reap.log").read_text())
+        self.assertIn("took the key of dc-vm-7f3a@main.", (self.state_dir / "reap.log").read_text())
+
+    def test_a_line_brought_while_its_host_is_deleted_goes_at_the_next_run(self):
+        self.macs.asleep = {"book"}
+        self.up(enroll=True)
+        self.macs.asleep = set()
+
+        def deleted_elsewhere(name, args):
+            if name == "book" and args[0] == "add":
+                self.macs.on_call = lambda name, args: None
+                self.server_gone()
+        self.macs.on_call = deleted_elsewhere
+        self.reap()
+        self.assertEqual(self.lines("book"), ["dc-vm-7f3a"])
+        self.reap()
+        self.assertEqual(self.both(), ([], []))
+
+    def test_a_later_server_of_the_same_name_does_not_keep_the_earlier_ones_line(self):
+        self.enrolled()
+        self.server_gone()
+        self.add_server("dc-vm-7f3a", vm_labels(lifetime="keep"), sid="9009")
+        self.reap()
+        self.assertEqual(self.both(), ([], []))
+
+    def test_macs_toml_that_does_not_read_leaves_this_macs_own_file_looked_after(self):
+        self.enrolled()
+        self.server_gone()
+        (self.profile_dir / "macs.toml").write_text("[[mac")
+        self.ctx = self.make_ctx()
+        self.reap()
+        self.assertEqual(self.both(), ([], ["dc-vm-7f3a"]))
+        self.assertIn("looked after on this Mac alone", self.err.getvalue())
 
     def test_a_line_this_mac_never_had_is_found_within_hours(self):
         self.reap()
-        self.macs.at(self.ctx.macs[1], ["add", "dc-old-0009@main", KEY])
+        self.macs.at(self.ctx.macs[1], ["add", "dc-old-0009@main.9", KEY])
         self.reap()
         self.assertEqual(self.lines("book"), ["dc-old-0009"])
         self.clock.now += macs.LOOK_EVERY
@@ -248,7 +322,7 @@ class GoneTest(MacsBase):
         self.ctx = self.make_ctx()
         self.assertEqual(self.reap(), 0, self.err.getvalue())
         self.assertEqual(self.both(), (["dc-vm-7f3a"], ["dc-vm-7f3a"]))
-        self.assertIn("desk has the key of dc-vm-7f3a@main", self.err.getvalue())
+        self.assertIn("desk has the key of dc-vm-7f3a@main.", self.err.getvalue())
 
     def test_a_host_made_while_the_reaper_runs_keeps_its_line(self):
         def up_elsewhere(name, args):
@@ -295,16 +369,28 @@ class AskTest(MacsBase):
         def run(argv, **kw):
             asked.append(argv)
             return subprocess.CompletedProcess(argv, 0, b"a login shell's word\n" + b'{"hosts": ["dc-a-0001"]}\n', b"")
-        self.assertEqual(macs.ask(self.ctx.macs[1], ["drop", "dc-b-0002"], run=run), {"dc-a-0001"})
+        self.assertEqual(macs.ask(self.ctx.macs[1], ["drop", "dc-b-0002@main.7"], run=run), {"dc-a-0001"})
         self.assertEqual(asked[0][0], "ssh")
         self.assertIn("BatchMode=yes", asked[0])
-        self.assertEqual(asked[0][-3:], ["--", "book", "/usr/bin/python3 -I - drop dc-b-0002"])
+        self.assertEqual(asked[0][-3:], ["--", "book", "/usr/bin/python3 -I - drop dc-b-0002@main.7"])
 
     def test_no_answer_says_why(self):
         for code, out, err in ((255, b"", b"warning\nssh: connect to host book: No route to host\n"), (0, b"", b"")):
             with self.subTest(code=code), self.assertRaises(macs.NotDone) as caught:
                 macs.ask(self.ctx.macs[1], ["list"], run=lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, err))
             self.assertIn("No route to host" if code else "its answer is none", str(caught.exception))
+
+    def test_a_bounded_run_waits_no_longer_than_it_has(self):
+        waited = []
+
+        def run(argv, timeout, **kw):
+            waited.append(timeout)
+            return subprocess.CompletedProcess(argv, 0, b'{"hosts": []}\n', b"")
+        for within in (None, 45, 7):
+            macs.ask(None, ["list"], run=run, within=within)
+        with self.assertRaises(macs.NotDone):
+            macs.ask(None, ["list"], run=run, within=1)
+        self.assertEqual(waited, [30, 30, 7])
 
 
 if __name__ == "__main__":

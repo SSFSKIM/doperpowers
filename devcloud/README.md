@@ -401,7 +401,7 @@ the driver also passes `--dns 100.100.100.100`. Its entrypoint runs
     DEVCLOUD_MAWS_SECRET=<Secret Manager id>   # optional, persistent: MAWS's provisioning code (step 13)
     DEVCLOUD_MAWS_DELEGATION_ID=<32 hex>       # with it: the delegation the machine's ref is minted under
     DEVCLOUD_TIMEZONE=<zone name>              # optional: the zone of the Mac that made it; before profile.env's TZ
-    DEVCLOUD_MOVES=1                           # optional, persistent: sessions move to it and back (macs.toml)
+    DEVCLOUD_MOVES=<32 hex>                    # optional, persistent: sessions move to it and back (macs.toml); drawn for it alone
 
 The seed is a Google Cloud service-account key file the driver mounts (or,
 on GCE, the VM's attached account through the metadata server). The boot
@@ -520,7 +520,7 @@ Only `managed-settings.json` is required.
   the tailnet, and `host_key`, the line of its
   `/etc/ssh/ssh_host_ed25519_key.pub`.
 
-**A host that sessions move to** (`DEVCLOUD_MOVES=1`, which `vm up --enroll`
+**A host that sessions move to** (`DEVCLOUD_MOVES`, which `vm up --enroll`
 writes where the profile has a `macs.toml`) reaches the person's Macs, since a
 moved session goes on using them and its way home starts on the host
 (`devcloudlib/macs.py`). Step 8 makes it a key of its own,
@@ -983,12 +983,13 @@ node is removed by its id, and the deletion's line names that id.
 --enroll` opens a shell on every Mac of `macs.toml` until it is deleted. `up`
 reads the public half from the host once it has booted, and puts one line into
 each Mac's `~/.ssh/authorized_keys`: valid from Tailscale's address ranges
-alone, and marked `devcloud-host:<name>@<account>`. The program that does it
+alone, and marked `devcloud-host:<name>@<account>.<server id>`. The program that does it
 (`driver/authorized.py`) runs on the Mac whose file it is, over the person's own
 ssh for the other one, touches no line but devcloud's, and replaces the file
-whole or not at all. Only a host this Mac made and read the key from gets a
-line; nothing a cloud account says of a server ever does, since whoever holds
-the account's credential could say it. `down` and the reaper take the line off
+whole or not at all. Only a host this Mac made gets a line, once its key came
+back with the word that `up` drew for that server and put into its descriptor;
+nothing a cloud account says of a server ever earns one, since whoever holds the
+account's credential could say it. `down` and the reaper take the line off
 with the server. A Mac that did not answer then loses it at a later run of the
 scheduled reaper, which also drops the line of any host that its account no
 longer lists; one that did not answer at the creation is given it the same way. The

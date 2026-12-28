@@ -4,11 +4,12 @@ taken off again. The host makes the key; the line on a Mac is authorized.py's,
 run there: on this Mac as it is, on another one over the person's own ssh, by
 the first of its names.
 
-Who gets a line: only a host this Mac made itself, whose key it read from the
-host over its own connection (`let_in`, `up`'s last step, so a creation that
-failed before leaves none). Never what a cloud account says of a server: a
-label is anyone's to write who holds the account's credential, and would
-open the Macs to them.
+Who gets a line: only a host this Mac made itself, once it has booted, whose key
+came back with the word that `up` drew for that server alone (`let_in`).
+Never what a cloud account says of a server: a label is anyone's to write who
+holds the account's credential, and would open the Macs to them. Every Mac is
+noted as owed the line before the first one gets it, so an `up` that is killed
+between two Macs is finished by the reaper, or by the server's deletion.
 
 When it goes: with the server. `forget` takes it off every Mac at the delete.
 What that misses (a Mac asleep, a server deleted in the cloud's console, a
@@ -17,38 +18,45 @@ this Mac's own lines, and the scheduled one at the other Macs' too, and drops
 those whose server is gone. Only the account a line names can say that, and
 only by a list that answered: a profile that lacks the account (a temporary
 one, or one not synced yet) knows nothing of the host. A look that fails is
-made again at the next run, so nobody has to think of it. A line that has not
-reached a Mac yet is kept in this Mac's state (`owed`) and brought the same way."""
+made again at the next run, so nobody has to think of it."""
 
+import contextlib
 import json
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
 
 from devcloudlib import macs as macs_file
+from devcloudlib.proc import write_file
 
-from . import hostctl
-from .errors import DriverError
+from . import authorized, hostctl
+from .errors import FAILED, DriverError
 
-PROGRAM = pathlib.Path(__file__).with_name("authorized.py")
+PROGRAM = pathlib.Path(authorized.__file__)
 LOOK_EVERY = 6 * 3600       # another Mac is looked at this often, though nothing says that it holds a stale line
+TRY_EVERY = 600             # a bounded run brings another Mac what it is owed, but tries one that is asleep this often
 TIMEOUT = 30
+MIN_LEFT = 2                # a bounded run with less left asks no Mac
 SSH = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlMaster=no", "-o", "ControlPath=none",
        "-o", "ClearAllForwardings=yes", "-T")
+UNNAMED = "this Mac"
 
 
 class NotDone(Exception):
     """A Mac that did not answer, or did not take the change; says why."""
 
 
-def ask(mac, args, run=subprocess.run):
-    """authorized.py's hosts after `args`, at `mac`; None: this Mac."""
+def ask(mac, args, run=subprocess.run, within=None):
+    """authorized.py's hosts after `args`, at `mac`; None: this Mac. `within`: the seconds a bounded run has left."""
+    if within is not None and within < MIN_LEFT:
+        raise NotDone("the bounded run's time is spent")
     python = ["-I", "-", *args]
     argv = [sys.executable, *python] if mac is None else \
         ["ssh", *SSH, "--", mac.name, shlex.join(["/usr/bin/python3", *python])]
     try:
-        done = run(argv, input=PROGRAM.read_bytes(), capture_output=True, timeout=TIMEOUT)
+        done = run(argv, input=PROGRAM.read_bytes(), capture_output=True, timeout=min(TIMEOUT, within or TIMEOUT))
     except subprocess.TimeoutExpired:
         raise NotDone("no answer in time") from None
     except OSError as error:
@@ -63,66 +71,92 @@ def ask(mac, args, run=subprocess.run):
 
 
 def places(ctx):
-    """[(name, Mac or None)] of every Mac: this one, whose file is looked after even where macs.toml does not name it,
-    then the others."""
-    found = ctx.macs
+    """[(name, Mac or None)] of every Mac: this one, whose file is looked after even where macs.toml does not name it or does
+    not read, then the others."""
+    try:
+        found = ctx.macs
+    except DriverError as error:
+        ctx.warn(f"devcloud vm: {error}: the hosts' keys are looked after on this Mac alone")
+        found = ()
     here = next((mac for mac in found if ctx.is_here(mac)), None)
-    return [(here.name if here else "this Mac", None)] + [(mac.name, mac) for mac in found if mac is not here]
+    return [(here.name if here else UNNAMED, None)] + [(mac.name, mac) for mac in found if mac is not here]
 
 
-# --- what this Mac remembers of the others ---------------------------------------------------
+def line(entry):
+    """What a line calls its host: the account can tell that the server is gone, and the id tells it from a later one of
+    the same name."""
+    return f"{entry.vm['name']}@{entry.account.name}.{entry.vm['id']}"
 
-def _owed(ctx, place):
-    return ctx.paths.state / "macs" / place / "owed"
+
+def _account(host):
+    return host.rpartition("@")[2].partition(".")[0]
+
+
+# --- what this Mac remembers of each: the lines it is owed, when it was last looked at and tried ----------
+
+def _state(ctx, place, *names):
+    return ctx.paths.state.joinpath("macs", place, *names)
 
 
 def owed(ctx, place):
-    """{host: key} of the lines `place` has yet to be given."""
-    folder = _owed(ctx, place)
-    return {p.name: p.read_text().strip() for p in folder.iterdir()} if folder.is_dir() else {}
+    """{host: key} of the lines `place` has yet to be given. Another run may be taking them away meanwhile."""
+    found, folder = {}, _state(ctx, place, "owed")
+    for path in folder.iterdir() if folder.is_dir() else ():
+        with contextlib.suppress(FileNotFoundError):
+            key = path.read_text().strip()
+            if re.fullmatch(authorized.HOST, path.name) and re.fullmatch(authorized.KEY, key):
+                found[path.name] = key
+    return found
 
 
 def _owe(ctx, place, host, key):
-    folder = _owed(ctx, place)
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / host).write_text(key + "\n")
+    write_file(_state(ctx, place, "owed", host), key + "\n")
 
 
 def _settle(ctx, place, host):
-    (_owed(ctx, place) / host).unlink(missing_ok=True)
+    _state(ctx, place, "owed", host).unlink(missing_ok=True)
 
 
-def _looked(ctx, place):
-    return ctx.paths.state / "macs" / place / "looked"
+def _stamp(ctx, place, what):
+    write_file(_state(ctx, place, what), f"{ctx.clock()}\n")
 
 
-def _due(ctx, place):
+def _since(ctx, place, what):
     try:
-        return ctx.clock() - float(_looked(ctx, place).read_text()) >= LOOK_EVERY
+        return ctx.clock() - float(_state(ctx, place, what).read_text())
     except (OSError, ValueError):
-        return True
+        return float("inf")
+
+
+def _look_soon(ctx, place):
+    _state(ctx, place, "looked").unlink(missing_ok=True)
 
 
 # --- a host's line --------------------------------------------------------------------------
 
-def line(entry):
-    """What a line calls its host."""
-    return f"{entry.vm['name']}@{entry.account.name}"
-
-
-def let_in(ctx, entry):
-    """The new host's key put on every Mac, each then tried from the host. DriverError where the host gives no key: there is
-    no line anywhere then."""
-    host = entry.host
-    key = hostctl.macs_key(ctx, host)
+def let_in(ctx, entry, word):
+    """The new host's key put on every Mac, each then tried from the host. DriverError where the host gives no key, or this Mac
+    cannot note where it goes: no Mac has a line then."""
+    host, name = entry.host, line(entry)
+    key = hostctl.macs_key(ctx, host, word)
+    try:
+        for mac in ctx.macs:
+            _owe(ctx, mac.name, name, key)
+    except OSError as error:
+        for mac in ctx.macs:
+            with contextlib.suppress(OSError):
+                _settle(ctx, mac.name, name)
+        raise DriverError(FAILED, f"this Mac could not note which Macs {host.name}'s key goes to ({error}), so none was given "
+                                  "it") from None
     for mac in ctx.macs:
+        here = ctx.is_here(mac)
         try:
-            ctx.at_mac(None if ctx.is_here(mac) else mac, ["add", line(entry), key])
+            ctx.at_mac(None if here else mac, ["add", name, key])
         except NotDone as error:
-            _owe(ctx, mac.name, line(entry), key)
-            ctx.say(f"macs      {mac.name} was not given {host.name}'s key ({error}); the next `devcloud vm reap` on this Mac "
-                    "tries again")
+            ctx.say(f"macs      {mac.name} was not given {host.name}'s key ({error}); the reaper's runs on this Mac try again")
             continue
+        _settle(ctx, mac.name, name)
+        _look_soon(ctx, mac.name)       # the host may have been deleted from elsewhere just before
         why = hostctl.no_way_to(ctx, host, mac.name)
         ctx.say(f"macs      {mac.name} " + (f"has {host.name}'s key, but ssh to it from there fails: {why}" if why else
                                            f"takes {host.name}'s ssh"))
@@ -131,40 +165,44 @@ def let_in(ctx, entry):
 def forget(ctx, entry, bounded=False):
     """Takes a deleted host's line off every Mac; in a bounded run off this one alone, there being no time for another.
     Returns the note the deletion's line ends with. Never raises: the deletion has happened."""
-    left = []
+    named, left = [], []
     try:
         for place, mac in places(ctx):
             _settle(ctx, place, line(entry))
+            named += [place] if place != UNNAMED else []
             try:
                 if mac is not None and bounded:
                     raise NotDone("not tried yet")
                 ctx.at_mac(mac, ["drop", line(entry)])
             except NotDone as error:
-                _looked(ctx, place).unlink(missing_ok=True)
+                _look_soon(ctx, place)
                 left.append(f"{place} ({error})")
-        if not left:
-            return f"; its key is off {', '.join(mac.name for mac in ctx.macs)}" if ctx.macs else ""
-    except (DriverError, OSError) as error:
+    except OSError as error:
         left.append(str(error))
-    return f"; its key may still be on {', '.join(left)}: the scheduled reaper takes it off"
+    if left:
+        return f"; its key may still be on {', '.join(left)}: the scheduled reaper takes it off"
+    return f"; its key is off {', '.join(named)}" if named else ""
 
 
 def tidy(ctx, seen, bounded, tell):
     """Every Mac's lines held against the servers there are, and every line owed brought. `seen`: the servers this run of the
-    reaper has just listed and left, as `line` calls them. A bounded run looks at this Mac alone."""
+    reaper has just listed and left, as `line` calls them. A bounded run goes to another Mac only with a line it is owed."""
     dropped = False
     for place, mac in places(ctx):
         due = owed(ctx, place)
-        if mac is not None and (bounded or not (due or dropped or _due(ctx, place))):
-            continue
+        if mac is not None:
+            if not (due and _since(ctx, place, "tried") >= TRY_EVERY if bounded else
+                    due or dropped or _since(ctx, place, "looked") >= LOOK_EVERY):
+                continue
+            _stamp(ctx, place, "tried")
         try:
-            lines, unsure = ctx.at_mac(mac, ["list"]), False
+            lines, settled = ctx.at_mac(mac, ["list"]), not due
             if due or not lines <= seen:
                 # Listed anew, after the look at the lines: a host has its server before its line, so one that is not
                 # listed now is gone, and not one that somebody has just made.
                 entries, listed, missing = ctx.census()
                 alive, listed = {line(e) for e in entries}, {account.name for account in listed}
-                unsure = bool({_account(host) for host in lines | set(due)} & {account.name for account, _, _ in missing})
+                settled &= not {_account(host) for host in lines} & {account.name for account, _, _ in missing}
                 if not bounded and (strange := sorted(h for h in lines if _account(h) not in ctx.profile.accounts)):
                     ctx.warn(f"devcloud vm reap: {place} has the key of {', '.join(strange)}, of an account this profile does "
                              "not have, so nothing here can tell whether the host still is")
@@ -182,10 +220,6 @@ def tidy(ctx, seen, bounded, tell):
             if due or mac is None:
                 tell(f"the hosts' keys on {place}: {error}")
             continue
-        if mac is not None and not unsure:
-            _looked(ctx, place).parent.mkdir(parents=True, exist_ok=True)
-            _looked(ctx, place).write_text(f"{ctx.clock()}\n")
-
-
-def _account(host):
-    return host.rpartition("@")[2]
+        # After a line was brought the next run looks again: its host may have been deleted since the list above.
+        if mac is not None and settled:
+            _stamp(ctx, place, "looked")

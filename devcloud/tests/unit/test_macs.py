@@ -95,9 +95,10 @@ class SeatTest(Folder):
         self.assertEqual(ledger.entries(self.dir / "ledger"), [str(key)])
         self.assertTrue(public.read_text().endswith(" dc-a-0001\n"))
         word = public.read_text().split()[1]
-        public.unlink()                     # a run cut short between the two files
-        self.seat()
-        self.assertEqual((key.read_bytes(), public.read_text().split()[1]), (first, word))
+        for harm in (public.unlink, lambda: public.write_text(""), lambda: public.write_text("ssh-ed25519 AAAAanother's\n")):
+            harm()                          # a run cut short between the two files, or another key's half in its place
+            self.seat()
+            self.assertEqual((key.read_bytes(), public.read_text().split()[1]), (first, word))
 
     def test_the_macs_name_for_tmp_is_made_and_one_that_is_there_stays(self):
         self.seat()
@@ -146,10 +147,11 @@ class DescriptorTest(unittest.TestCase):
 
     def test_only_a_persistent_host_that_says_so(self):
         text = self.TEXT.format(role="persistent")
-        self.assertFalse(descriptor.parse(text).moves)
-        self.assertTrue(descriptor.parse(text + "DEVCLOUD_MOVES=1\n").moves)
-        with self.assertRaises(descriptor.DescriptorError):
-            descriptor.parse(self.TEXT.format(role="sandbox") + "DEVCLOUD_MOVES=1\n")
+        self.assertIsNone(descriptor.parse(text).moves)
+        self.assertEqual(descriptor.parse(text + f"DEVCLOUD_MOVES={'0a' * 16}\n").moves, "0a" * 16)
+        for wrong in (text + "DEVCLOUD_MOVES=1\n", self.TEXT.format(role="sandbox") + f"DEVCLOUD_MOVES={'0a' * 16}\n"):
+            with self.assertRaises(descriptor.DescriptorError):
+                descriptor.parse(wrong)
 
 
 if __name__ == "__main__":

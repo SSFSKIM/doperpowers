@@ -164,13 +164,15 @@ def idle(ctx, host, timeout=10):
     return data
 
 
-def macs_key(ctx, host):
-    """The base64 word of the public key the host made for the person's Macs (devcloudlib/macs.py), read from the machine
-    that says it is this host."""
-    result = ctx.remote.run(host.name, host.alias, f"hostname && cat ~/{macs.KEY}.pub", user=ctx.user(), timeout=60)
-    name, _, line = result.out.strip().partition("\n")
+def macs_key(ctx, host, word):
+    """The base64 word of the public key the host made for the person's Macs (devcloudlib/macs.py). `word`, which `up` drew
+    and gave the new server alone in its descriptor, comes back with it: on a provider with `metadata_seed` the first
+    contact is by a name on the tailnet, and another machine there may answer to it."""
+    command = f"sed -n 's/^DEVCLOUD_MOVES=//p' {BOOT_ENV} && cat ~{ctx.user()}/{macs.KEY}.pub"
+    result = ctx.remote.run(host.name, host.alias, command, timeout=60)
+    said, _, line = result.out.strip().partition("\n")
     key = re.fullmatch(rf"ssh-ed25519 ({authorized.KEY})(?: .*)?", line)
-    if result.code != 0 or name != host.name or not key:
+    if result.code != 0 or said.strip('"') != word or not key:
         raise DriverError(FAILED, f"{host.name} gave no key of its own for the Macs (exit {result.code}), so none was put on "
                                   "them and a session could not move back from it")
     return key[1]

@@ -4,11 +4,12 @@ macs.py runs this file on each Mac, its text on standard input
 (`python3 -I - <verb> ...`; Python 3.9, standard library alone):
 
     list                       changes nothing
-    add <host> <key>           the host's line, in place of any earlier one of its name; <key> is the
+    add <host> <key>           the host's line, in place of any earlier one of its own; <key> is the
                                base64 word of an ssh-ed25519 public key
     drop <host>...             their lines out
 
-<host> is <name>@<account>: the account says who can tell that the server is gone.
+<host> is <name>@<account>.<server id>: the account can tell that the server is gone, and
+the id tells it from a later one of the same name.
 
 Each prints {"hosts": [...]}, the hosts that have a line afterwards.
 
@@ -30,7 +31,7 @@ import tempfile
 # Tailscale's own two ranges: a tailnet machine's address is in one of them whatever the tailnet.
 FROM = "100.64.0.0/10,fd7a:115c:a1e0::/48"
 MARK = "devcloud-host:"
-HOST = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?@[a-z0-9][a-z0-9-]{0,39}"
+HOST = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?@[a-z0-9][a-z0-9-]{0,39}\.[A-Za-z0-9_-]{1,64}"
 KEY = r"AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}"
 # `from` is left open here: a line that an earlier devcloud wrote with other ranges is still its own.
 OURS = re.compile((r'from="[^"\\]*" ssh-ed25519 (?:%s) %s(%s)\r?\n?' % (KEY, MARK, HOST)).encode())
@@ -82,7 +83,7 @@ def change(path, how, before_replace=lambda: None):
                 os.fchmod(f.fileno(), mode)
                 os.fsync(f.fileno())
             before_replace()
-            if read(path)[0] != old:
+            if read(path) != (old, mode):
                 continue
             os.replace(beside, path)
             return new
