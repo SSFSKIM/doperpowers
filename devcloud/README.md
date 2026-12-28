@@ -521,7 +521,10 @@ Only `managed-settings.json` is required.
   `/etc/ssh/ssh_host_ed25519_key.pub`, and `port` where its sshd answers on
   another than 22: `tailscale serve --bg --tcp 2222 tcp://localhost:22` on a Mac
   lets ssh past its application firewall, which can hold a new connection up for
-  minutes on an overloaded one.
+  minutes on an overloaded one. Give a Mac a `port` only once every host
+  made with this profile and both ends' plugin are at 0.29.5: an older copy
+  refuses the whole file, and a host's line written by one admits the tailnet
+  alone, not the Mac itself, until `driver/authorized.py add` writes it again.
 
 **A host that sessions move to** (`DEVCLOUD_MOVES`, which `vm up --enroll`
 writes where the profile has a `macs.toml`) reaches the person's Macs, since a
