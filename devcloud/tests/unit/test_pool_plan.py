@@ -369,6 +369,16 @@ class Placement(unittest.TestCase):
         self.assertIsNone(d[3].machine)
         self.assertEqual(self.decide([job(2, alone=True)], [m])[2].reason["kind"], "cores")
 
+    def test_no_machine_is_emptied_for_an_exclusive_job_that_somebody_s_work_there_keeps_from_starting(self):
+        m = host(cores=32)
+        run = active(job(1, cores=1, seconds=100))
+        jobs = [job(2, alone=True, age=700), job(3, seconds=400)]
+        for load, reason, other in ((12, "cores", "a"), (1.5, "alone", None)):
+            m.now["load_cores"] = load
+            d = self.decide([run, *jobs], [m])
+            self.assertEqual((d[2].machine, d[2].reason["kind"], d[3].machine), (None, reason, other))
+            self.assertEqual(self.decide(jobs, [m])[2].machine, None if load == 12 else "a")
+
     def test_of_a_card_s_memory_what_the_runs_before_used_is_kept_and_room_for_one_to_reach_its_claim(self):
         m = host(cores=16, gb=40, cards=[20])
         jobs = [job(i, gpu_gb=8, name="known") for i in (1, 2, 3, 4)]
