@@ -41,6 +41,7 @@ POOL, KIND, CHANGE = "devcloud-pool", "devcloud-kind", "devcloud-change"
 UP_S = {"create": 240, "start": 90}     # until a kind or a machine has shown its own
 OVERDUE_S = 900         # never up after this, or three times the usual
 AGAIN_S = 15            # between two looks that confirm each other
+QUIET_S = 600           # silent this long though its cloud says it is up: looked at seldom from then on. One taken back is still "stopping" at first
 ANSWER_S = 600          # for a runner to say whether it can go
 IDLE_S, DELETE_S = 900, 86400
 RERUNS = 3
@@ -137,7 +138,8 @@ class Fleet:
             self._plan()
 
     def _failed(self, table, name, error):
-        """After the n-th failure in a row nothing is tried for 2^n minutes, an hour at most."""
+        """After the n-th failure in a row nothing is tried for 2^n minutes, an hour at most. A machine whose zone is full is
+        asked for every minute for half an hour, and every ten from then on: room there comes and is taken within minutes."""
         now = self.clock()
         if table == "kinds":
             if row := self._one("SELECT * FROM kinds WHERE name=?", name):
@@ -146,7 +148,8 @@ class Fleet:
         else:
             m = self._machine(name)
             fails = (m["power"] or {}).get("fails", 0) + 1
-            self._power(m, fails=fails, paused=now + 60 * min(60, 2 ** fails), error=error)
+            minutes = (1 if fails <= 30 else 10) if error.startswith("unavailable:") else min(60, 2 ** fails)
+            self._power(m, fails=fails, paused=now + 60 * minutes, error=error)
 
     def _up_time(self, what, m=None, kind=None):
         """What it took before from the commit to the first report."""
@@ -402,7 +405,8 @@ class Fleet:
                     continue
                 if m["waiting"] and self._one("SELECT 1 FROM due_accounts WHERE account=?", account):
                     continue            # the list comes first: it may be in another place than the copy says
-                every = AGAIN_S if change or m["waiting"] or what == "on" and not power.get("quiet") else 300
+                every = AGAIN_S if change or m["waiting"] or what == "on" and not (
+                    power.get("quiet") and (m["heard"] is None or now - m["heard"] >= QUIET_S)) else 300
                 if now - power.get("looked", 0) >= every - 1:
                     found.append((m["name"], m["config"]["cloud"]["name"], m["config"]["cloud"]["place"]))
             return found
@@ -424,7 +428,8 @@ class Fleet:
         word = "gone" if seen is None else seen["power"]
         since = power.get("said_since", now) if word == power.get("said") else now
         sure = now - since >= AGAIN_S - 1
-        self._power(m, looked=now, said=word, said_since=since, made=(seen or power).get("made"), quiet=not down and what == "on" and not heard)
+        self._power(m, looked=now, said=word, said_since=since, made=(seen or power).get("made"),
+                    quiet=not down and what == "on" and (m["heard"] is None or now - m["heard"] >= QUIET_S))
         m = self._machine(m["name"])
         if seen and (seen["type"], seen["spot"]) != (m["config"]["cloud"].get("type"), m["config"]["cloud"].get("spot")):
             self._config(m, type=seen["type"], spot=seen["spot"])
