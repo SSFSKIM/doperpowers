@@ -222,3 +222,32 @@ once written, as before 1.143. The policy is read at every use, so a change hold
 the next delivery. A policy file that cannot be read keeps the machine
 read-only, trusting no folder and checking no arrival, until `daemon policy` writes it again. It is the owner's
 setting: report it, and change it only when they ask.
+
+## Moving a session
+
+`sminos move <thread> --to <machine>` needs of the two machines:
+
+- both enrolled in the org, with a sminos of the same kind of move and its
+  daemon running (on Linux as a service of the user that outlasts a login:
+  `loginctl enable-linger`);
+- ssh from the one to the other by a name and a key, with no password or
+  passphrase asked, and the same way back: a session's background commands
+  stay on the machine it left and are followed from there, and it could not
+  come home otherwise. `--ssh` and `--ssh-back` name the hosts where they
+  are not called as the machines are;
+- the same home folder path and user number, since a session names its
+  files by their whole path (a Linux machine for a Mac's sessions has its
+  user's home at `/Users/<name>`);
+- the project's repository cloned at the same path, and Claude Code signed
+  in, with a route to the session's model.
+
+`--check` looks at all of it and at the session itself, starts a trial
+session at the destination and ends it, and changes nothing. What another
+program of the machine keeps for a session comes along where the owner has
+put a carrier for it at `$SMINOS_HOME/moves/carriers/<name>` on both
+machines, an executable that answers `export <session>` and `import
+<session>`; the head of `sminos_move_carriers.py` is its contract.
+
+The machine the session left keeps its copy, which no longer starts there;
+`sminos moves clean <op>` removes it once the session has lived elsewhere
+for a week.

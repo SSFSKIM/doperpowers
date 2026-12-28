@@ -69,7 +69,7 @@ The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
   reach, refused remote spawns, and the CLI-only verbs.
 - [`skills/sminos/references/setup.md`](skills/sminos/references/setup.md) —
   a machine's one-time work: a project and its mirror, its place at the desk
-  hub, the daemon, the policy.
+  hub, the daemon, the policy, and what moving a session between two machines needs.
 - [`hooks/mods/README.md`](hooks/mods/README.md) — the bridge, the ask, the
   question sheet, the task board's side, the spawned threads' view, the address, the name and the backtick guard, and the contract other plugins read
   ([`types/sminos.d.ts`](types/sminos.d.ts)).

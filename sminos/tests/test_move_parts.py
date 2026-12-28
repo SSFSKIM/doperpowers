@@ -607,8 +607,7 @@ class Verbs(Moves):
     def run_verb(self, *argv):
         """(exit code, what it printed, what it said on stderr) through sminos's own parser."""
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"SMINOS_MOVE_PREVIEW": "1"}), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(err):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 sminos.main(list(argv))
                 code = 0
@@ -778,13 +777,13 @@ class Verbs(Moves):
         self.assertEqual(self.run_verb("moves", "clean", OP)[0], 0)
         self.assertFalse(os.path.exists(kept))
 
-    def test_elsewhere_sminos_has_no_such_verb(self):
-        for verb in ("move", "moves"):
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
-                sminos.main([verb])
-            self.assertEqual(e.exception.code, 2)
-            self.assertIn("unknown verb %r" % verb, err.getvalue())
+    def test_the_help_of_each_verb_is_its_own(self):
+        for verb, word in (("move", "--to <machine>"), ("moves", "cancel <op>")):
+            code, out, err = self.run_verb(verb, "--help")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("sminos %s " % verb, out)
+            self.assertIn(word, out)
+            self.assertNotIn("sminos halt", out)
 
 
 class Daemon(Moves):

@@ -61,6 +61,7 @@ than working around it.
 | `watch`, `steer`, `interrupt`, `stop`, `model`, `compact` | another session on this machine: its live stream, redirecting a busy turn (`MessageAgent` waits for its next tool round), stopping a turn or one background task, its next model, compacting it |
 | `decide`, `answer` | settle a permission prompt or question a waiting session raised (`watch` shows the request id) |
 | `sheet show\|answer\|dismiss\|retract` | a session's question sheet for your human partner, even while it is stopped: `sheet answer <member> <handle> --pick <n\|label> [--text "…"]`, the handle as `show` prints it now; `sheet dismiss <member> <handle>...`; `sheet retract <member> <key>`, the submission key, not a handle; answer only when your human partner asked you to |
+| `move <thread>\|self --to <machine>`, `moves` | a session with its work under way, sent whole to another enrolled machine: subagents at every depth, files, worktrees, scheduled prompts, waiting messages. Run it on the machine the session is on. It is copied while it works and stands still for its last part alone; a move that cannot be finished is undone. `--check` only looks, and names what would not come along or stands in the way (`references/setup.md`, "Moving a session"). Where a session runs is your human partner's to choose |
 | `who <commit\|PR>` | the session behind a commit or PR |
 
 ## Setup
