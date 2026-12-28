@@ -1091,8 +1091,9 @@ class Runner:
             if self.awake_path():
                 self.stay_awake()
             if looks % 3 == 0:
-                why = self.closed() or ("the disk is full" if machine.disk_free(self.base) < LEAST_DISK_GB else None)
-                now = {"open": why is None, "why": why or "", "busy_cores": round(self.load.busy(), 1), "people": machine.people()}
+                ruled = self.closed()
+                why = ruled or ("the disk is full" if machine.disk_free(self.base) < LEAST_DISK_GB else None)
+                now = {"open": why is None, "why": why or "", "busy_cores": round(self.load.busy(), 1), "people": machine.people(), "ruled": bool(ruled)}
                 if self.crowd:
                     now["load_cores"] = round(self.crowd.value, 1)
                 if (now["open"], now["why"]) != (self.now["open"], self.now["why"]):

@@ -283,6 +283,7 @@ class Life(Fleet):
         self.go(1200, now=load)
         self.assertEqual(self.machine()["power"]["is"], "on")
         self.go(1200, now=load | dict(people=0, busy_cores=3))
+        self.go(1200, now=load | dict(people=0, open=False, ruled=True))       # a landing's gate, between two of its steps
         self.assertEqual(self.machine()["power"]["is"], "on")
         self.go(700, now=load | dict(people=0))
         self.assertEqual(self.machine()["power"]["is"], "leaving")
