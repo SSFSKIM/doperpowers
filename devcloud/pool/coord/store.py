@@ -1103,18 +1103,9 @@ class Store(fleet.Fleet):
             workspaces = [dict(w, busy=True) if held.get((m["name"], w["id"]), 0) is None else w
                           for w in m["workspaces"] or []]
             yield Machine(m["name"], facts, m["load"] or {}, projects, cfg["state"],
-                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]), emptied=self._emptied(m["name"]),
+                          m["heard"], workspaces, cfg["kind"], awaiting_copy=bool(m["change"]),
                           reserved={ws for host, ws in held if host == m["name"]}, ready=ready, away=away,
                           goes=bool(cfg.get("cloud") and (cfg["permissions"].get("stop") or cfg["permissions"].get("delete"))))
-
-    def _emptied(self, machine):
-        since = 0
-        for granted, alone in self._run("SELECT a.granted,json_extract(j.submission,'$.needs.alone') FROM attempts a JOIN jobs j ON j.id=a.job "
-                                        "WHERE a.machine=? ORDER BY a.granted DESC,a.rowid DESC", machine):
-            if not alone:
-                break
-            since = granted
-        return since
 
     def tick(self):
         with self._tx():
@@ -1137,7 +1128,8 @@ class Store(fleet.Fleet):
             s = r["submission"]
             j = Job(r["id"], s, r["submitted"], r["state"], s["project"] in windows, turns.get(r["id"]),
                     r["machine"], self._assigned(r), (r["grant_body"] or {}).get("gpu"),
-                    (r["report"] or {}).get("began"), r["use"] or {}, head=r["head"], reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
+                    (r["report"] or {}).get("began"), r["use"] or {}, head=r["head"],
+                    stay=(r["reason"] or {}).get("machine") if r["head"] else None, reserve_gb=_kept(r), reserve_gpu_gb=_kept(r, "gpu_gb"),
                     full=bool(s.get("once") or s.get("in") or s["needs"].get("alone") or r["reruns"]),      # not to be started twice, or was
                     again=bool((r["grant_body"] or {}).get("again")))       # its supervisor knows of it only if its grant said so
             if r["state"] == "queued":

@@ -329,15 +329,14 @@ class Placement(unittest.TestCase):
             m.facts["gpu_reserves"] = shares
             self.assertEqual([self.decide(jobs, [m])[i].machine for i in (1, 2, 3)], ["a", "a" if shares else None, "a" if shares else None])
 
-    def test_exclusive_jobs_follow_each_other_once_the_machine_is_empty(self):
-        jobs = [active(job(1, alone=True, seconds=60), elapsed=30), job(2, age=300, seconds=400), job(3, alone=True, age=100), job(4, alone=True, age=10)]
-        m = host()
-        m.emptied = NOW - 30
-        d = self.decide(jobs, [m])
-        self.assertEqual([d[i].reason["holders"] for i in (3, 2, 4)], [[1], [3], [2]])
-        d = self.decide(jobs[1:], [m])      # and when the first has ended
-        self.assertEqual([d[i].machine for i in (3, 2, 4)], ["a", None, None])
-        self.assertEqual(self.decide(jobs[1:], [host()])[2].machine, "a")
+    def test_a_job_stays_with_the_machine_that_is_kept_free_for_it(self):
+        runs = [active(job(1, cores=8, seconds=400), elapsed=60, cores=8), active(job(2, cores=8, seconds=300), elapsed=60, machine="b", cores=8)]
+        for stay, b_ends, there in ((None, 300, "b"), ("a", 300, "a"), ("gone", 300, "b"), ("a", 30, "b")):
+            big = job(3, cores=8, age=900)
+            big.stay = stay
+            runs[0].submission["limit_s"] = 400 if b_ends == 300 else 2000
+            runs[1].submission["limit_s"] = b_ends
+            self.assertEqual(self.decide([*runs, big], [host(), host("b")])[3].reason["machine"], there)
 
     def test_background_work_holds_no_machine_that_could_go(self):
         m, fixed = host(), host("fixed")

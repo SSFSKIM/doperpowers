@@ -19,6 +19,7 @@ SHORT_S = 120
 BOOST_S = 180
 DRAIN_S = 600
 PATIENT_S = 2700    # once a machine has been kept free for a job so long, only what its limit ends before its turn starts there
+STAY_S = 600    # a job for which a machine is kept free goes to another only if it ends so much sooner there
 ASIDE_S = 7200  # a background job that has waited this long may cost a machine of its own
 IN_LINE = .3    # of its time a thread waited for a processor: then a job uses less than it needs
 KNOWN = 3       # runs that went well, from which on a name's own figures are believed
@@ -126,10 +127,9 @@ class _Request:
     cores: float
     gpu_gb: float
 
-    def priority(self, emptied=0):
-        # Emptying a machine is what an exclusive job costs: those that waited already when one began there come right after it.
-        # Else a bounded head start, not a separate short queue.
-        return (self.job.turn is None, self.job.turn or 0, not self.job.first, self.job.submission.get("background", False), not (self.needs.get("alone") and self.job.submitted < emptied),
+    def priority(self):
+        # A bounded head start, not a separate short queue.
+        return (self.job.turn is None, self.job.turn or 0, not self.job.first, self.job.submission.get("background", False),
                 self.job.submitted - (BOOST_S if self.seconds < SHORT_S else 0), self.job.id)
 
     def demand(self, now):
@@ -521,7 +521,7 @@ def plan(now, jobs, machines, history):
     for q in waiting:
         d = q.demand(now)
         queue.append((q, d, *_candidates(q, d, calendars, by_name, now)))
-    queue.sort(key=lambda e: e[0].priority(max((h.machine.emptied for h in e[2]), default=0)))
+    queue.sort(key=lambda e: e[0].priority())
     for _, _, candidates, _ in queue:
         if len(candidates) == 1:
             scarce[candidates[0].name] += 1
@@ -551,6 +551,8 @@ def plan(now, jobs, machines, history):
             decisions.append(Decision(d.job, reason=reason))
             continue
         p = _choose(places, d, scarce, now)
+        if q.job.stay and p.start > now:    # at each new estimate another machine would seem the soonest, and none would ever be free
+            p = next((x for x in places if x.host.name == q.job.stay and x.finish < p.finish + STAY_S), p)
         d = p.demand
         head = bool(p.host.reserve(p, d, now - q.job.submitted, q.job.head, q.job.turn))
         alternatives = [dict(machine=a.host.name, start=a.start, finish=a.finish, gpu=a.gpu, stretch=a.stretch)

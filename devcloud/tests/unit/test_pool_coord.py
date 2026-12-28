@@ -191,16 +191,6 @@ class TestRecord(Pool):
             self.store.first({"jobs": [build], **body})
         self.assertEqual(error.exception.code, "first")
 
-    def test_since_when_a_machine_has_run_exclusive_jobs_only(self):
-        seen = []
-        self.store.planner = lambda now, jobs, machines, history: seen.append(machines[0].emptied) or choose(now, jobs, machines, history)
-        alone = dict(cores=1, gb=6, gpu=False, gpu_gb=None, alone=True, risky=False, os="linux")
-        first = self.now
-        for needs in ({}, dict(needs=alone), dict(needs=alone), {}, {}):
-            self.report(ended(self.grant(**needs)))
-            self.now += 10
-        self.assertEqual(seen, [0, 0, first + 10, first + 10, 0])
-
     def test_a_job_is_given_the_store_of_compiled_files(self):
         self.assertNotIn("cache", self.grant())
         self.report(ended(self.wait()["grants"][0]))

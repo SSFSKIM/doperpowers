@@ -246,8 +246,13 @@ of: *start now on M*, or *wait*, with its reason and estimate. Advice that has b
   what is expected of it, and a minute to be prepared; once a machine has been kept free for it that way for 45 minutes, by its limit alone. (Until 28 December four
   times what is expected. Lengths are spread so widely that this kept nearly all out, and the GPU machine stood idle before each exclusive job. An evening's jobs
   planned again wait a third less, exclusive ones a fifth longer.)
-- Exclusive jobs that waited already when one began come right after it: the machine is emptied once for them.
-  One starts where less than a twentieth of the processors is in use from outside the pool, and where an eighth is, beside running jobs, no machine is emptied for it: others would only
+- An exclusive job has no precedence. (Until 28 December those that waited already when one began came right after it, to empty the machine
+  once. With a long line that let twelve of them, two hours younger, go before a hundred others and held two of three GPU machines for as long.
+  Six hours of that day planned again: 9 min of waiting at the mean instead of 14, 44 instead of 34 for the exclusive ones.)
+- A job for which a machine is kept free stays with it unless it would end ten minutes sooner on another. Its neighbours outlast their
+  estimates, so that another always seemed sooner: jobs that waited over ten minutes for 16 processors changed their machine 200 times.
+  Before one put first by number only that starts what its limit ends in time.
+- An exclusive job starts where less than a twentieth of the processors is in use from outside the pool, and where an eighth is, beside running jobs, no machine is emptied for it: others would only
   take the room again before it could start.
 - A background job starts on a machine that the pool may switch off only beside a foreground job there, and asks for no machine, until it has waited two hours.
 - Expected length: the job's history, without runs that failed within five seconds and with those that reached their limit, else the mean of the project's jobs that use a card, or of those that
