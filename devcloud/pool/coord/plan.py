@@ -380,9 +380,14 @@ class _Calendar:
     def blocked(self, d):
         if self.failure:
             return self.failure
+        cores = self.machine.facts["cores"]
         if self.spans[0].occupants:     # what is measured beside them is theirs in part; it is looked at again once they are gone
+            # But somebody's build beside them is no such error, and to empty the machine for a job that then can't start costs all the others.
+            # On 28 December one GPU machine was emptied six times in 90 minutes for a timed run, and each time others took it.
+            if d.alone and "load_cores" in self.machine.now and self.outside >= max(2, cores / 8):
+                return "cores", "processor load outside the pool"
             return
-        if d.alone and self.outside >= .25:
+        if d.alone and self.outside >= max(.25, cores / 20):        # people connected and copies are never quite nothing
             return "cores", "processor load outside the pool"
         if d.alone and any(free < 1 for free, *_ in self.spans[-1].cards.values()):
             return "gpu", "card in use outside the pool"
