@@ -350,7 +350,7 @@ were set, each needed:
 The core is therefore ours, with the states of §3 and the predecessor's queue rules as its starting point.
 
 **U3. Tailnet isolation of workers: holds.** The access rules name two tags, `tag:devcloud-worker` and `tag:devcloud-coord`. The person's own
-devices and today's hosts reach everything as before; a worker reaches only the coordinator (tcp 8733) and other workers' outputs (tcp 8791 to
+devices and today's hosts reach everything as before; a worker reaches only the coordinator (tcp 8733, and 8734 for what jobs compiled) and other workers' outputs (tcp 8791 to
 8799); the coordinator opens nothing. Checked from a new worker: no port of either Mac or of a devcloud host opened, and both Macs reached it. The
 rules carry tests of this that Tailscale runs at every change. A machine that is switched off joins as a lasting node, since an ephemeral one is forgotten meanwhile. Workers join with a key made by an OAuth client that can only add machines under the worker tag, the coordinator with one of its own.
 

@@ -37,12 +37,12 @@ is `devcloud` on a Mac. Runners and clients call the coordinator; nothing
 connects to a Mac.
 
 **The network** is a tailnet. Jobs run code, so give workers a tag that can
-open only the coordinator's port and each other's outputs, and the coordinator
+open only the coordinator's two ports (the second is the store of compiled files) and each other's outputs, and the coordinator
 one that opens nothing:
 
 ```hujson
 {"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]},
-{"src": ["tag:devcloud-worker"], "dst": ["tag:devcloud-coord"], "ip": ["tcp:8733"]},
+{"src": ["tag:devcloud-worker"], "dst": ["tag:devcloud-coord"], "ip": ["tcp:8733-8734"]},
 {"src": ["tag:devcloud-worker"], "dst": ["tag:devcloud-worker"], "ip": ["tcp:8791-8799"]},
 ```
 
