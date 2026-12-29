@@ -36,7 +36,7 @@ move is answered from there.
 - [x] (2026-12-28) What real sessions on a starved machine found, mended: 1.153.0 to 1.155.1 (Outcomes).
 - [x] (2026-12-29) The first eight real sessions on a Linux host, at work there (Outcomes); what their moves showed, mended: 1.157.1 to 1.157.3.
 - [x] (2026-12-30) What another program keeps for a session comes along (carriers, 1.154.0): first shown with a stand-in, now with the model gateway's own export and import (Outcomes).
-- [ ] Astra agents move in the middle of their work: their reasoning comes (shown); the end of their background commands and the output of a command just over, mended in 1.158.1, are still to be shown.
+- [x] (2026-12-30) Astra agents move in the middle of their work: their reasoning, the ends of their background commands and the output of a command just over come along (1.158.1, Outcomes).
 
 ## Design
 
@@ -389,6 +389,9 @@ model step for each agent. Copying goes at 2 to 4 MB/s; a second move sends only
 **Astra's reasoning** is kept by the model gateway and not by the session. Until that had an export and an import, an agent lost its earlier reasoning once at
 each move to another gateway. With the carrier it comes: one session with three Astra agents at work, main among them, went from the MacBook to the mini, on to Linux, back to the MacBook and
 to Linux again, and the first request of each after every move held all the reasoning its transcript had (up to seven items; none removed in 134 requests, by both gateways' records).
+Such agents run their commands from inside scripts of a code tool, which no earlier test had met in a move. A first session of that kind (two agents, each with a background command) had the subagent wait for an end that main was
+told of. After 1.158.1 the same work went from a Mac to Linux and back: at each stop both agents had a command of 75 s under way and fetched its output in the hold, which cost one request each, and each was
+told of its own background command within about a second of its end on the other machine.
 
 **What does not come.** A compiled program between two kinds of machine. A plugin or program the other machine lacks: the check names it.
 
