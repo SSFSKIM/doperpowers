@@ -16,6 +16,12 @@ import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state
  * take such a thing in, and is waited for until it stands at the request. An answer counts only as long as no row comes after
  * the ones it names: the stop looks once nothing can write any more, and has the session sealed again where one did.
  *
+ * One thing more is waited for: a script of a loop's that a call left open. Astra's code tool answers `Script running with cell ID …`
+ * where a script has run past its time, as a rule just as its command ended, and gives the rest at the next `wait`. The script is
+ * this process's, and what it has not given yet, its commands' output with it, would end with the process. So its loop may make a
+ * request, and that call: every other is answered `NOT_RUN`, one of the script's own too, which ends it. After `SCRIPT_REQUESTS` of
+ * them the loop is held as any other.
+ *
  * The hold is a lease: the mover renews it with each look, and one it stops renewing lets go. The look that finds the
  * session at rest may seal the hold for as long as a stop may take.
  */
@@ -43,6 +49,32 @@ export const ended = (to: string) =>
 
 export const isHand = (tool: string) => HAND_OVERS.has(tool)
 
+/** The code tool's two calls (the astra-code plugin), and how it answers for a script that is not over. */
+const SCRIPT_TOOL = /^mcp__astra[-_]code__(exec|wait)$/
+const SCRIPT_OPEN = /^Script running with cell ID (\S+)/
+/** How many requests a held loop may make for the rest of its scripts: the model may do something else first. */
+export const SCRIPT_REQUESTS = 3
+
+/** Notes, by a call's answer, whether a script of the loop's stands open. A call that was not run says nothing of it. */
+export function scriptStands(loop: Loop, e: { tool: string; cell_id?: unknown }, result: { deny?: unknown; text?: unknown; result?: unknown }) {
+  const which = SCRIPT_TOOL.exec(e.tool)?.[1]
+  if (which === undefined || result.deny !== undefined) {
+    return
+  }
+  const said = typeof result.text === 'string' ? result.text : typeof result.result === 'string' ? result.result : ''
+  const cell = SCRIPT_OPEN.exec(said)?.[1]
+  if (cell !== undefined) {
+    loop.scripts.add(cell)
+  } else if (which === 'wait' && typeof e.cell_id === 'string') {
+    loop.scripts.delete(e.cell_id)
+  }
+}
+
+/** Whether a loop may go on in the hold, for the rest of a script. */
+export const mayFinish = (loop: Loop) => moving.rest?.sealedUntil === 0 && loop.scripts.size > 0 && loop.asked < SCRIPT_REQUESTS
+/** Whether a call is what it may go on for. */
+export const isRest = (loop: Loop, tool: string) => loop.scripts.size > 0 && SCRIPT_TOOL.exec(tool)?.[1] === 'wait'
+
 /** The hold begun, or its lease renewed. */
 export function hold($: EngineInterface, now: number, ask: { op: string; to: string; leaseMs: number; limitMs: number; stallMs: number }): Rest {
   const held = moving.rest
@@ -57,6 +89,7 @@ export function hold($: EngineInterface, now: number, ask: { op: string; to: str
     void fileCaught($, rest).catch(() => undefined)
   }
   for (const loop of moving.loops.values()) {
+    loop.asked = 0
     for (const call of loop.calls) {
       if (!isHand(call.tool) && (!call.begun || WAITERS.has(call.tool))) {
         cutCall(call, 'not-run', notRun(rest.to))
@@ -311,7 +344,7 @@ export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'pa
     if (loop !== undefined && loop.compacting > 0) {
       state = 'compacting'
     } else if (loop !== undefined && loop.phase !== 'idle') {
-      state = calls.length === 0 && (loop.phase === 'held' || (loop.phase === 'turn' && loop.isReady && loop.owed.length === 0)) ? 'held' : loop.phase === 'request' ? 'request' : calls.length > 0 ? 'calls' : 'turn'
+      state = calls.length === 0 && (loop.phase === 'held' || (loop.phase === 'turn' && loop.isReady && loop.owed.length === 0 && !mayFinish(loop))) ? 'held' : loop.phase === 'request' ? 'request' : calls.length > 0 ? 'calls' : 'turn'
     } else if (id === MAIN) {
       state = loop?.turnId !== undefined || isMainIdle ? 'idle' : 'unknown'
     } else if (info === undefined || ENDED.has(info.status)) {

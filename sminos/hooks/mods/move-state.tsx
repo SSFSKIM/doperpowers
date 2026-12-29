@@ -56,6 +56,10 @@ export type Loop = {
   heldAt?: number
   wake?: () => void
   owed: Owed[]
+  /** The scripts of its calls that are not over, by their cells' ids (move-rest.tsx, `scriptStands`). */
+  scripts: Set<string>
+  /** The requests it made in this hold for the rest of those. */
+  asked: number
   parent?: string
   type?: string
   description?: string
@@ -154,7 +158,7 @@ export function loopOf(agentId: string | undefined | null): Loop {
   const id = loopName(agentId)
   let loop = moving.loops.get(id)
   if (loop === undefined) {
-    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, isEnding: false, compacting: 0, owed: [], responses: 0 }
+    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, isEnding: false, compacting: 0, owed: [], scripts: new Set(), asked: 0, responses: 0 }
     moving.loops.set(id, loop)
   }
   return loop

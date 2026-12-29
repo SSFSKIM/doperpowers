@@ -3,7 +3,7 @@ import { describe, expect, test, tier } from 'claude-code/testing'
 import { movingRefusal, requestOver } from '../../hooks/mods/move'
 import { PARKED } from '../../hooks/mods/move-gate'
 import type { Plan, Revival } from '../../hooks/mods/move-gate'
-import { NOT_REPORTED, ended, notRun } from '../../hooks/mods/move-rest'
+import { NOT_REPORTED, SCRIPT_REQUESTS, ended, notRun } from '../../hooks/mods/move-rest'
 import { loopOf, moving, wordsOf, writeList } from '../../hooks/mods/move-state'
 import { state } from '../../hooks/mods/bridge-state'
 import { HOME, OP, SID, gateFile, markerFile, moveHarness } from './move-harness'
@@ -190,6 +190,63 @@ describe('coming to rest', () => {
     expect(await at()).toMatchObject({ isAtRest: false })
     await h.pass(41_000, 5_000)
     expect(await at()).toMatchObject({ isAtRest: true })
+  })
+
+  test('a script a call left open is waited for: its loop may ask for the rest of it, and no more', async () => {
+    const EXEC = 'mcp__astra-code__exec'
+    const WAIT = 'mcp__astra-code__wait'
+    const open = { text: 'Script running with cell ID C-1\nWall time 31.0 seconds\nOutput:\n' }
+    const over = { text: 'Script completed\nWall time 0.0 seconds\nOutput:\nthe tests passed' }
+    const h = moveHarness()
+    await h.start()
+    await h.turn(A, 'work')
+    h.answers.set(A, 'a step')
+    await h.pass(100)
+    // Its command ends in the hold, and the call answers without what it printed.
+    await h.turn(A, 'go on')
+    requestOver(A)
+    const exec = await h.call(EXEC, { agentId: A })
+    const before = h.requests.length
+    expect((await h.op('move-rest', { ...REST, limitMs: 600_000 })).result?.waitsFor).toMatchObject([{ id: A, state: 'calls' }])
+    await exec.end(open)
+    const state = async () => (await h.op('move-state')).result as { isAtRest: boolean; waitsFor: { id: string }[] }
+    expect((await state()).isAtRest).toBe(false)
+    h.answers.set(A, 'waits')
+    await h.turn(A, 'the next request')
+    requestOver(A)
+    expect(h.requests.length).toBe(before + 1)
+    // Nothing else begins; the rest of the script is brought.
+    expect((await h.call('Read', { agentId: A })).outcome.result).toEqual({ deny: notRun('bee') })
+    expect((await h.call(EXEC, { agentId: A })).outcome.result).toEqual({ deny: notRun('bee') })
+    const wait = await h.call(WAIT, { agentId: A, input: { cell_id: 'C-1' } })
+    expect(wait.isRunning()).toBe(true)
+    await wait.end(over)
+    expect(wait.outcome.result).toEqual(over)
+    await h.turn(A, 'one more')
+    expect(h.requests.length).toBe(before + 1)
+    expect((await h.call(WAIT, { agentId: A, input: { cell_id: 'C-1' } })).outcome.result).toEqual({ deny: notRun('bee') })
+    expect((await state()).isAtRest).toBe(true)
+  })
+
+  test('a loop that never asks for the rest of its script is held after a few requests', async () => {
+    const h = moveHarness()
+    await h.start()
+    await h.turn(A, 'work')
+    requestOver(A)
+    const exec = await h.call('mcp__astra-code__exec', { agentId: A })
+    await h.op('move-rest', { ...REST, leaseMs: 600_000, limitMs: 600_000 })
+    await exec.end({ text: 'Script running with cell ID C-1\n' })
+    const before = h.requests.length
+    for (let i = 0; i < 6; i++) {
+      h.answers.set(A, 'something else')
+      await h.turn(A, 'on')
+      await h.pass(200)
+    }
+    expect(h.requests.length - before).toBe(SCRIPT_REQUESTS)
+    expect((await h.op('move-state')).result?.isAtRest).toBe(true)
+    // The next hold counts anew.
+    await h.op('move-release')
+    await h.pass(200)
   })
 
   test('a loop that is owed something is waited for up to its next request, which may take it in', async () => {

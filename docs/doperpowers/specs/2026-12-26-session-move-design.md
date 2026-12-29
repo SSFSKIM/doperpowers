@@ -35,7 +35,8 @@ move is answered from there.
 - [x] (2026-12-28) Stage 2: a container, a small rented host and a large one (Linux, x86-64), there and back, from either Mac.
 - [x] (2026-12-28) What real sessions on a starved machine found, mended: 1.153.0 to 1.155.1 (Outcomes).
 - [x] (2026-12-29) The first eight real sessions on a Linux host, at work there (Outcomes); what their moves showed, mended: 1.157.1 to 1.157.3.
-- [ ] What another program keeps for a session comes along (carriers, 1.154.0): shown with a stand-in; the model gateway's own export and import are still to come.
+- [x] (2026-12-30) What another program keeps for a session comes along (carriers, 1.154.0): first shown with a stand-in, now with the model gateway's own export and import (Outcomes).
+- [ ] Astra agents move in the middle of their work: their reasoning comes (shown); the end of their background commands and the output of a command just over, mended in 1.158.1, are still to be shown.
 
 ## Design
 
@@ -125,6 +126,8 @@ such a moment), it asks the session's bridge to come to rest:
    one up for a minute and more on a busy machine with a person's plugins (*measured*), and makes it up again at B. No compaction starts; one under way is waited for.
 4. What a loop was given and has not read (a message, a child's report, the end of a command) is named to the mover and given at B. Only a row of the loop's says that it has read something: the engine takes
    things out of its queue well before the row that brings them. So a loop that is owed something and still makes its request up is waited for until it stands there.
+   A script of Astra's code tool that a call left open is owed too, and is the process's alone: as a rule its command is over and its output comes with the next `wait` (*measured*: any foreground command of
+   more than 30 s). So its loop may ask for that, three requests at most, and nothing else is run for it meanwhile.
 5. The sealed answer is the one word on how the session stood, and it is true or it does not count: once the process is frozen, any row that says or brings something and lies on disk after the one the answer
    names for its loop means that it is let run and sealed again, three times at most; then the move is undone, and says which loop kept it.
 
@@ -149,7 +152,8 @@ servers) are ended by exact process; no hand-over record exists, so A after an u
 
 **Background commands** outlive this stop on A, and many only wait for a job elsewhere. [binding] They are left to run there, their paths untouched. At B each gets a **stand-in**: a background
 command of the same agent that follows the one on A over ssh, shows its log, ends when it ends, and then names the files it wrote on A since the copy. So the agent that waits for it goes on waiting, is woken
-by its end, and its parents wait on, all by the engine's own rules. The engine's record of the originals does not travel, or the session at B would be told they had completed. Monitors and workflows
+by its end, and its parents wait on, all by the engine's own rules. Whose a command is, the transcript of its agent says; one that a script of Astra's code tool started is no call of any row's, and is
+the agent's whose result named its task first. The engine's record of the originals does not travel, or the session at B would be told they had completed. Monitors and workflows
 end with the process; the notice says how to start each again.
 
 [binding] What cannot travel is settled before the stop, or the move is undone and names it: device commands taken by A and not yet answered, a message bound to A's installation, hosted replies and
@@ -381,8 +385,11 @@ takes minutes there. A command under way is waited for up to the limit (10 min u
 model step for each agent. Copying goes at 2 to 4 MB/s; a second move sends only what changed (1.2 GB in 40,008 files: 7 min there,
 2 min 20 s back).
 
-**What does not come.** An Astra agent's earlier reasoning, which the model gateway keeps and not the session: it is dropped once, at the
-move, and kept from then on. A compiled program between two kinds of machine. A plugin or program the other machine lacks: the check names it.
+**Astra's reasoning** is kept by the model gateway and not by the session. Until that had an export and an import, an agent lost its earlier reasoning once at
+each move to another gateway. With the carrier it comes: one session with three Astra agents at work, main among them, went from the MacBook to the mini, on to Linux, back to the MacBook and
+to Linux again, and the first request of each after every move held all the reasoning its transcript had (up to seven items; none removed in 134 requests, by both gateways' records).
+
+**What does not come.** A compiled program between two kinds of machine. A plugin or program the other machine lacks: the check names it.
 
 **What real sessions found that the rig had not.** All of it came from a source machine at a load of 200 and more, or from what other
 people's tools do to a session, and each cost the session nothing but a move called off:
