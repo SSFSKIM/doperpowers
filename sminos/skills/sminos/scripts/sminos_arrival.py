@@ -587,7 +587,7 @@ def _failed(p, session, x):
     why = "the session never took it in, after %d copies" % x["copy"]
     e = next((e for e in S.log_read(p) if (e["writer"], e["seq"]) == (x["writer"], x["seq"])), None)
     if e is not None:
-        S.sibling_module("sminos_undelivered").note_event(e, session, "failed", why)
+        S.sibling_module("sminos_undelivered").note_event(p, e, session, "failed", why)
     if p.hub is None or S.is_channel_id(p.id):
         return
     e = {"writer": x["writer"], "seq": x["seq"]}

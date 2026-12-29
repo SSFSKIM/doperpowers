@@ -24,6 +24,7 @@ import test_released  # noqa: E402
 import test_words_reply  # noqa: E402
 import sheet_schema  # noqa: E402
 import sminos_doors as doors  # noqa: E402
+import sminos_words as words  # noqa: E402
 from test_threads import sminos  # noqa: E402
 
 TYPES = os.path.join(os.path.dirname(HERE), "types", "undelivered")
@@ -82,6 +83,13 @@ class Sent(test_released.Released):
         self.assertEqual(code, 0, out)
         self.assertEqual([(x["id"], x["outcome"]) for x in listed(self)], [(msg_id, "ended")])
 
+    def test_one_whose_session_was_gone_when_it_came_to_be_delivered_is_listed(self):
+        sid, _ = self.maws(inbox=True)
+        sminos.record_message(self.p, sid, "bee", "human", None, SECRET, "0d693340", deliver=False)
+        with mock.patch.object(sminos, "push_event", return_value="recorded"):
+            self.passes(sid)
+        self.assertEqual([(x["id"], x["outcome"]) for x in listed(self)], [("0d693340", "ended")])
+
     def test_the_examples_hold_the_shape(self):
         with open(os.path.join(TYPES, "schema", "undelivered.schema.json")) as f:
             schema = json.load(f)
@@ -95,10 +103,14 @@ class Replied(test_words_reply.Rig):
         came = self.reply(sid, SECRET)
         self.assertEqual(self.deliver(came, "words"), "sent")
         maybe = self.reply(sid, SECRET)
-        undelivered.note(sid, "sent?", key=maybe["key"])
+        words.mark(maybe["key"], "receipt")   # handed over, and no word yet of its admission
+        gone_on = mock.patch.object(sminos, "continued_in", return_value="0" * 8 + "-0000-4000-8000-" + "0" * 12)
+        with gone_on:
+            self.assertEqual(self.deliver(maybe, "words"), "ended")
         self.assertEqual(listed(self), [])
 
-        self.deliver(maybe, "refuse")
+        refused = self.reply(sid, SECRET)
+        self.deliver(refused, "refuse")
         given_up = self.reply(sid, SECRET)
         self.no_bridge.add(sid)
         with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 1):
@@ -107,14 +119,17 @@ class Replied(test_words_reply.Rig):
         with mock.patch.object(doors, "clock", return_value=time.time() + doors.KEPT - 60):
             self.assertEqual(len(listed(self)), 2)
         ended = self.reply(sid, SECRET)
-        with mock.patch.object(sminos, "continued_in", return_value="0" * 8 + "-0000-4000-8000-" + "0" * 12):
+        with gone_on:
             self.deliver(late, "words")
             self.deliver(ended, "words")
         self.assertEqual([(x["key"], x["outcome"]) for x in listed(self)],
-                         [(maybe["key"], "refused"), (given_up["key"], "failed"), (late["key"], "ended"),
+                         [(refused["key"], "refused"), (given_up["key"], "failed"), (late["key"], "ended"),
                           (ended["key"], "ended")])
         self.assertIn("bridge", listed(self)[1]["why"])
 
+        with mock.patch.object(sminos, "flocked", side_effect=sminos.LockBusy("held by another writer")):
+            undelivered.note(sid, "expired", key=came["key"])   # said in daemon.log; the settlement goes on
+        self.assertEqual(len(listed(self)), 4)
         with mock.patch.object(doors, "clock", return_value=time.time() + doors.KEPT + 60):
             undelivered.note(sid, "expired", key=came["key"])
         self.assertEqual([x["outcome"] for x in listed(self)], ["expired"], "the days it is kept")

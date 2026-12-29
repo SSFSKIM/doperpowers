@@ -9846,7 +9846,7 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
             delivered_pushed(project, session, position(e), e["seq"], outcome)
         return False
     evidence = notice_evidence(project, key, e, outcome, owing)   # before the settlement removes what it reads (T12)
-    sibling_module("sminos_undelivered").note_event(e, session, outcome, _failure(outcome))
+    sibling_module("sminos_undelivered").note_event(project, e, session, outcome, _failure(outcome))
     delivered_settle(project, key, position(e), e["seq"])
     if evidence is not None:
         notice_receipt(project, key, e, evidence[0], at=evidence[1])
@@ -10866,7 +10866,7 @@ def _reply_unregistered(r):
             now = words.read(r["key"])
             if now is None or "settled" in now:
                 return None
-            sibling_module("sminos_undelivered").note(r["session"], "ended", key=r["key"])
+            sibling_module("sminos_undelivered").note_reply(now, "ended")
             words.settle(r["key"], "ended")
             holder_module().settled(r["project"], r["session"], now["event"])
     except PositionsUnread:
@@ -11042,7 +11042,7 @@ def _reply_concluded(project, session, r, outcome):
 def _reply_settle(project, session, r, outcome, why=""):
     """The reply settled, listed first where it is known not to have arrived (sminos_undelivered); then any receipt
     held for its event removed."""
-    sibling_module("sminos_undelivered").note(session, outcome, why, key=r["key"])
+    sibling_module("sminos_undelivered").note_reply(r, outcome, why)
     words_module().settle(r["key"], outcome)
     holder_module().settled(project.id, session, r["event"])
     return outcome
@@ -22512,7 +22512,9 @@ class SendDelivery:
     def settled(self, e, word):
         """One event of the queue settled, and then its receipt where it is a
         notice of the board's (notice_receipt), under the lock this holds;
-        `word`, or a function giving it, asked of such a notice alone."""
+        `word`, or a function giving it, asked of such a notice alone, or of
+        the person's own message (sminos_undelivered)."""
+        sibling_module("sminos_undelivered").note_event(self.project, e, self.session, word)
         delivered_settle(self.project, self.session, self.writer, e["seq"])
         notice_receipt(self.project, self.session, e, word)
 
