@@ -56,10 +56,11 @@ until when" is one command. The primitive built is general: any repository's job
       machines are asked for in the cheapest place first (devcloud 0.29 to 0.31).
 - [x] (2026-12-29) The account that pays most of the machines was closed for some days: nothing is let go that would not come back, one that is off
       is started to see whether the cloud is paid again, and a hold a person sets outlasts the cloud's own answers (devcloud 0.31.2).
-- [ ] Phase 4: the mini and the other projects. The mini keeps its own line, where other people's jobs and Palladion's landings stand too, and
-      the pool's jobs stand in it (devcloud 0.32.0): the pool brings the checkout and the results, the line alone says whose turn it is. A place
-      counts from the submission (0.32.1), since a job that follows another's checkout reaches the line only when that has ended. Left to
-      see: a build of Palladion with its Metal tests through it. More Macs are the person's decision, and for now it is no.
+- [x] (2026-12-29) Phase 4: the mini keeps its own line, where other people's jobs and Palladion's landings stand too, and the pool's jobs stand
+      in it (devcloud 0.32): the pool brings the checkout and the results, the line alone says whose turn it is. A place counts from the
+      submission, since a job that follows another's checkout reaches the line only when that has ended. A package of Palladion was built there and its Metal
+      tests passed in the same checkout, and a whole build went through. More Macs are the person's decision, and for now it is no.
+- [ ] Phase 4, the rest: other repositories' `devenv/`, as their sessions come to the pool. Five besides Palladion have used it.
 - [x] (2026-12-28) Phase 5, as the person chose it: agent hosts stay with `devcloud vm`, and `machines`, `report` and the daily line show them.
 
 ## Terms
