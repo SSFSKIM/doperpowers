@@ -2,7 +2,8 @@
 
 `line` in the config is a command that is run once for each job here. It takes a place in that line for what DEVCLOUD_LINE_NAME, _MINUTES, _CORES,
 _GB, _GPU and _ALONE (1 or 0) say, makes the file DEVCLOUD_LINE_TURN when the job may begin, and holds the machine for it until a SIGTERM or the
-end of its standard input. What it prints last is why the job still waits.
+end of its standard input. What it prints last is why the job still waits. DEVCLOUD_LINE_SINCE (Unix seconds) is when the job was submitted: one that
+had to wait for another's checkout or output comes to this line only when that has ended, and should not wait twice.
 
 Between it and the job stands this program, one process for each place. It holds `line.lock` for as long as the command runs, so whoever looks at
 that knows whether the place is held, and gives the place back by what the attempt's record says: a runner may die at any moment, and a
@@ -27,6 +28,7 @@ def environment(asked, turn):
     name = f"{asked.get('by') or 'pool'}: {asked.get('name') or asked['command']}".replace("#", " ").splitlines()[0][:100]
     return {"DEVCLOUD_LINE_NAME": name, "DEVCLOUD_LINE_TURN": str(turn), "DEVCLOUD_LINE_MINUTES": f"{math.ceil(asked['limit_s'] / 6) / 10:g}",
             "DEVCLOUD_LINE_CORES": f"{needs['cores']:g}", "DEVCLOUD_LINE_GB": f"{needs['gb']:g}", "DEVCLOUD_LINE_GPU": str(int(bool(needs.get("gpu")))),
+            "DEVCLOUD_LINE_SINCE": f"{asked.get('submitted') or time.time():.0f}",
             "DEVCLOUD_LINE_ALONE": str(int(bool(needs.get("alone") or needs.get("risky"))))}
 
 

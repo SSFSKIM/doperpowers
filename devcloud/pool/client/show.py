@@ -76,8 +76,9 @@ def _whole(job):
     if job["state"] in OVER:
         lines = [account(job)]
     else:
-        doing = f", {job['doing']}" if job.get("doing") and not stands(job) else ""
-        lines = [f"{standing(job)}{doing}" + (f", for {_took(job, now)}" if job["state"] != "queued" else "")]
+        said = standing(job)
+        doing = f", {job['doing']}" if job.get("doing") and job["doing"] not in said else ""
+        lines = [said + doing + (f", for {_took(job, now)}" if job["state"] != "queued" else "")]
     rows = [("command", job.get("command") or ""),
             ("source", f"{job.get('project')} {job.get('worktree')} {(job.get('commit') or '')[:12]}"
                        + (" with uncommitted changes" if job.get("dirty") else "")),
