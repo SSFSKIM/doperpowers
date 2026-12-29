@@ -46,7 +46,7 @@ QUIET_S = 600           # silent this long though its cloud says it is up: looke
 ANSWER_S = 600          # for a runner to say whether it can go
 IDLE_S, DELETE_S = 900, 86400
 RERUNS = 3
-UNPAID_S = 6 * 3600     # how long after a cloud's last such refusal nothing there is let go
+UNPAID_S = 6 * 3600     # how long after a cloud's last such refusal nothing there is let go, nor tried
 LATE_LIST_S = 300       # how far a cloud's list may be behind its deletions
 HOUR_END_S = 300        # of a started hour that is paid: when an idle machine goes
 NEVER = 1e18
@@ -359,9 +359,9 @@ class Fleet:
                 return
             m, now, step = self._machine(c["machine"]), self.clock(), c["step"]
             if refused and refused.startswith("unpaid:"):
-                self._run("INSERT OR REPLACE INTO unpaid VALUES(?,?)", self._cloud(m), now)
+                self._run("INSERT INTO unpaid VALUES(?,?) ON CONFLICT(cloud) DO UPDATE SET at=max(at,excluded.at)", self._cloud(m), now)
             elif not refused and not unclear and c["what"] in ("create", "start"):
-                self._run("DELETE FROM unpaid WHERE cloud=?", self._cloud(m))
+                self._run("DELETE FROM unpaid WHERE cloud=? AND at<=?", self._cloud(m), now)      # not one a person set ahead
             if unclear:
                 tries = step.get("tries", 0) + 1
                 self._step(c, now + min(60, 5 * 2 ** min(tries, 5)), unclear, tries=tries)
@@ -637,7 +637,8 @@ class Fleet:
             if what == "off" and ours and may.get("delete") and not change and power.get("paused", 0) <= now:
                 if not self._unpaid(m) and now - power.get("worked", power["since"]) >= (spec.get("delete_after") or DELETE_S):
                     if not self._disk_holds(m):
-                        self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
+                        if self._pays(m):
+                            self._begin(m["name"], "delete", "unused", step=dict(yes=True, was="off"))
                     elif (not power.get("consent") or self._waited_output(m["name"])) and may.get("start") and account_there(m, self.accounts) and (
                             may.get("stop") or (power.get("price") or {}).get("stops") is False):       # else it would stay on
                         self._start(m, "to hand over what is on its disk before it is deleted")
@@ -664,10 +665,8 @@ class Fleet:
                 continue
             if price.get("hourly") and (now - power.get("made", now)) % 3600 < 3600 - HOUR_END_S:
                 continue
-            if self._unpaid(m):
-                continue
             how = "delete" if may.get("delete") and price.get("stops") is False else "stop" if may.get("stop") else None
-            if how and (how == "delete" or price.get("stops") is not False):
+            if how and (how == "delete" or price.get("stops") is not False) and self._pays(m):
                 self._ask_to_go(m, how, "idle")
 
     def _cloud(self, m):
@@ -675,9 +674,30 @@ class Fleet:
         return self.providers.get(account, account)
 
     def _unpaid(self, m):
-        """Its cloud refuses to start anything because nobody pays: a machine that goes doesn't come back then, and nothing else says so
-        (Google's project still reads as paid). Until one starts there again, or that refusal is six hours old."""
+        """Its cloud refused to start anything within the last six hours because nobody pays: a machine that goes doesn't come back then, and
+        nothing else says so (Google's project still reads as paid)."""
         return self._one("SELECT 1 FROM unpaid WHERE cloud=? AND at>?", self._cloud(m), self.clock() - UNPAID_S)
+
+    def _pays(self, m):
+        """Whether this machine may go: could it come back? Time alone doesn't say so. Once the last refusal is old, one that is off is started to
+        see. Where none can be tried (none off, or a quota that those that run fill), one goes in six hours: that is what a cloud still closed
+        can cost, and a paid one is never stuck."""
+        cloud, now = self._cloud(m), self.clock()
+        if not self._one("SELECT 1 FROM unpaid WHERE cloud=?", cloud):
+            return True
+        there = [x for x in self._run("SELECT * FROM machines WHERE json_extract(config,'$.cloud') IS NOT NULL") if self._cloud(x) == cloud]
+        if self._unpaid(m) or any(self._change(x["name"]) for x in there):
+            return False
+        off = [x for x in there if self._is(x) == "off" and x["power"].get("paused", 0) <= now and x["config"]["state"] in ("open", "draining")
+               and x["config"]["permissions"].get("start") and x["config"]["permissions"].get("stop") and account_there(x, self.accounts)]
+        if off:
+            self._start(min(off, key=lambda x: ((x["power"].get("price") or {}).get("on") or 9e9, x["name"])), "to see whether its cloud is paid again")
+            return False
+        went = cloud + ", one let go"
+        if self._one("SELECT 1 FROM unpaid WHERE cloud=? AND at>?", went, now - UNPAID_S):
+            return False
+        self._run("INSERT OR REPLACE INTO unpaid VALUES(?,?)", went, now)
+        return True
 
     def _disk_holds(self, m):
         """Why a machine that is off can't be deleted yet, or None."""
@@ -722,6 +742,8 @@ class Fleet:
         elif what == "starting":
             if change:
                 self._over(change)
+                if m["config"].get("cloud"):        # its report can be here before the cloud's answer
+                    self._run("DELETE FROM unpaid WHERE cloud=? AND at<=?", self._cloud(m), change["made"])
             self._power(m, "on", found=power.get("found") or now, made=power.get("made") or change and change["made"] or now, fails=0, paused=0, error="", idle=None, said=None)
             kind = self._one("SELECT * FROM kinds WHERE name=?", m["config"].get("kind"))
             lacks = len(kind["spec"].get("gpus") or []) - len((m["facts"] or {}).get("gpus") or []) if kind else 0
