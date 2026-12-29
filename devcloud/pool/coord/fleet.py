@@ -187,7 +187,11 @@ class Fleet:
             return facts, None, ("it is starting up", False)
         if what == "off":
             may = m["config"]["permissions"].get("start")
-            return facts, None, ("it is switched off" + (" and starts when work needs it" if may else ""), bool(may))
+            text = " and starts when work needs it" if may else ""
+            if may and power.get("fails") and (error := power.get("error")):
+                text = (", and nobody pays its cloud account just now, so it can't be started" if error.startswith("unpaid:") else
+                        f", and could not be started: {error[:120]}") + ". The pool keeps trying"
+            return facts, None, ("it is switched off" + text, bool(may))
         if what in ("leaving", "stopping", "deleting", "gone"):
             return facts, None, ("it is being switched off", what == "leaving")
         return facts, None, None

@@ -133,9 +133,9 @@ class Jobs(standin.Case):
     def test_where_the_machine_keeps_its_own_line_that_says_when_a_job_begins(self):
         c, at = self.c, self.base
         m = self.machine(name="mac", line=f"""echo $$ > "${{DEVCLOUD_LINE_TURN%/*}}/pid"; echo "waiting: 2 ahead"; until [ -e {at}/open-${{DEVCLOUD_LINE_NAME#*: }} ]; do sleep .1; done
-                                              echo $DEVCLOUD_LINE_MINUTES $DEVCLOUD_LINE_CORES $DEVCLOUD_LINE_GB $DEVCLOUD_LINE_GPU $DEVCLOUD_LINE_ALONE > {at}/asked
+                                              echo $DEVCLOUD_LINE_MINUTES $DEVCLOUD_LINE_CORES $DEVCLOUD_LINE_GB $DEVCLOUD_LINE_GPU $DEVCLOUD_LINE_ALONE $DEVCLOUD_LINE_SINCE > {at}/asked
                                               touch "$DEVCLOUD_LINE_TURN"; exec cat""")
-        commit, more = c.state({"a": "1"}), dict(limit_s=90, by="s#1")
+        commit, more = c.state({"a": "1"}), dict(limit_s=90, by="s#1", submitted=1234.5)
         for job in (1, 2, 3):
             c.grant(job, f"echo {job}; sleep {job // 2 * 60}", commit, name=f"j{job}", **more)
         for job in (1, 2, 3):
@@ -152,7 +152,7 @@ class Jobs(standin.Case):
         m.start()
         (at / "open-j1").touch()
         done = c.over(1)
-        self.assertEqual((done["end"]["exit"], c.log(1), place(1), (at / "asked").read_text()), (0, "1\n", first, "1.5 1 0.3 0 0\n"))
+        self.assertEqual((done["end"]["exit"], c.log(1), place(1), (at / "asked").read_text()), (0, "1\n", first, "1.5 1 0.3 0 0 1234\n"))
         self.assertGreater(done["turn"], 0)
         c.until(lambda: not self.alive(first), "that it left the line")
         (at / "open-j2").touch()

@@ -301,6 +301,9 @@ class Life(Fleet):
         self.now += 3600
         self.go(3600)
         self.assertEqual((self.cloud.start.call_count, self.machine()["power"]["is"]), (1, "off"))      # refused again: six hours more
+        waits = self.submit(needs=dict(cores=1, gb=1), on=name)
+        self.assertIn("nobody pays its cloud account just now", self.store.job(waits)["reason"]["text"])
+        self.store.cancel(waits)
         self.cloud.start = mock.Mock(side_effect=No("unavailable", "a fault"))
         self.now += 5 * 3600
         self.go(60)
