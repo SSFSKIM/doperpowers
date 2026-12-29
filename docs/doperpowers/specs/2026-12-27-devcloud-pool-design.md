@@ -52,8 +52,14 @@ until when" is one command. The primitive built is general: any repository's job
       sooner on the other card. Left to see: the GPU machines' first stop after idle minutes, and two days of use (acceptance 13).
 - [x] (2026-12-28) Generality: a TypeScript repository with 28,000 short tests and no GPU ran its whole suite through the pool in under six
       minutes, prepared by two files of its own in `devenv/`. What it lacked was the machines', not the pool's: a newer git and zsh.
-- [ ] Phase 4: the mini and the other projects. The runner works on macOS (devcloud 0.28.0) and the mini takes one-minute jobs beside its own
-      line. That line is the longest wait there is (52 jobs, a day and more); more Macs are the person's decision.
+- [x] (2026-12-29) All four GPU machines are in, and each may be started and stopped by the pool except one that couldn't come back. New
+      machines are asked for in the cheapest place first (devcloud 0.29 to 0.31).
+- [x] (2026-12-29) The account that pays most of the machines was closed for some days: nothing is let go that would not come back, one that is off
+      is started to see whether the cloud is paid again, and a hold a person sets outlasts the cloud's own answers (devcloud 0.31.2).
+- [ ] Phase 4: the mini and the other projects. The mini keeps its own line, where other people's jobs and Palladion's landings stand too, and
+      the pool's jobs stand in it (devcloud 0.32.0): the pool brings the checkout and the results, the line alone says whose turn it is. A place
+      counts from the submission (0.32.1), since a job that follows another's checkout reaches the line only when that has ended. Left to
+      see: a build of Palladion with its Metal tests through it. More Macs are the person's decision, and for now it is no.
 - [x] (2026-12-28) Phase 5, as the person chose it: agent hosts stay with `devcloud vm`, and `machines`, `report` and the daily line show them.
 
 ## Terms
@@ -457,4 +463,37 @@ at `high` for each phase's branch, since a missed defect runs a job twice, loses
 
 ## Outcomes & Retrospective
 
-Pending.
+Written on 29 December, after the two days of acceptance 13 (27 December 17:00 to 29 December 17:00 UTC).
+
+**What went through it.** 46 sessions of six repositories sent 16,800 jobs, of which 13,200 ran to their end, 2,800 were cancelled and 800 lost (most of
+these because the job they waited for had failed), for about $370 at list price. In the first of the two days nine tenths of the GPU
+jobs waited over a minute, half of them over half an hour (two cards for forty
+sessions); on the second, with up to four cards and half as many such jobs, the median was three minutes. Of the jobs for processors seven in
+ten started at once, and the mean wait was five minutes.
+
+**What is still done by hand** (from the commands Palladion's sessions gave in those two days), and why:
+- The largest card, rented elsewhere, is not in the pool and has a line of its own.
+- Work on the mini, where until today a session made its own checkout. That is what phase 4 replaces.
+- A few checkouts on build machines that sessions kept from before the pool, for work that goes back and forth in small steps; `--in` serves the same,
+  and 192 jobs failed because a later job had taken the checkout they named.
+- Reading files in a job's checkout over ssh while it runs or after it failed. It costs nothing and stays.
+
+**Against the acceptance.**
+1. Not met as written: 747 of 13,100 jobs could have ended sooner in room that stood free, on the last day 118 of 3,100. Nearly all come from a wrong guess of how long the
+   job before would run, a few from a choice that was wrong when it was made. Better guesses are worth more here than a better rule.
+2. Met in ordinary use. While the account was closed, the session that keeps Palladion's machines again told others where to run.
+3. Open until the bill of a whole day is read.
+4. Met for the machines the pool made, until the account was closed and nothing was let go any more. Of the GPU machines the stop after idle minutes has still to be seen.
+   Machines whose idle time was long had a forgotten connection on them (a loop in some
+   session waiting for a file that would never come), which counts as somebody working there.
+5 to 12. Met; 5, 10 and 11 by the fault test.
+13. This section.
+
+**What it taught.**
+- The dear mistake was traffic: jobs' outputs were sent to the coordinator uncompressed and all of them, about $180 in two days, a third of what the machines
+  cost. No review and no test saw it, since nothing measured what leaves a cloud. The report does now.
+- A safeguard that depends on a stored time has to be looked at again after the system has run on: the hold for the closed account had been
+  overwritten by the pool's own bookkeeping within hours.
+- Waiting for cards was mended by more cards. Three cleverer rules replayed on the recorded days (jobs that need a machine alone put in a row, emptying
+  only one or two machines at a time for them, a cheap new machine before a stopped one) were no better than what there was, and were dropped.
+- A machine with a line of its own is joined by standing in that line. The one-minute allowance beside it, tried first, was of little use to anybody.
