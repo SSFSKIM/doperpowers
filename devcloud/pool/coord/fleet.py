@@ -12,6 +12,7 @@ import contextlib
 import functools
 import hmac
 import json
+import math
 import re
 import secrets
 
@@ -56,6 +57,7 @@ class Fleet:
 
     accounts = frozenset()      # those whose secrets are here
     providers = {}              # account -> whose cloud it is
+    rates = {}                  # kind -> {place: what an hour of it costs there}, of those whose price is known
     planned = None              # the planner's last question: (now, jobs, machines)
 
     # --- small things ---------------------------------------------------------
@@ -217,7 +219,8 @@ class Fleet:
                 facts = self._kind_facts(k)
                 place = Machine(k["name"], facts, {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"], goes=True,
                                 ready=now + self._up_time("create", kind=k["name"]))
-                found.append(Option("create", k["name"], place, k.get("price") or facts["cores"] * .01, (k.get("most") or 1 << 30) - there))
+                price = k.get("price") or min(self.rates.get(k["name"], {}).values(), default=facts["cores"] * .01)
+                found.append(Option("create", k["name"], place, price * (k.get("slow") or 1), (k.get("most") or 1 << 30) - there))
         for m in self._run("SELECT * FROM machines WHERE json_extract(power,'$.is') IN ('off','leaving')"):
             cfg, power = m["config"], m["power"]
             change = self._change(m["name"])
@@ -266,7 +269,10 @@ class Fleet:
         spec = (self._one("SELECT * FROM kinds WHERE name=?", kind) or fail(404, "not-known", f"There is no kind {kind}."))["spec"]
         change = self._next_id()
         name = f"dcp-{kind}-{change}"
-        offers = [[place, spot] for spot in {"only": [True], True: [True, False]}.get(spec.get("spot"), [False]) for place in spec["places"]]
+        # The cheapest place first, those without a known price last; among equals the profile's order.
+        rates = self.rates.get(kind, {})
+        places = sorted(spec["places"], key=lambda place: rates.get(place, math.inf))
+        offers = [[place, spot] for spot in {"only": [True], True: [True, False]}.get(spec.get("spot"), [False]) for place in places]
         cloud = dict(account=spec["account"], place=offers[0][0], spot=offers[0][1], name=name, kind=kind, type=spec["type"])
         self._enter(name, spec, cloud)
         self._power(self._machine(name), "starting", background=background)
@@ -790,6 +796,10 @@ class Fleet:
         with self._tx(False):
             row = self._one("SELECT spec FROM kinds WHERE name=?", kind)
             return row and row["spec"]
+
+    def kinds_in(self, account):
+        with self._tx(False):
+            return [r["spec"] for r in self._run("SELECT spec FROM kinds") if r["spec"]["account"] == account]
 
     def machines_of(self, accounts):
         with self._tx(False):

@@ -204,6 +204,17 @@ class Life(Fleet):
         self.go(10)
         self.assertEqual(len(self.cloud.machines), 2)
 
+    def test_the_cheapest_place_is_asked_first(self):
+        prices = {"here": .9, "there": .4, "new": None}
+        self.cloud.price = lambda type, place, spot, disk_gb: prices[place] and dict(on=prices[place], off=.05, currency="USD")
+        self.manage(places=["new", "here", "there"], slow=1.5)
+        self.cloud.no = {("there", True), ("here", True)}
+        self.submit(needs=dict(cores=8, gb=8), on=None)
+        self.go(20)
+        self.assertEqual([place for _, place, _ in self.cloud.asked], ["there", "here", "new"])
+        [option] = self.store._options(self.now)
+        self.assertAlmostEqual(option.price, .6)
+
     def test_offers_in_order_and_a_pause_when_none_is_to_be_had(self):
         self.cloud.no = {("here", True), ("there", True)}
         job = self.submit(needs=dict(cores=8, gb=8), on=None)

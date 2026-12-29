@@ -3,6 +3,7 @@ decisions; each step reads the record anew, so all of it may be killed at any mo
 
 import dataclasses
 import json
+import math
 import pathlib
 import shutil
 import threading
@@ -16,13 +17,14 @@ from .fleet import CHANGE, KIND, POOL, fail
 
 STEP_S = 5
 LIST_S = 60
+RATED_S = 6 * 3600      # between two looks at what the kinds cost in their places
 
 
 class Clouds:
     def __init__(self, store, open_account=open_account, join_key=boot.join_key, clock=time.monotonic):
         self.store, self.open, self.join_key, self.clock = store, open_account, join_key, clock
         self.path = store.path / "clouds.json"
-        self.profile, self.open_accounts, self.listed = {}, {}, {}
+        self.profile, self.open_accounts, self.listed, self.rated = {}, {}, {}, {}
         self.wake = threading.Event()
         self.load()
 
@@ -54,6 +56,7 @@ class Clouds:
         wire.write_durably(self.path, dict(ssh_keys=body["ssh_keys"], tailnet=tailnet, accounts=body["accounts"]))
         self.path.chmod(0o600)
         self.store.profile(body["kinds"])
+        self.rated = {}
         self.load()
         self.wake.set()
         return dict(accounts=names, kinds=[k["name"] for k in body["kinds"]])
@@ -72,6 +75,7 @@ class Clouds:
                 self.unclear(account, f"asked about {name}", error)
                 continue
             self.store.seen(name, seen and dataclasses.asdict(seen), place)
+        self.rate(account, cloud)
         for name, kind_of in self.store.unpriced(account):
             self.store.priced(name, self.price(cloud, **kind_of))
         if self.clock() - self.listed.get(account, -1e9) >= LIST_S:
@@ -86,6 +90,15 @@ class Clouds:
             except Exception as error:
                 return self.unclear(account, "listed the agents' hosts", error)
             hosts.seen(self.store, account, there, {s.name: self.price(cloud, s.type, s.place, s.spot, s.disk_gb, None) for s in there})
+
+    def rate(self, account, cloud):
+        """What each kind costs in each of its places, now and then: a cloud's regions differ by more than half."""
+        if self.clock() - self.rated.get(account, -math.inf) < RATED_S:
+            return
+        self.rated[account] = self.clock()
+        for k in self.store.kinds_in(account):
+            found = {place: self.price(cloud, k["type"], place, bool(k.get("spot")), k.get("disk_gb"), k.get("price"))["on"] for place in k["places"]}
+            self.store.rates = {**self.store.rates, k["name"]: {place: on for place, on in found.items() if on is not None}}
 
     @staticmethod
     def unclear(account, what, error):

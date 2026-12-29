@@ -251,7 +251,8 @@ No money limit and no approval. In their place, rules that stop runaway, each bi
   the tool did not create is no to all three.
 - A machine with someone connected or a hold on it is not stopped.
 
-A stopped machine is started first, then Spot in several zones, then on-demand. Machines stop after some idle minutes; extra ones
+A stopped machine is started first, then Spot in several zones, then on-demand, each time the cheapest zone first by the cloud's own
+price list: on 29 December the same machine cost 0.40 to 1.02 dollars an hour, by region. Machines stop after some idle minutes; extra ones
 are deleted after an unused day, subject to rule 5 of §3. Where a stopped machine is billed in full (Hetzner), idle means
 deleted, after its outputs in retention were copied away. Growth draws only on the machine kinds the profile lists for the
 project whose job waits, and so does a request by hand. An agent can also ask by hand: `devcloud up --kind …`, or `devcloud add <ssh address>` for a machine that exists. The cloud's
