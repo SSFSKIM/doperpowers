@@ -9806,6 +9806,11 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     return result
 
 
+def _failure(outcome):
+    """A failed delivery's own reason, without its `failed:`; "" for any other outcome."""
+    return outcome.partition(":")[2].strip() if outcome.startswith("failed") else ""
+
+
 def _conclude(project, member, session, e, outcome, outside, owing=None):
     """A push's outcome, settled as deliver_next settles it; whether it
     settled. A failure under DELIVERY_ATTEMPTS stays pending; one past it is
@@ -9841,6 +9846,7 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
             delivered_pushed(project, session, position(e), e["seq"], outcome)
         return False
     evidence = notice_evidence(project, key, e, outcome, owing)   # before the settlement removes what it reads (T12)
+    sibling_module("sminos_undelivered").note_event(project, e, session, outcome, _failure(outcome))
     delivered_settle(project, key, position(e), e["seq"])
     if evidence is not None:
         notice_receipt(project, key, e, evidence[0], at=evidence[1])
@@ -10860,6 +10866,7 @@ def _reply_unregistered(r):
             now = words.read(r["key"])
             if now is None or "settled" in now:
                 return None
+            sibling_module("sminos_undelivered").note_reply(now, "ended")
             words.settle(r["key"], "ended")
             holder_module().settled(r["project"], r["session"], now["event"])
     except PositionsUnread:
@@ -11026,14 +11033,16 @@ def _reply_concluded(project, session, r, outcome):
         if words.count_attempt(key) >= DELIVERY_ATTEMPTS:
             daemon_log("gave up delivering reply %s (%s) to %s after %d attempts: %s" % (
                 key, project.name, session, DELIVERY_ATTEMPTS, outcome))
-            _reply_settle(project, session, r, "failed")
+            _reply_settle(project, session, r, "failed", _failure(outcome))
     else:
         words.unmark(key)
     return outcome
 
 
-def _reply_settle(project, session, r, outcome):
-    """The reply settled, then any receipt held for its event removed."""
+def _reply_settle(project, session, r, outcome, why=""):
+    """The reply settled, listed first where it is known not to have arrived (sminos_undelivered); then any receipt
+    held for its event removed."""
+    sibling_module("sminos_undelivered").note_reply(r, outcome, why)
     words_module().settle(r["key"], outcome)
     holder_module().settled(project.id, session, r["event"])
     return outcome
@@ -22503,7 +22512,9 @@ class SendDelivery:
     def settled(self, e, word):
         """One event of the queue settled, and then its receipt where it is a
         notice of the board's (notice_receipt), under the lock this holds;
-        `word`, or a function giving it, asked of such a notice alone."""
+        `word`, or a function giving it, asked of such a notice alone, or of
+        the person's own message (sminos_undelivered)."""
+        sibling_module("sminos_undelivered").note_event(self.project, e, self.session, word)
         delivered_settle(self.project, self.session, self.writer, e["seq"])
         notice_receipt(self.project, self.session, e, word)
 

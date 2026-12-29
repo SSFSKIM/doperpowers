@@ -516,6 +516,9 @@ run_suites_b() {
   if python3 -B "$SCRIPT_DIR/test_words_reply.py"; then
     pass "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"
   else fail "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_undelivered.py"; then
+    pass "the person's messages given up on, listed for MAWS (test_undelivered.py)"
+  else fail "the person's messages given up on, listed for MAWS (test_undelivered.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_words_asks.py"; then
     pass "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"
   else fail "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"; fi

@@ -52,6 +52,7 @@ Paths are named from `sminos/`. A module's docstring states how it works and the
 - `sminos_move_git.py` — a worktree's git side when its session moves: commits the other clone lacks, branches, the two states compared.
 - `sminos_move_landing.py` — the destination's end (`sminos move-cargo`, private): the stage, what may be replaced (`judge`), and the placing that is whole or undone. Read its docstring before changing what a step does or when an entry counts as proved.
 - `sminos_move_wire.py` — both ends' frames, how a file is known, what of a folder never travels (`left_out`).
+- `sminos_undelivered.py` — the listing of the person's own messages given up on, which MAWS watches (`types/undelivered/`).
 - `sminos_outcomes.py` — outcomes of delivering events written outside this machine, recorded for the hub.
 - `sminos_owed.py` — versioned files of what the uplink still owes the hub across restarts.
 - `sminos_plane.py` — the session plane: presence, subscriptions, transcript indexes and their warmer.
