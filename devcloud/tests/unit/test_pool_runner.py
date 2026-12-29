@@ -8,6 +8,7 @@ import os
 import pathlib
 import shutil
 import signal
+import subprocess
 import tarfile
 import tempfile
 import threading
@@ -133,7 +134,7 @@ class Jobs(standin.Case):
         c, at = self.c, self.base
         m = self.machine(name="mac", line=f"""echo $$ > "${{DEVCLOUD_LINE_TURN%/*}}/pid"; echo "waiting: 2 ahead"; until [ -e {at}/open-${{DEVCLOUD_LINE_NAME#*: }} ]; do sleep .1; done
                                               echo $DEVCLOUD_LINE_MINUTES $DEVCLOUD_LINE_CORES $DEVCLOUD_LINE_GB $DEVCLOUD_LINE_GPU $DEVCLOUD_LINE_ALONE > {at}/asked
-                                              touch "$DEVCLOUD_LINE_TURN"; exec sleep 1000""")
+                                              touch "$DEVCLOUD_LINE_TURN"; exec cat""")
         commit, more = c.state({"a": "1"}), dict(limit_s=90, by="s#1")
         for job in (1, 2, 3):
             c.grant(job, f"echo {job}; sleep {job // 2 * 60}", commit, name=f"j{job}", **more)
@@ -173,6 +174,13 @@ class Jobs(standin.Case):
         self.assertFalse((at / "late").exists())
         m.start()
         self.assertEqual(c.over(5)["end"]["exit"], 0)
+        # Nor does it stay taken when what holds it is killed.
+        (at / "open-j6").touch()
+        c.grant(6, "sleep 60", commit, name="j6", **more)
+        c.reached(6, "running")
+        os.kill(int(subprocess.run(["ps", "-o", "ppid=", "-p", str(place(6))], capture_output=True, text=True).stdout), signal.SIGKILL)
+        self.assertEqual(c.over(6)["end"]["why"], "limit")
+        c.until(lambda: not self.alive(place(6)), "that the place is free")
         self.assertEqual(self.run_job(4, "true", commit)["job_fault"], True)         # without a limit
 
     def test_refused(self):

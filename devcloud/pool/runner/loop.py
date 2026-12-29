@@ -730,12 +730,12 @@ class Runner:
         needs, card = a.asked["needs"], a.grant.get("gpu")
         if self.awake_path() and not self.awake_on:
             return Refused(f"the machine cannot be kept on ({self.sleepy or 'nothing holds its file'}): it may be switching itself off")
-        others = [x for x in self.attempts.values() if x.placed and x is not a]
-        if others and (needs.get("alone") or any(x.asked["needs"].get("alone") for x in others)):
-            return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
         if self.config.get("line"):         # it has weighed what runs beside it, with others' jobs too
             return Refused("the disk is full") if machine.disk_free(self.base) < LEAST_DISK_GB else None if line.Place(a.at).held else Refused(
                 "its place in the machine's own line was over before its files were there")
+        others = [x for x in self.attempts.values() if x.placed and x is not a]
+        if others and (needs.get("alone") or any(x.asked["needs"].get("alone") for x in others)):
+            return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
         if self.part and (needs.get("alone") or needs.get("risky")):
             return Refused("the pool has only a part of this machine, where nothing runs --alone or --risky")
         if long := wire.too_long(self.part, a.asked):
@@ -805,6 +805,7 @@ class Runner:
                 time.sleep(2)
             if not (a.at / "end.json").exists():
                 supervise.interrupted(a.at, time.time())
+            (a.at / "clean").touch()
         a.end = record.read(a.at / "end.json")
         with self.lock:
             wanted = list(dict.fromkeys([*(a.asked.get("out") or []), *self.keeping.get(a.key, ())]))

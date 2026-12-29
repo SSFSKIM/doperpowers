@@ -1,12 +1,12 @@
 """A place in the line that a machine had before the pool and keeps: other people's jobs stand in it too, and it alone says whose turn it is.
 
 `line` in the config is a command that is run once for each job here. It takes a place in that line for what DEVCLOUD_LINE_NAME, _MINUTES, _CORES,
-_GB, _GPU and _ALONE (1 or 0) say, makes the file DEVCLOUD_LINE_TURN when the job may begin, and holds the machine for it until a SIGTERM. What it
-prints last is why the job still waits.
+_GB, _GPU and _ALONE (1 or 0) say, makes the file DEVCLOUD_LINE_TURN when the job may begin, and holds the machine for it until a SIGTERM or the
+end of its standard input. What it prints last is why the job still waits.
 
 Between it and the job stands this program, one process for each place. It holds `line.lock` for as long as the command runs, so whoever looks at
 that knows whether the place is held, and gives the place back by what the attempt's record says: a runner may die at any moment, and a
-whole machine would stand still for a place that nobody gives back."""
+whole machine would stand still for a place that nobody gives back. Should this one be killed, the command's standard input ends."""
 
 import fcntl
 import math
@@ -66,9 +66,8 @@ class Place:
         return next((line.strip() for line in reversed(lines) if line.strip()), "")[:300]
 
     def over(self):
-        """Whether nothing of the attempt runs or will: it was refused, or its supervisor and what that left are gone. A supervisor that died
-        without an end is the runner's to clean up after, and until then the place is held."""
-        return not self.at.exists() or (self.at / "refused.json").exists() or (self.at / "end.json").exists() and not record.locked(self.at / "began")
+        """Whether nothing of the attempt runs or will: it was refused, or whoever ended it (its supervisor, else the runner) found nothing left."""
+        return not self.at.exists() or (self.at / "refused.json").exists() or (self.at / "clean").exists()
 
 
 def main(at, command):
@@ -85,7 +84,7 @@ def main(at, command):
             time.sleep(.02)
     if place.over():        # this one comes late: only now, since from here on whoever ends the attempt is seen
         return
-    child = subprocess.Popen(["bash", "-c", command], stdin=subprocess.DEVNULL, start_new_session=True)
+    child = subprocess.Popen(["bash", "-c", command], stdin=subprocess.PIPE, start_new_session=True)
     while child.poll() is None and not asked and not place.over():
         time.sleep(LOOK_S)
     for how, seconds in (signal.SIGTERM, GRACE_S), (signal.SIGKILL, 5):
