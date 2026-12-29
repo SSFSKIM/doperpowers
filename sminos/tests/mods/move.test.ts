@@ -273,7 +273,9 @@ describe('coming to rest', () => {
     const two = moveHarness({ state: one.state, files: Object.fromEntries(one.files) })
     await two.turn(A, 'more')
     await two.append('queue', '<task-notification>\n<task-id>b77</task-id>\n<status>completed</status>\n</task-notification>')
-    expect((await two.op('move-rest', REST)).result?.unread).toMatchObject([{ loop: A, kind: 'notice', from: 'b77' }])
+    const rest = await two.op('move-rest', REST)
+    expect(rest.result?.unread).toMatchObject([{ loop: A, kind: 'notice', from: 'b77' }])
+    expect(rest.result?.owners).toEqual({ b77: A })
   })
 
   test('a loop that is owed something is waited for up to its next request, which may take it in', async () => {

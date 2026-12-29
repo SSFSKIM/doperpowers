@@ -161,8 +161,11 @@ const OWNERS_MAX = 300
 export function owns($: EngineInterface, id: string, loop: string) {
   owners.delete(id)
   owners.set(id, loop)
-  void $.state.set(OWNERS, Object.fromEntries([...owners].slice(-OWNERS_MAX))).catch(() => undefined)
+  void $.state.set(OWNERS, ownersNow()).catch(() => undefined)
 }
+
+/** Whose each of the latest tasks is. */
+export const ownersNow = (): Record<string, string> => Object.fromEntries([...owners].slice(-OWNERS_MAX))
 
 /** What a module before this one had noted. */
 export async function ownersKept($: EngineInterface) {

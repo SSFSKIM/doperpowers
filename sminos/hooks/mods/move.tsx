@@ -4,7 +4,7 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, ownersKept, owns, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, ownersKept, ownersNow, owns, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
 import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, clearCalls, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, isRest, letGo, limitOf, mayFinish, notRun, owe, rowReadies, rowShows, scriptStands, viewLoops } from './move-rest'
 import { GATED, ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isToCome, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, mainShut, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
@@ -732,6 +732,8 @@ async function restNow($: EngineInterface, now: number, isMainOver = false): Pro
     // A subagent held longer than this is ended by the engine as stalled.
     stallAt: held === undefined || rest === undefined ? null : held + rest.stallMs,
     loops,
+    // Whose each task is, where this module saw it start: a transcript may not name it yet, or another's may first.
+    owners: ownersNow(),
     unread: loops.flatMap((l) => l.unread.map((u) => ({ loop: l.id, ...u }))),
     caught: rest?.caught ?? [],
   }

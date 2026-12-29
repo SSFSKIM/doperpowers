@@ -574,14 +574,14 @@ def _shown(session, op, answer):
     if late:
         out["waits_for"] = out["waits_for"] + [{"id": i, "state": "writing", "calls": []} for i in late]
     if at_rest:
-        out.update(_work(session, transcript, out["loops"], agents, since=answer.get("since")))
+        out.update(_work(session, transcript, out["loops"], agents, since=answer.get("since"), owners=answer.get("owners")))
         told = {(u["loop"], u.get("from")) for u in out["unread"] if u["kind"] == "notice"}
         out["unread"] += [u for u in out.pop("queued") if (u["loop"], u["from"]) not in told]
         out["finished"] = sorted(set(agents.paths) - {x["id"] for x in loops if x["state"] != "idle"})
     return out
 
 
-def _work(session, transcript, loops, agents, since=None, calls=()):
+def _work(session, transcript, loops, agents, since=None, calls=(), owners=None):
     """What the loops started that runs beside them: `commands` (left to run at the stop), `monitors` and `workflows`
     (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read. And, of the
     engine's own children, `helpers`: those that are surely a monitor's or the engine's, ended at the stop; and `unknown`,
@@ -589,7 +589,8 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
 
     A command that stands for one an earlier move left on another machine goes by that one's task, and carries its order as
     `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. One started from inside another
-    tool's call, by a script, is no Bash call of any row's: it is the loop's whose result named its task (_named_in). A shell of the
+    tool's call, by a script, is no Bash call of any row's: it is the loop's that the module saw start it (`owners`: {task: loop}), else the
+    one's whose result named its task (_named_in). A shell of the
     engine's that no output names is known by its text, and one that not even that tells is left to run as main's. `since` (ms): a command that ended after it
     and whose end no row of its loop shows is `queued` too. `calls`: how the commands of the calls under way begin, which are none of these."""
     got = who(session)
@@ -670,7 +671,8 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
                 if agent not in alive and os.stat(path).st_mtime >= born:
                     ended[agent] = path
                     look(agent, path)
-    whose = _named_in(set(running) - owned, {**alive, **ended})
+    whose = {t: loop for t, loop in (owners or {}).items() if loop == MAIN or loop in agents.paths}
+    whose = {**_named_in(set(running) - owned - set(whose), {**alive, **ended}), **whose}
     called = {p for p in told | set(shells) if any(_runs_text(table[p][1], c, True) for c in calls)}
     for task in set(running) - owned:
         pid, output = running[task]

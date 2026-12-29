@@ -529,6 +529,15 @@ class Within(Rig):
             self.write(path, self.rows[path])
         self.assertEqual([(c["task"], c["loop"], c["output"]) for c in R.state(self.session, self.op)["commands"]], [("b1", "a1", self.output)])
 
+    def test_the_module_that_saw_it_start_knows_better(self):
+        self.tells(self.transcript, "2026-12-29T17:27:25Z", [{"type": "tool_result", "tool_use_id": "t1", "content": "running: b1"}])
+        self.rows[self.transcript] = row("user")
+        self.write(self.transcript, self.rows[self.transcript])
+        ask = self.ask
+        for owners, loop in (({"b1": "a1"}, "a1"), ({"b1": "gone"}, "main"), (None, "main")):
+            with mock.patch.object(R, "ask", lambda *a, **k: {**ask(*a, **k), "owners": owners}):   # noqa: B023
+                self.assertEqual([(c["task"], c["loop"]) for c in R.state(self.session, self.op)["commands"]], [("b1", loop)])
+
     def test_one_no_loop_names_is_mains(self):
         self.assertEqual([(c["task"], c["loop"]) for c in R.state(self.session, self.op)["commands"]], [("b1", "main")])
 
