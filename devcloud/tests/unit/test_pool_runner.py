@@ -169,7 +169,8 @@ class Jobs(standin.Case):
         self.assertFalse(self.alive(place(5)))
         there = line.Place(m.attempts / "5-1")
         there.take(f"touch {at}/late", dict(limit_s=9, command="", needs=dict(cores=1, gb=1)))
-        self.assertFalse(there.kept or (at / "late").exists())
+        c.until(lambda: not there.kept, "that it leaves")
+        self.assertFalse((at / "late").exists())
         m.start()
         self.assertEqual(c.over(5)["end"]["exit"], 0)
         self.assertEqual(self.run_job(4, "true", commit)["job_fault"], True)         # without a limit
