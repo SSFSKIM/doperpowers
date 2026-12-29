@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 import unittest
@@ -782,11 +783,13 @@ class Worktrees(Case):
         self.rig.session(w, extra="".join(json.dumps({"cwd": spare}, separators=(",", ":")) + "\n" for _ in range(3)))
         self.assertIn(spare, [x["path"] for x in self.plan()["worktrees"]])
         real_status, real_state = cargo.gitside.status, cargo.git_state
+        once = threading.Lock()   # the trees are looked at on several threads, and it is removed once
 
         def removed(*a, then):
-            if os.path.isdir(spare):
-                with self.A.here():
-                    git(self.A.repo, "worktree", "remove", "--force", spare)
+            with once:
+                if os.path.isdir(spare):
+                    with self.A.here():
+                        git(self.A.repo, "worktree", "remove", "--force", spare)
             return then(*a)
         with mock.patch.object(cargo.gitside, "status", lambda *a: removed(*a, then=real_status)):
             said = self.plan()
