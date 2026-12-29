@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import tarfile
 import tempfile
 import threading
@@ -127,6 +128,37 @@ class Jobs(standin.Case):
         self.assertEqual((c.over(4)["end"]["exit"], c.log(4)), (0, "d\nmore\n"))
         c.grant(5, "cat build/dir/deep/f", commit, incarnation=f"{machine.boot_id()}/{there}", inputs=ticket)
         self.assertEqual((c.over(5)["end"]["exit"], c.log(5)), (0, "d\n"))
+
+    def test_where_the_machine_keeps_its_own_line_that_says_when_a_job_begins(self):
+        c, at = self.c, self.base
+        m = self.machine(name="mac", line=f"""echo "waiting: 2 ahead"; until [ -e {at}/open-${{DEVCLOUD_LINE_NAME#*: }} ]; do sleep .1; done
+                                              echo $DEVCLOUD_LINE_MINUTES $DEVCLOUD_LINE_CORES $DEVCLOUD_LINE_GB $DEVCLOUD_LINE_GPU $DEVCLOUD_LINE_ALONE > {at}/asked
+                                              touch "$DEVCLOUD_LINE_TURN"; exec sleep 1000""")
+        commit, more = c.state({"a": "1"}), dict(limit_s=90, by="s#1")
+        for job in (1, 2, 3):
+            c.grant(job, f"echo {job}; sleep {job // 2 * 60}", commit, name=f"j{job}", **more)
+        for job in (1, 2, 3):
+            c.until(lambda: (job, 1) in c.attempts and c.attempts[(job, 1)]["doing"] == "waits in the line of mac: waiting: 2 ahead", "that it waits")
+        self.assertTrue(c.facts["line"])
+        self.assertFalse(list(m.home.glob("ws/ws*")))           # what waits takes no disk
+        def place(job):
+            return record.read(m.attempts / f"{job}-1" / "line.json")["pid"]
+        first = place(1)
+        c.stop(3)
+        self.assertEqual(c.over(3)["state"], "refused")
+        c.until(lambda: not self.alive(place(3)), "that it left the line")
+        m.kill()
+        m.start()
+        (at / "open-j1").touch()
+        done = c.over(1)
+        self.assertEqual((done["end"]["exit"], c.log(1), place(1), (at / "asked").read_text()), (0, "1\n", first, "1.5 1 0.3 0 0\n"))
+        self.assertGreater(done["line_s"], 0)
+        c.until(lambda: not self.alive(first), "that it left the line")
+        (at / "open-j2").touch()
+        c.reached(2, "running")
+        os.kill(place(2), signal.SIGTERM)       # somebody took its place: nothing of it may run beside the next
+        self.assertEqual(c.over(2)["end"]["why"], "limit")
+        self.assertEqual(self.run_job(4, "true", commit)["job_fault"], True)         # without a limit
 
     def test_refused(self):
         c = self.c

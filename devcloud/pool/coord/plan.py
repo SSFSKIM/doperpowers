@@ -318,7 +318,7 @@ def eligible(s, required, machines):
         elif f and (needs["gb"] > f["gb"] - f["reserve_gb"] or needs["cores"] > f["cores"]
                     or needs.get("gpu") and not any(g["gb"] >= (needs.get("gpu_gb") or 4) for g in f["gpus"])):
             too_small = _reason(m.name, "none-fits", "machine too small")
-        elif f and f.get("share") and (needs.get("alone") or needs.get("risky")):
+        elif f and f.get("share") and not f.get("line") and (needs.get("alone") or needs.get("risky")):
             too_small = _reason(m.name, "none-fits", "the pool has only a part of it, where nothing runs --alone or --risky")
         elif f and (long := too_long(f.get("share"), s)):
             too_small = _reason(m.name, "none-fits", long)
@@ -333,6 +333,8 @@ class _Calendar:
         self.guards, self.strict = [], False
         self.empty = now    # when the last of what runs there ends: later than any one of them is expected to
         self.failure = None
+        # Its own line, where others' jobs stand too, says when each begins: whatever may run there goes there at once.
+        self.line = bool(m.facts and m.facts.get("line"))
         if m.away:
             self.failure = ("off", m.away[0])
         elif m.awaiting_copy and m.ready is None:
@@ -409,6 +411,8 @@ class _Calendar:
             self.spans[i].take(d, card)
 
     def reserve(self, p, d, age, head, turn=None):
+        if self.line:
+            return self.busy.update({p.workspace: (d.job, p.finish)} if p.workspace else {})
         self.book(p.start, p.finish, d, p.gpu)
         for guard in self.guards:
             if p.finish <= guard < p.start + p.most:        # it may be there still: another beside it then would be one too many
@@ -425,7 +429,7 @@ class _Calendar:
             return True
 
     def blocked(self, d):
-        if self.failure:
+        if self.failure or self.line:
             return self.failure
         cores = self.machine.facts["cores"]
         if self.spans[0].occupants:     # what is measured beside them is theirs in part; it is looked at again once they are gone
@@ -455,6 +459,9 @@ class _Calendar:
                 return None, _reason(self.name, "workspace", "workspace held by", [w["job"]])
         base = self.spans[-1]
         seconds = forecast.length.get((*q.key, self.name), q.seconds)
+        if self.line:
+            cards = [g["index"] for g in self.machine.facts["gpus"] if g["gb"] >= d.gpu_most] if d.gpu else [None]
+            return _Place(self, self.now, self.now + seconds, cards[0], ws, None, 1.0, replace(d, gb=q.needs["gb"], gpu_gb=d.gpu_most), seconds), None
         if not ws:
             # The worktree's own latest, else the one left alone longest: a session may come back to a newer one with `--in`.
             ours = [w for w in self.idle.values() if w["project"] == s["project"]]

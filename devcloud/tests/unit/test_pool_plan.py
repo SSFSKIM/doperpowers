@@ -81,6 +81,17 @@ class Placement(unittest.TestCase):
         self.assertEqual([d[i].machine for i in (1, 2, 3)], ["a", None, None])
         self.assertIn("--limit of 20m or less", d[3].reason["text"])
 
+    def test_a_machine_that_keeps_its_own_line_gets_all_that_may_run_there(self):
+        mac = host(cards=[12])
+        mac.facts.update(line=True, share={"jobs": None, "limit_s": 1200})
+        mac.now.update(load_cores=99, busy_cores=99, free_gb=0)
+        jobs = [active(job(1, cores=8, gb=14)), *(job(i, cores=8, gb=14) for i in (2, 3)), job(4, alone=True), job(5, gpu_gb=9), job(6, gpu_gb=9), job(7)]
+        for j in jobs:
+            j.submission["limit_s"] = None if j.id == 7 else 600
+        d = self.decide(jobs, [mac])
+        self.assertEqual([d[i].machine for i in range(2, 8)], ["a"] * 5 + [None])
+        self.assertEqual([d[i].workspace for i in range(2, 7)], [None] * 5)
+
     def test_a_job_for_a_card_hears_of_the_machines_that_have_one(self):
         d = self.decide([job(1, gpu_gb=20)], [host("a", cards=[12]), host("b")])
         self.assertEqual(d[1].reason["machine"], "a")
