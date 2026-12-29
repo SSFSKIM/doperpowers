@@ -301,10 +301,24 @@ class Life(Fleet):
         self.now += 3600
         self.go(3600)
         self.assertEqual((self.cloud.start.call_count, self.machine()["power"]["is"]), (1, "off"))      # refused again: six hours more
-        self.cloud.start = start
+        self.cloud.start = mock.Mock(side_effect=No("unavailable", "a fault"))
         self.now += 5 * 3600
+        self.go(60)
+        self.assertTrue(self.cloud.start.called and self.store._one("SELECT 1 FROM unpaid"))     # says nothing of the bill
+        self.cloud.start = start
+        self.now += 3600
         self.go(100)
         self.assertEqual((self.machine()["power"]["is"], self.store._one("SELECT 1 FROM unpaid")), ("on", None))
+
+    def test_with_none_to_try_one_goes_in_six_hours(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now - 6 * 3600)
+        with self.store._tx():
+            m = self.store._machine(name)
+            self.assertEqual([self.store._pays(m), self.store._pays(m)], [True, False])
+            self.now += 6 * 3600 + 1
+            self.assertTrue(self.store._pays(m))
 
     def test_a_hold_a_person_set_ahead_outlasts_what_the_cloud_answers(self):
         self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now + 9e5)

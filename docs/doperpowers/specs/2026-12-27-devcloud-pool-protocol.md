@@ -400,7 +400,7 @@ is committed before the first request, a machine has at most one open, and it st
   machine that is to be deleted, idle or by hand: it is sent away before the runner's yes, and the job may wait for hours for something else.
 - **Nobody pays.** When a cloud refuses a start or a creation because billing is off, no machine of that cloud is asked to go or deleted until one starts there again:
   what runs goes on running, what stops doesn't come back. The clouds say it nowhere else (Google's project still reads as paid), so six hours after the last such refusal, when a machine would go,
-  one that is off is started to see. Where none is off that the pool may start, one goes alone, and is what the next one tries. A person who knows of a closure sets the row's time ahead; no answer of the cloud's lifts that one.
+  one that is off is started to see. Where none can be tried (none is off, or the start is refused for another reason), one goes in six hours. A person who knows of a closure sets the row's time ahead; no answer of the cloud's lifts that one.
 - **Deleting a disk.** A disk may hold what nobody else has: an end not told, an output still in its days. So it is deleted only on its runner's word, the yes to a
   `leave`, kept as `power.consent {kept_until}` until the machine is on again or the record is restored. An `off` machine unused for `delete_after`, counted from its last work (`power.worked`), is deleted if
   the pool may, it has that consent and `kept_until` has passed. One that went off without it is started "to hand over what is on its disk" (which counts as no work) and asked, and so is one whose output a queued job waits for. By hand,
