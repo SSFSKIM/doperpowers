@@ -287,6 +287,32 @@ class Life(Fleet):
         self.go(60)
         self.assertEqual((self.machine()["power"]["is"], self.cloud.machines[name].power), ("on", "on"))
 
+    def test_once_the_refusal_is_old_one_that_is_off_is_started_to_see(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        self.go(5, leaving=dict(change=self.wait(name)["leave"]["change"], ok=True, kept_until=None))
+        self.go(60)
+        start, self.cloud.start = self.cloud.start, mock.Mock(side_effect=No("unpaid", "no billing"))
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now)
+        self.now += 5 * 3600                # past its time to be deleted
+        self.go(60)
+        self.assertEqual((self.cloud.start.call_count, self.machine()["power"]["is"]), (0, "off"))
+        self.now += 3600
+        self.go(3600)
+        self.assertEqual((self.cloud.start.call_count, self.machine()["power"]["is"]), (1, "off"))      # refused again: six hours more
+        self.cloud.start = start
+        self.now += 5 * 3600
+        self.go(100)
+        self.assertEqual((self.machine()["power"]["is"], self.store._one("SELECT 1 FROM unpaid")), ("on", None))
+
+    def test_a_hold_a_person_set_ahead_outlasts_what_the_cloud_answers(self):
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now + 9e5)
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(1200)
+        self.assertEqual((self.machine()["power"]["is"], self.store._one("SELECT at>? later FROM unpaid", self.now)["later"]), ("on", 1))
+
     def test_somebody_connected_or_work_from_outside_keeps_it(self):
         name, g = self.brought_up()
         self.go(10, ended(g))
