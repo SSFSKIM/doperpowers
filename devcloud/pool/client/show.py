@@ -35,7 +35,7 @@ def _state(job):
         end = job.get("end") or {}
         return outcome(job) if end.get("why") == "exit" else {"memory": "over memory", "machine-memory": "no memory", "disk": "disk full", "disk-room": "disk full", "still": "stood still", "limit": "over limit"}.get(
             end.get("why"), "cancelled" if job["state"] == "cancelled" else "lost")
-    return "unknown" if job.get("unknown") else "waits" if job["state"] == "queued" else "starts" \
+    return "unknown" if job.get("unknown") else "waits" if job["state"] == "queued" or (job.get("doing") or "").startswith("waits in the line") else "starts" \
         if job["state"] == "granted" else "stands still" if stands(job) else "runs"
 
 

@@ -338,6 +338,8 @@ def standing(job):
         return f"{name} is on {machine}, which has not been heard from; what it did is known when {machine} is back"
     if stands(job):
         return f"{name} on {machine} {job['doing']}. It goes on from there by itself"
+    if state == "granted" and (job.get("doing") or "").startswith("waits in the line"):
+        return f"{name} {job['doing']}"
     return f"{name} goes to {machine}" if state == "granted" else f"{name} runs on {machine}"
 
 
@@ -361,7 +363,7 @@ class Follow:
         if state in OVER or state != "queued" and not job.get("machine"):
             return
         news = (state, job.get("machine"), [reason.get(name) for name in ("kind", "machine", "holders")]
-                if state == "queued" else stands(job) and job["doing"])
+                if state == "queued" else (stands(job) or "waits in the line" in (job.get("doing") or "")) and job["doing"])
         if self.told and state == "running" and not stands(job) and self.told[0][:2] == ("granted", job["machine"]) and now - self.told[1] < SOON_S:
             return              # it went there a moment ago: that it runs is what was to be expected
         if not self.told or self.told[0] != news or state == "queued" and now - self.told[1] > REASON_S:
@@ -542,8 +544,9 @@ def account(job):
         parts.append(f"its outputs have {number(round(gb, 1))} GB{f', {most} most of them' if len(left) > 1 else ''}: a GB that goes to another machine costs up to "
                      "$0.12, so name in --after only the files that are read there, and leave debug symbols and object files out of --out")
     times = []
+    stood = max(0, job["turn"] - job["granted"]) if job.get("turn") and job.get("granted") else 0
     if job.get("submitted") and job.get("granted"):
-        times.append(f"waited {span(job['granted'] - job['submitted'])}")
+        times.append(f"waited {span(job['granted'] - job['submitted'] + stood)}{' in the line of ' + job['machine'] if stood else ''}")
     if job.get("granted") and began:
         tree = job.get("workspace") or {}
         kind = "" if not tree else " a new checkout" if tree.get("fresh") else (
@@ -551,7 +554,7 @@ def account(job):
             f" the checkout job {tree['from']} used, its ignored files (a build tree) kept,") if tree.get("from") \
             else " a used checkout, its ignored files (a build tree) kept,"
         copied = f"{'' if kind.endswith(',') else ','} {size(tree['copied_gb'] * 1e9)} copied from other machines," if tree.get("copied_gb", 0) >= .1 else ""
-        times.append(f"prepared{kind}{copied} in {span(began - job['granted'])}")
+        times.append(f"prepared{kind}{copied} in {span(max(0, began - job['granted'] - stood))}")
     if ran is not None:
         times.append(f"ran {span(ran)}")
     if times:

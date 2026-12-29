@@ -270,7 +270,7 @@ A reason is `{"kind": "cores|memory|gpu|gpu-memory|disk|alone|aside|workspace|in
 
 ## On a worker's disk
 
-`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `share`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
+`~/.local/share/devcloud-pool/`: `config.json` (coordinator, name, token, `lock`, `rule`, `share`, `line`, `awake`, `claim`, `serve`, `systemd`), everything beside it, `store/` (`id`, `generation`, `attempts/<job>-<attempt>/`
 with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `repos/<owner>/<repo>.git`, `ws/<id>/`.
 
 - An output is a copy (reflinked where the file system can) made when the job ends, or when a consumer first names it while the workspace
@@ -291,6 +291,11 @@ with `grant.json`, `refused.json`, `began`, `end.json`, `log`, `out/<path>`), `r
 - `share`: `{"cores", "gb", "gpu_gb", "jobs", "limit_s"}`, each optional: the part of the machine that is the pool's. It is all that the reports tell of it (`facts.share`: `{"jobs", "limit_s"}`), and
   nothing runs `--alone` or `--risky` there. With `limit_s` only jobs whose `--limit` is no longer go there, so that the machine's owner never waits longer than that for it.
   All the pool's jobs together get `cores` processors at most: the runner says so to their slice when it starts.
+- `line`: a command, for a machine whose own line stays, where other people's jobs stand too. It is run once for each job, takes a place in that line for what
+  `DEVCLOUD_LINE_NAME`, `_MINUTES`, `_CORES`, `_GB`, `_GPU` and `_ALONE` say (1 or 0; `--risky` counts as alone), makes the file `DEVCLOUD_LINE_TURN` when the job may begin, and holds the machine for it until a
+  SIGTERM or the end of its standard input. What it printed last is the job's `doing` ("waits in the line of <machine>: …"), and the attempt says afterwards when its turn was (`turn`). `facts.line` tells the planner to send whatever may run there at once: that line weighs jobs
+  against each other, not the pool. The checkout comes after the turn, so what waits takes no disk, though it counts in the place's time. The place outlives the runner: a process of its own holds it (`line.lock`), and gives it back when the attempt's directory says that
+  nothing of it runs any more. One that ends before the job ends the job (`limit`, by its supervisor). A job without a `--limit` is not sent to such a machine; with `line` a `share` has only `limit_s`, and `--alone` is allowed.
 - `awake`: the path of a file to hold a shared lock on while a job runs or is granted, without which none starts; or two commands, one run before the first attempt starts and one after the last ends. Machines switch themselves off by their own
   measures (an ssh connection, load, GPU use), none of which a runner that only calls out makes.
 - `claim`: `{"take", "every_s", "release"}`, two commands: the first is run when the runner starts and then every so often (an hour unless said), the

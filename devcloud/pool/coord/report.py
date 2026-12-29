@@ -113,7 +113,7 @@ def _read(store, since, until):
         states = "','".join(("queued", "granted", "running", *wire.FINAL))
         db.execute(f"INSERT OR IGNORE INTO mine SELECT id FROM jobs WHERE state IN ('{states}') AND submitted>=? AND submitted<?", (since - BEFORE_S, until))
         jobs = rows("SELECT id,submission,submitted,state,ended FROM jobs WHERE id IN (SELECT id FROM mine)")
-        attempts = rows("SELECT a.job,a.attempt,a.machine,a.granted,a.state,a.end,json_extract(a.grant_body,'$.gpu') AS gpu,json_extract(a.report,'$.workspace.copied_gb') AS copied,json_extract(a.report,'$.workspace.copied_from') AS copied_from "
+        attempts = rows("SELECT a.job,a.attempt,a.machine,a.granted,a.state,a.end,json_extract(a.grant_body,'$.gpu') AS gpu,json_extract(a.report,'$.workspace.copied_gb') AS copied,json_extract(a.report,'$.workspace.copied_from') AS copied_from,json_extract(a.report,'$.turn') AS turn "
                         "FROM attempts a WHERE a.job IN (SELECT id FROM mine) ORDER BY a.job,a.attempt")
         used = rows("SELECT * FROM use_history WHERE job IN (SELECT id FROM mine)")
         before = rows("SELECT * FROM use_history WHERE job<(SELECT max(id) FROM mine) AND job NOT IN (SELECT id FROM mine) ORDER BY job DESC LIMIT 5000")
@@ -169,6 +169,8 @@ def _place_runs(past, attempts):
                          *next(([s.end] for s, more in zip(m.spans, [*m.spans[1:], None])
                                 if s.on and s.end > a["granted"] and not (more and more.on and more.start == s.end)), [])])
         seconds = end and end["ended"] - end["began"]
+        if m.facts.get("line"):         # until its turn in the machine's own line it keeps nobody from anything
+            a["granted"] = min(ended, a["turn"] or past.until)
         billed = [(gb, past.machines[name].facts) for name, gb in json.loads(a["copied_from"] or "{}").items()
                   if name in past.machines and past.machines[name].facts.get("cloud")]
         run = _Run(job, a["attempt"], a["machine"], a["granted"], max(ended, a["granted"]), a["gpu"],

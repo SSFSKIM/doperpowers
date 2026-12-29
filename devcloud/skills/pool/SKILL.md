@@ -68,7 +68,9 @@ machine, there is none for you to use; run the work as you did before.
   the GPU program itself takes. Give it a `--limit`: some machines with a card take
   only jobs that say they end soon.
 - **A job that needs a Mac** says `--os macos`. `--gpu` is Metal there, and the
-  card's memory is the machine's own: count it in `--gb`.
+  card's memory is the machine's own: count it in `--gb`. A Mac that others use by
+  hand too keeps its own line: the job stands in it with its `--limit`, `--cores` and
+  `--gb`, which it needs true and small, and `devcloud top` says what is ahead of it.
 - **A fault or a hang on an NVIDIA card** ends the job whose program caused it, and its
   last line says so. The others on the card go on, so a program that has not run
   clean before needs no card to itself.

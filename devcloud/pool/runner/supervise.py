@@ -15,7 +15,7 @@ import sys
 import time
 
 from .. import wire
-from . import procs, record
+from . import line, procs, record
 
 GRACE_S = 5           # from being asked to end to being killed
 PREPARE_S = 3600      # the longest a repository's prepare command may take
@@ -213,6 +213,8 @@ class Supervisor:
         """Why the job is to end now, or None."""
         if (self.at / "stop").exists():
             return (self.at / "stop").read_text()
+        if self.plan.get("turn") and not line.Place(self.at).held:      # by its limit, or somebody took it: another may begin there now
+            return "limit"
         if self.terminated:
             return "interrupted"      # the machine goes down
         if time.monotonic() >= deadline:
