@@ -510,6 +510,11 @@ class Store(fleet.Fleet):
             if not positive(needs[key]) and not (key == "gpu_gb" and not needs.get("gpu")
                                                  and type(needs[key]) in (int, float) and needs[key] == 0):
                 raise ValueError(f"expected a positive {key} figure")
+        # The client says "linux" of a job that says nothing. One that goes on in another's checkout, or names its machine, has said it by that.
+        if body.get("in") and (before := self._one("SELECT submission FROM jobs WHERE id=?", body["in"])):
+            needs["os"] = before["submission"]["needs"].get("os")
+        elif body.get("on") and (there := self._one("SELECT facts FROM machines WHERE name=?", body["on"])) and there["facts"]:
+            needs["os"] = there["facts"]["os"]
         return dict(body, asked=body["needs"], needs=needs)
 
     def _known(self, body):

@@ -426,6 +426,19 @@ class TestRecord(Pool):
         k = self.submit(**{"in": g["job"]})
         self.assertEqual(self.states(k), ["lost"])
 
+    def test_the_machine_named_or_the_job_gone_on_from_says_the_system(self):
+        mac = dict(os="macos", arch="arm64", cores=8, gb=12, reserve_gb=2, disk_gb=100, serve="http://worker.invalid", gpus=[])
+        self.store.machine(dict(name="mac", projects="all"))
+        self.report(machine="mac", facts=mac)
+        j = self.submit(on="mac")               # the client says linux of what it was not told
+        [g] = self.wait("mac")["grants"]
+        early = self.submit(**{"in": j})        # sent along, before the first has ended
+        self.assertEqual(self.store.job(early)["needs"]["os"], "macos")
+        self.report(ended(g), machine="mac", facts=mac,
+                    workspaces=[dict(id="ws1", project="test", worktree="work", commit=self.sha, job=j, attempt=1, busy=False)])
+        self.assertEqual([h["job"] for h in self.wait("mac")["grants"]], [early])
+        self.assertEqual(self.store.job(self.submit())["needs"]["os"], "linux")
+
     def test_late_output_is_held_until_copied_and_ticket_names_one_attempt(self):
         g = self.grant()
         ws = dict(id="ws1", project="test", worktree="work", commit=self.sha,
