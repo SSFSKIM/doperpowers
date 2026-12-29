@@ -332,6 +332,16 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await settle()
     return { outcome, isRunning: () => isRunning, end: async (r: Record<string, unknown> = { text: 'done' }) => (end(r), await done, await settle()) }
   }
+  /** The next request of a loop's turn, answered at once where it may go. */
+  const step = async (agentId?: string) => {
+    void beforeRequest($, { turnId: `t-${agentId ?? 'main'}`, ...(agentId !== undefined && { agentId }) } as Parameters<typeof beforeRequest>[1], undefined).then((may) => {
+      if (may.kind === 'go') {
+        requests.push(agentId ?? 'main')
+        requestOver(agentId)
+      }
+    })
+    await settle()
+  }
   const op = async (name: string, body: Record<string, unknown> = {}) => {
     const r = await moveAnswer($, { id: 'c', op: name, move: OP, ...body } as Parameters<typeof moveAnswer>[1])
     await settle()
@@ -348,7 +358,8 @@ export function moveHarness(options: { files?: Record<string, string>; env?: Rec
     await settle()
   }
   const submit = (text: string, kind = 'composer') => raise('prompt.submit', { text, origin: { kind } }, (e) => ({ text: e.text }))
-  return { $, answers, append, call, calls, crons, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, preparing, queues, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, unstarted, toasts, turn }
+  return {
+    step, $, answers, append, call, calls, crons, failing, files, gone, listed, logs, noShell, now: () => now, op, parents, pass, preparing, queues, raise, reports, requests, resume, rows, settle, shells, spawned, start, state, submit, switchTo, unstarted, toasts, turn }
 }
 
 export const gateFile = (name: string) => `${HOME}/gate/${SID}/${name}`

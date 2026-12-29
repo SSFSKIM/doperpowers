@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { MAIN, SCHEDULED, anotherSession, errorText, given, homeOf, loopOf, moving, owners, readList, schedules, wakeAll, wakeLoop, wordsOf, writeList, writeWhole } from './move-state'
+import { MAIN, SCHEDULED, anotherSession, errorText, given, homeOf, loopOf, moving, owns, readList, schedules, wakeAll, wakeLoop, wordsOf, writeList, writeWhole } from './move-state'
 import type { Kept, Scheduled } from './move-state'
 import { NOT_REPORTED, NO_REPORT, owe } from './move-rest'
 import { runCli } from './run'
@@ -560,7 +560,7 @@ async function standIn($: EngineInterface, loop: string, command: string, descri
   const text = (r as { text?: string }).text
   const id = (r as { result?: { backgroundTaskId?: unknown } }).result?.backgroundTaskId ?? /running in background with ID: ([A-Za-z0-9_-]+)/.exec(text ?? '')?.[1]
   if (typeof id === 'string') {
-    owners.set(id, loop)
+    owns($, id, loop)
   }
   return typeof id === 'string' ? { id } : { why: r.deny ?? text ?? 'the command did not start' }
 }
@@ -655,7 +655,7 @@ export async function revive($: EngineInterface, gate: Gated): Promise<void> {
   const follow = async (c: Stand) => {
     const at = stood[c.task]?.id
     if (at !== undefined) {
-      owners.set(at, c.loop)
+      owns($, at, c.loop)
       gating.own.add(c.run)
       return
     }

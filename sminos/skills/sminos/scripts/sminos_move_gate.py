@@ -122,6 +122,11 @@ def compose(session, op, plan, here):
         theirs.setdefault(loop, []).append(
             'your monitor "%s" (%s) ended with the old process. Start it again with Monitor if you still want it%s.'
             % (m["description"] or m["task"], m["task"], ": " + m["command"] if m["command"] else ""))
+    for i, x in loops.items():
+        for cell in x.get("scripts") or []:
+            theirs.setdefault(i, []).append(
+                "your script with cell ID %s had not ended, and ended with the old process: a command it had not started did not run, and output it "
+                "had not given is lost. Look at what is there before you run any of it again." % cell)
     for w in rest.get("workflows") or []:
         theirs.setdefault(MAIN, []).append(
             "the workflow run %s ended with the old process, its agents with it. Workflow with resumeFromRunId goes on from the steps that were done."

@@ -1198,7 +1198,11 @@ then is answered as ended, so that no transcript holds an open call. A loop is a
 rest once every call of its last answer has its result in a row: it need not have come to
 its next request, which the engine makes up for a minute and more on a busy machine with a
 person's plugins, and makes up again after the move. What it was given and no row holds yet
-(a message, a hand-back, a queued end) is named to the mover and given after the move. The hold is a lease: a mover that goes silent
+(a message, a hand-back, a queued end) is named to the mover and given after the move. A script of
+Astra's code tool that a call left open (`Script running with cell ID …`) would end with the process, its
+command's output with it: its loop may make up to three more requests and that tool's `wait`, nothing else, and is told after the
+move of one that was open still.
+The hold is a lease: a mover that goes silent
 loses it and everything goes on. Prompts, messages and compactions that come
 meanwhile are refused to a sender that reads the refusal (the bridge answers
 `moving`) and kept on disk where none does, each until it is taken in. The engine

@@ -22,6 +22,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import time
@@ -427,7 +428,7 @@ def state(session, op, lease_s=None, seal_s=None):
 
     A loop: {id, parent, depth, type, description, state, role: "work" (held in a turn) | "wait" (its turn is over, work of
     its own goes on) | "idle", last_row, on_disk, transcript, calls, unread, workflow?}. `unread`: what the loop was
-    given and has not read, with its text."""
+    given and has not read, with its text. `scripts`: the code tool's that stand open and end with the process (move-rest.tsx)."""
     body = {"move": op}
     if lease_s is not None:
         body["leaseMs"] = int(lease_s * 1000)
@@ -550,6 +551,8 @@ def _shown(session, op, answer):
                 "role": {"held": "work", "waiting": "wait", "idle": "idle"}.get(v["state"], "work"),
                 "calls": v.get("calls") or [], "unread": v.get("unread") or [], "transcript": path,
                 "last_row": v.get("lastRow"), "named": v.get("lastRow")}
+        if v.get("scripts"):
+            loop["scripts"] = v["scripts"]
         if v.get("workflow"):
             loop["workflow"] = v["workflow"]
         if path is None:
@@ -571,22 +574,24 @@ def _shown(session, op, answer):
     if late:
         out["waits_for"] = out["waits_for"] + [{"id": i, "state": "writing", "calls": []} for i in late]
     if at_rest:
-        out.update(_work(session, transcript, out["loops"], agents, since=answer.get("since")))
+        out.update(_work(session, transcript, out["loops"], agents, since=answer.get("since"), owners=answer.get("owners")))
         told = {(u["loop"], u.get("from")) for u in out["unread"] if u["kind"] == "notice"}
         out["unread"] += [u for u in out.pop("queued") if (u["loop"], u["from"]) not in told]
         out["finished"] = sorted(set(agents.paths) - {x["id"] for x in loops if x["state"] != "idle"})
     return out
 
 
-def _work(session, transcript, loops, agents, since=None, calls=()):
+def _work(session, transcript, loops, agents, since=None, calls=(), owners=None):
     """What the loops started that runs beside them: `commands` (left to run at the stop), `monitors` and `workflows`
     (which end with the process), and `queued`: a command's end the engine has queued and the loop has not read. And, of the
     engine's own children, `helpers`: those that are surely a monitor's or the engine's, ended at the stop; and `unknown`,
     those that are neither, which are left and named, with `lost`: the commands said to run that one of those may be.
 
     A command that stands for one an earlier move left on another machine goes by that one's task, and carries its order as
-    `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. A shell of the engine's that no output
-    names is known by its text, and one that not even that tells is left to run as main's. `since` (ms): a command that ended after it
+    `stands_for`. Which command runs is the process table's word, whose is the loops' transcripts'. One started from inside another
+    tool's call, by a script, is no Bash call of any row's: it is the loop's that the module saw start it (`owners`: {task: loop}), else the
+    one's whose result named its task (_named_in). A shell of the
+    engine's that no output names is known by its text, and one that not even that tells is left to run as main's. `since` (ms): a command that ended after it
     and whose end no row of its loop shows is `queued` too. `calls`: how the commands of the calls under way begin, which are none of these."""
     got = who(session)
     if got is None:
@@ -658,12 +663,16 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
     alive = {x["id"]: x["transcript"] for x in loops if x["transcript"]}
     for agent, path in alive.items():
         look(agent, path)
+    ended = {}
     if set(running) - owned:   # one a finished agent left running
         born = S.process_started(rec) or 0
         for agent, path in agents.paths.items():
             with contextlib.suppress(OSError):
                 if agent not in alive and os.stat(path).st_mtime >= born:
+                    ended[agent] = path
                     look(agent, path)
+    whose = {t: loop for t, loop in (owners or {}).items() if loop == MAIN or loop in agents.paths}
+    whose = {**_named_in(set(running) - owned - set(whose), {**alive, **ended}), **whose}
     called = {p for p in told | set(shells) if any(_runs_text(table[p][1], c, True) for c in calls)}
     for task in set(running) - owned:
         pid, output = running[task]
@@ -672,10 +681,10 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
         if REPORT_WAIT.search(table[pid][1]):
             helpers.append(pid)
             continue
-        commands.append({"task": task, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
+        commands.append({"task": task, "loop": whose.get(task, MAIN), "description": "", "command": _ran(table[pid][1]),
                          "output": output, "pid": pid, "start": start[pid]})
     for pid in set(shells) - called:
-        commands.append({"task": "pid-%d" % pid, "loop": MAIN, "description": "", "command": table[pid][1][-300:],
+        commands.append({"task": "pid-%d" % pid, "loop": MAIN, "description": "", "command": _ran(table[pid][1]),
                          "output": "", "pid": pid, "start": start[pid]})
     def brief(pids):
         return [{"pid": p, "start": start[p], "command": _name(table[p][1])} for p in sorted(p for p in pids if p)]
@@ -688,6 +697,27 @@ def _work(session, transcript, loops, agents, since=None, calls=()):
     return {"commands": sorted(commands, key=lambda c: c["task"]), "monitors": monitors, "queued": queued,
             "helpers": brief(set(helpers)), "unknown": unknown, "lost": lost if unknown else [],
             "workflows": [{"run": r, "agents": sorted(a)} for r, a in sorted(runs_.items())]}
+
+
+def _named_in(tasks, paths):
+    """{task: loop} of the loops (`paths`: {loop: transcript}) one of whose calls was answered with the task's id, the first to be where
+    several were: the id is made as the command starts, so whoever read of it later was told of it, or listed it."""
+    found = {}
+    for loop, path in paths.items() if tasks else ():
+        mm = A._open_map(path)
+        if mm is None:
+            continue
+        with contextlib.closing(mm):
+            for task in tasks:
+                word = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(task))
+                for span in A._lines_holding(mm, task.encode()):
+                    row = A._row(mm, span) or {}
+                    content = (row.get("message") or {}).get("content") if row.get("type") == "user" else None
+                    if any(isinstance(b, dict) and b.get("type") == "tool_result" and word.search(jobs._text(b.get("content")))
+                           for b in (content if isinstance(content, list) else ())):
+                        found[task] = min(found.get(task, ("~", "")), (row.get("timestamp") or "~", loop))
+                        break
+    return {task: loop for task, (_, loop) in found.items()}
 
 
 def _stand_ins(session):
@@ -714,6 +744,17 @@ def _runs_text(shell, command, is_part=False):
     if is_part:
         return bool(found and _plain(command)) and _plain(text).startswith(_plain(command))
     return bool(found and _plain(command)) and _plain(command) in (_plain(text), _plain(text.removesuffix(" < /dev/null")))
+
+
+def _ran(shell):
+    """What a shell of the engine's was given to run, as it was written, for a command no row tells of; of any other the end of its line."""
+    _, found, rest = shell.partition(" && eval ")
+    text = rest.rpartition(" && pwd -P >| ")[0].removesuffix(" < /dev/null").replace("\\012", "\n")
+    with contextlib.suppress(ValueError):
+        words = shlex.split(text)
+        if found and len(words) == 1:
+            return words[0]
+    return shell[-300:]
 
 
 def _ended_unread(transcript, task, own):

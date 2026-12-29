@@ -4,9 +4,9 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, ownersKept, ownersNow, owns, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
-import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, clearCalls, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, letGo, limitOf, notRun, owe, rowReadies, rowShows, viewLoops } from './move-rest'
+import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, clearCalls, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, isRest, letGo, limitOf, mayFinish, notRun, owe, rowReadies, rowShows, scriptStands, viewLoops } from './move-rest'
 import { GATED, ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isToCome, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, mainShut, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
 
 /**
@@ -45,6 +45,7 @@ async function known($: EngineInterface) {
   }
   if (!isAdopted) {
     const kept = await $.state.get(KEPT).then((r) => r.value, () => null)
+    await ownersKept($)
     if (!isAdopted) {
       isAdopted = true
       if (kept !== null && kept !== undefined && moving.rest === undefined) {
@@ -125,7 +126,8 @@ export async function beforeRequest($: EngineInterface, e: Pick<TurnStepInput, '
       loop.phase = 'turn'
       return stand
     }
-    if (stand.kind === 'go' && moving.rest === undefined) {
+    if (stand.kind === 'go' && (moving.rest === undefined || mayFinish(loop))) {
+      loop.asked++
       goesOn(loop.id)
       loop.phase = 'request'
       clearCalls(loop)
@@ -189,7 +191,7 @@ export function registerMoveCalls(on: On) {
       }
       await known($)
       if (!isHand(e.tool)) {
-        if (moving.rest !== undefined) {
+        if (moving.rest !== undefined && !isRest(loopOf(e.agentId), e.tool)) {
           return { deny: notRun(moving.rest.to) }
         }
         const why = shutReason(loopName(e.agentId))
@@ -211,7 +213,8 @@ export function registerMoveCalls(on: On) {
         if ('deny' in first) {
           return { deny: first.deny }
         }
-        taskStarted(e.agentId, first.result)
+        taskStarted($, e.agentId, first.result)
+        scriptStands(loop, e as { tool: string; cell_id?: unknown }, first.result)
         return first.result
       } finally {
         loop.calls.delete(call)
@@ -223,7 +226,7 @@ export function registerMoveCalls(on: On) {
         return next(e)
       }
       const said = e.tool_use_id === undefined ? undefined : answered.get(e.tool_use_id)
-      if (said !== undefined || (moving.rest !== undefined && !isHand(e.tool))) {
+      if (said !== undefined || (moving.rest !== undefined && !isHand(e.tool) && !isRest(loopOf(e.agentId), e.tool))) {
         return { deny: said ?? notRun((moving.rest as Rest).to) }
       }
       for (const call of loopOf(e.agentId).calls) {
@@ -346,6 +349,10 @@ export function registerMove(on: On) {
       return await next(e)
     } finally {
       const loop = loopOf(e.agentId)
+      // The code tool ends its scripts with an agent's run, and with a turn of main's that was cut short.
+      if (e.agentId !== undefined || e.isAborted) {
+        loop.scripts.clear()
+      }
       if (loop.turnId === e.turnId) {
         loop.phase = 'idle'
         loop.heldAt = undefined
@@ -554,11 +561,11 @@ function noteQueued(text: string, said = text) {
   owe(loopOf(owner === MAIN ? undefined : owner), { kind: isEvent(text) ? 'event' : 'notice', mark: `<task-id>${id}</task-id>`, text: said, from: id })
 }
 
-function taskStarted(agentId: string | undefined, result: { result?: unknown }) {
+function taskStarted($: EngineInterface, agentId: string | undefined, result: { result?: unknown }) {
   const r = result.result as { backgroundTaskId?: unknown; taskId?: unknown } | null | undefined
   const id = typeof r === 'object' && r !== null ? (r.backgroundTaskId ?? r.taskId) : undefined
   if (typeof id === 'string') {
-    owners.set(id, loopName(agentId))
+    owns($, id, loopName(agentId))
   }
 }
 
@@ -725,6 +732,8 @@ async function restNow($: EngineInterface, now: number, isMainOver = false): Pro
     // A subagent held longer than this is ended by the engine as stalled.
     stallAt: held === undefined || rest === undefined ? null : held + rest.stallMs,
     loops,
+    // Whose each task is, where this module saw it start: a transcript may not name it yet, or another's may first.
+    owners: ownersNow(),
     unread: loops.flatMap((l) => l.unread.map((u) => ({ loop: l.id, ...u }))),
     caught: rest?.caught ?? [],
   }

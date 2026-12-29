@@ -56,6 +56,10 @@ export type Loop = {
   heldAt?: number
   wake?: () => void
   owed: Owed[]
+  /** The scripts of its calls that are not over, by their cells' ids (move-rest.tsx, `scriptStands`). */
+  scripts: Set<string>
+  /** The requests it made in this hold for the rest of those. */
+  asked: number
   parent?: string
   type?: string
   description?: string
@@ -147,6 +151,31 @@ export function resetMoving() {
  * unread of those (sminos_move_rest.py).
  */
 export const owners = new Map<string, string>()
+const OWNERS = { plugin: 'sminos', key: 'moveOwners' } as const
+const OWNERS_MAX = 300
+
+/**
+ * Whose a task is, noted, and kept for a module loaded after this one: of a command that a script of Astra's code tool started no
+ * Bash call stands in the transcript, so nothing else would tell whose end the engine queues.
+ */
+export function owns($: EngineInterface, id: string, loop: string) {
+  owners.delete(id)
+  owners.set(id, loop)
+  void $.state.set(OWNERS, ownersNow()).catch(() => undefined)
+}
+
+/** Whose each of the latest tasks is. */
+export const ownersNow = (): Record<string, string> => Object.fromEntries([...owners].slice(-OWNERS_MAX))
+
+/** What a module before this one had noted. */
+export async function ownersKept($: EngineInterface) {
+  const kept = await $.state.get(OWNERS).then((r) => r.value, () => null)
+  for (const [id, loop] of Object.entries(kept ?? {})) {
+    if (!owners.has(id)) {
+      owners.set(id, loop)
+    }
+  }
+}
 
 export const loopName = (agentId: string | undefined | null) => agentId ?? MAIN
 
@@ -154,7 +183,7 @@ export function loopOf(agentId: string | undefined | null): Loop {
   const id = loopName(agentId)
   let loop = moving.loops.get(id)
   if (loop === undefined) {
-    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, isEnding: false, compacting: 0, owed: [], responses: 0 }
+    loop = { id, phase: 'idle', calls: new Set(), open: new Set(), isReady: false, isEnding: false, compacting: 0, owed: [], scripts: new Set(), asked: 0, responses: 0 }
     moving.loops.set(id, loop)
   }
   return loop

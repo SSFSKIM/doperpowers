@@ -493,6 +493,9 @@ class Stop(Rig):
             self.assertTrue(R._runs_text(shell % shown, text), text)
         for text in ("mak", "ake", "make x", "eval", "", "true"):
             self.assertFalse(R._runs_text(shell % "make", text), text)
+        for text, shown in (("make", "make"), ("a\nb 'c'", "a\\012b '\"'\"'c'\"'\"'"), ("cat < /dev/null", "cat < /dev/null")):
+            self.assertEqual(R._ran(shell % shown), text)
+        self.assertEqual(R._ran("sleep 5"), "sleep 5", "no shell of the engine's")
 
 
 class Again(Rig):
@@ -505,6 +508,38 @@ class Again(Rig):
             got = R.state(self.session, self.op)["commands"]
             self.assertEqual([(c["task"], c["loop"], c["description"], c["output"]) for c in got],
                              [("b0", "a1", "the build", self.output)] if kind == "command" else [])
+
+
+class Within(Rig):
+    """A command started from inside another tool's call (a script's `exec_command`): no row is a Bash call of it, and only that call's
+    result names its task."""
+
+    def tells(self, path, at, content, kind="user"):
+        self.write(path, {"type": kind, "uuid": str(uuid.uuid4()), "timestamp": at, "message": {"role": kind, "content": content}})
+
+    def test_it_is_the_loops_whose_result_named_it_first(self):
+        result = lambda text: [{"type": "tool_result", "tool_use_id": "t1", "content": text}]   # noqa: E731
+        self.tells(self.agent, "2026-12-29T17:27:25Z", result("Script completed [shell 1 task_id=b1 output_id=04d4 unknown:background]"))
+        # Later, and none of them a start: main listed it; and words that quote it, earlier.
+        self.tells(self.transcript, "2026-12-29T17:28:00Z", [{"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "b1 runs"}]}])
+        self.tells(self.transcript, "2026-12-29T17:20:00Z", [{"type": "text", "text": "what of b1?"}])
+        self.tells(self.transcript, "2026-12-29T17:21:00Z", result("sub1, b12 and a-b1"))
+        for path in (self.transcript, self.agent):
+            self.rows[path] = row("user")
+            self.write(path, self.rows[path])
+        self.assertEqual([(c["task"], c["loop"], c["output"]) for c in R.state(self.session, self.op)["commands"]], [("b1", "a1", self.output)])
+
+    def test_the_module_that_saw_it_start_knows_better(self):
+        self.tells(self.transcript, "2026-12-29T17:27:25Z", [{"type": "tool_result", "tool_use_id": "t1", "content": "running: b1"}])
+        self.rows[self.transcript] = row("user")
+        self.write(self.transcript, self.rows[self.transcript])
+        ask = self.ask
+        for owners, loop in (({"b1": "a1"}, "a1"), ({"b1": "gone"}, "main"), (None, "main")):
+            with mock.patch.object(R, "ask", lambda *a, **k: {**ask(*a, **k), "owners": owners}):   # noqa: B023
+                self.assertEqual([(c["task"], c["loop"]) for c in R.state(self.session, self.op)["commands"]], [("b1", loop)])
+
+    def test_one_no_loop_names_is_mains(self):
+        self.assertEqual([(c["task"], c["loop"]) for c in R.state(self.session, self.op)["commands"]], [("b1", "main")])
 
 
 class Quiet(Rig):
