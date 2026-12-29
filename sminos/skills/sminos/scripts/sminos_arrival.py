@@ -582,13 +582,18 @@ def none_wakes(session, pid, events):
 
 
 def _failed(p, session, x):
-    """A message given up on: the outcome its sender's machine is told, as for a push that failed."""
+    """A message given up on: the outcome its sender's machine is told, as for a push that failed, and
+    this machine's person where it was theirs."""
+    why = "the session never took it in, after %d copies" % x["copy"]
+    e = next((e for e in S.log_read(p) if (e["writer"], e["seq"]) == (x["writer"], x["seq"])), None)
+    if e is not None:
+        S.sibling_module("sminos_undelivered").note_event(e, session, "failed", why)
     if p.hub is None or S.is_channel_id(p.id):
         return
     e = {"writer": x["writer"], "seq": x["seq"]}
     if S.sibling_module("sminos_policy").outside_origin(e):
         S.sibling_module("sminos_outcomes").Outbox(p).record(
-            e, x["source"], "failed", "the session never took it in, after %d copies" % x["copy"])
+            e, x["source"], "failed", why)
 
 
 def _still_owed(session, key):

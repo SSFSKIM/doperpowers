@@ -442,6 +442,8 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=Fal
                                           "owed" % (sminos.event_ref(e), sid, err))
                         stopped.add(e["writer"])
                         continue
+                if e.get("msg_id") and not outside and ended_word(project, sid, record, e, outside, policy) == "recorded":
+                    sminos.sibling_module("sminos_undelivered").note_event(e, sid, "ended")
                 sminos.delivered_settle(project, sid, sminos.position(e), e["seq"])
                 if evidence is not None:
                     sminos.notice_receipt(project, sid, e, evidence[0], at=evidence[1])

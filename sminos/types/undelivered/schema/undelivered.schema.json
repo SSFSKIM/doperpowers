@@ -1,0 +1,79 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "sminos/types/undelivered/schema/undelivered.schema.json",
+ "title": "The person's own messages sminos gave up on",
+ "description": "The file $SMINOS_HOME/undelivered/undelivered.json. One entry per message known not to have reached its session, the newest last. No message text.",
+ "type": "object",
+ "properties": {
+  "v": {
+   "const": 1
+  },
+  "undelivered": {
+   "type": "array",
+   "maxItems": 1000,
+   "items": {
+    "type": "object",
+    "properties": {
+     "key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "A reply of the words door (`sminos words act`): its line's key."
+     },
+     "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A message `sminos send` recorded: the `id:` its last line gave."
+     },
+     "session": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The engine session it was for."
+     },
+     "outcome": {
+      "enum": [
+       "failed",
+       "ended",
+       "expired",
+       "refused"
+      ],
+      "description": "failed: given up after its attempts; ended: the session's thread ended first; expired: past the days a reply is kept; refused: this machine refused it."
+     },
+     "why": {
+      "type": "string",
+      "maxLength": 300,
+      "description": "The reason, in sminos's words, for a log or a detail line."
+     },
+     "at": {
+      "type": "string",
+      "minLength": 1,
+      "description": "When it was given up on: UTC ISO-8601 with milliseconds."
+     }
+    },
+    "required": [
+     "session",
+     "outcome",
+     "why",
+     "at"
+    ],
+    "oneOf": [
+     {
+      "required": [
+       "key"
+      ]
+     },
+     {
+      "required": [
+       "id"
+      ]
+     }
+    ],
+    "additionalProperties": false
+   }
+  }
+ },
+ "required": [
+  "v",
+  "undelivered"
+ ],
+ "additionalProperties": false
+}
