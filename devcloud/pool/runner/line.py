@@ -2,7 +2,11 @@
 
 `line` in the config is a command that is run once for each job here. It takes a place in that line for what DEVCLOUD_LINE_NAME, _MINUTES, _CORES,
 _GB, _GPU and _ALONE (1 or 0) say, makes the file DEVCLOUD_LINE_TURN when the job may begin, and holds the machine for it until a SIGTERM. What it
-prints last is why the job still waits. It outlives the runner, as the job's supervisor does: a runner that comes after finds the place kept."""
+prints last is why the job still waits.
+
+Between it and the job stands this program, one process for each place. It holds `line.lock` for as long as the command runs, so whoever looks at
+that knows whether the place is held, and gives the place back by what the attempt's record says: a runner may die at any moment, and a
+whole machine would stand still for a place that nobody gives back."""
 
 import fcntl
 import math
@@ -14,6 +18,8 @@ import sys
 import time
 
 from . import launch, record
+
+LOOK_S, GRACE_S = .5, 15
 
 
 def environment(asked, turn):
@@ -30,12 +36,17 @@ class Place:
         self.lock, self.turn, self.log = self.at / "line.lock", self.at / "line.turn", self.at / "line.log"
 
     @property
+    def held(self):
+        """Its turn has come, and it has not been given back since."""
+        return self.turn.exists() and self.kept
+
+    @property
     def kept(self):
         return record.locked(self.lock)
 
-    @property
-    def called(self):
-        return self.turn.exists()
+    def came(self):
+        """When its turn was."""
+        return round(self.turn.stat().st_mtime, 1)
 
     def take(self, command, asked):
         """Stands in line; answers with nothing, since it may be hours until its turn."""
@@ -44,13 +55,8 @@ class Place:
         with open(self.log, "wb") as log:
             child = subprocess.Popen([sys.executable, "-m", "pool.runner.line", str(self.at), command], env=env, cwd=launch.APP, stdin=subprocess.DEVNULL,
                                      stdout=log, stderr=log, start_new_session=True)
-        until = time.monotonic() + 20
-        while child.poll() is None and not self.kept and time.monotonic() < until:
+        while child.poll() is None and not self.kept:
             time.sleep(.01)
-
-    @property
-    def stood(self):
-        return round(time.time() - record.read(self.at / "line.json")["at"], 1)
 
     def said(self):
         try:
@@ -59,32 +65,37 @@ class Place:
             return ""
         return next((line.strip() for line in reversed(lines) if line.strip()), "")[:300]
 
-    def leave(self, wait=30):
-        """Gives the place back. False when what holds it does not go."""
-        until = time.monotonic() + wait
-        told = False
-        while self.kept:
-            pid = record.read(self.at / "line.json")
-            if pid and not told:
-                told = True
-                try:
-                    os.kill(pid["pid"], signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            if time.monotonic() > until:
-                return False
-            time.sleep(.05)
-        return True
+    def over(self):
+        """Whether nothing of the attempt runs or will: it was refused, or its supervisor and what that left are gone. A supervisor that died
+        without an end is the runner's to clean up after, and until then the place is held."""
+        return not self.at.exists() or (self.at / "refused.json").exists() or (self.at / "end.json").exists() and not record.locked(self.at / "began")
 
 
 def main(at, command):
-    """Becomes the command, which has the lock from here on: so one looks whether it lives, and no other process of its number is taken for it."""
-    place = Place(at)
-    lock = os.open(place.lock, os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    record.replace(place.at / "line.json", {"pid": os.getpid(), "at": time.time()})
-    os.set_inheritable(lock, True)
-    os.execvp("bash", ["bash", "-c", command])
+    place, asked = Place(at), []
+    signal.signal(signal.SIGTERM, lambda *_: asked.append(1))
+    lock, until = os.open(place.lock, os.O_RDWR | os.O_CREAT, 0o600), time.monotonic() + 5
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:     # somebody looks, or another of these was started before
+            if time.monotonic() > until:
+                return
+            time.sleep(.02)
+    if place.over():        # this one comes late: only now, since from here on whoever ends the attempt is seen
+        return
+    child = subprocess.Popen(["bash", "-c", command], stdin=subprocess.DEVNULL, start_new_session=True)
+    while child.poll() is None and not asked and not place.over():
+        time.sleep(LOOK_S)
+    for how, seconds in (signal.SIGTERM, GRACE_S), (signal.SIGKILL, 5):
+        try:
+            os.killpg(child.pid, how)
+        except (ProcessLookupError, PermissionError):       # macOS says the latter of a group of none but the dead
+            pass
+        until = time.monotonic() + seconds
+        while child.poll() is None and time.monotonic() < until:
+            time.sleep(.05)
 
 
 if __name__ == "__main__":

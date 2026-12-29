@@ -320,6 +320,8 @@ def eligible(s, required, machines):
             too_small = _reason(m.name, "none-fits", "machine too small")
         elif f and f.get("share") and not f.get("line") and (needs.get("alone") or needs.get("risky")):
             too_small = _reason(m.name, "none-fits", "the pool has only a part of it, where nothing runs --alone or --risky")
+        elif f and f.get("line") and not s.get("limit_s"):
+            too_small = _reason(m.name, "none-fits", "its line goes by the time each job may take: give it a --limit")
         elif f and (long := too_long(f.get("share"), s)):
             too_small = _reason(m.name, "none-fits", long)
         else:

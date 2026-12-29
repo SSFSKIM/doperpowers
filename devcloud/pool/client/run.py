@@ -544,7 +544,7 @@ def account(job):
         parts.append(f"its outputs have {number(round(gb, 1))} GB{f', {most} most of them' if len(left) > 1 else ''}: a GB that goes to another machine costs up to "
                      "$0.12, so name in --after only the files that are read there, and leave debug symbols and object files out of --out")
     times = []
-    stood = job.get("line_s") or 0
+    stood = max(0, job["turn"] - job["granted"]) if job.get("turn") and job.get("granted") else 0
     if job.get("submitted") and job.get("granted"):
         times.append(f"waited {span(job['granted'] - job['submitted'] + stood)}{' in the line of ' + job['machine'] if stood else ''}")
     if job.get("granted") and began:

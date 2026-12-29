@@ -18,7 +18,7 @@ from unittest import mock
 
 import pool_runner_standin as standin
 from pool import wire
-from pool.runner import gpu, install, launch, loop, machine, outputs, procs, record, workspace
+from pool.runner import gpu, install, launch, line, loop, machine, outputs, procs, record, workspace
 
 HOG = "python3 -c 'x = bytearray(%d * 2**20); x[::4096] = b\"1\" * len(x[::4096]); import time; time.sleep(%s)'"
 
@@ -131,7 +131,7 @@ class Jobs(standin.Case):
 
     def test_where_the_machine_keeps_its_own_line_that_says_when_a_job_begins(self):
         c, at = self.c, self.base
-        m = self.machine(name="mac", line=f"""echo "waiting: 2 ahead"; until [ -e {at}/open-${{DEVCLOUD_LINE_NAME#*: }} ]; do sleep .1; done
+        m = self.machine(name="mac", line=f"""echo $$ > "${{DEVCLOUD_LINE_TURN%/*}}/pid"; echo "waiting: 2 ahead"; until [ -e {at}/open-${{DEVCLOUD_LINE_NAME#*: }} ]; do sleep .1; done
                                               echo $DEVCLOUD_LINE_MINUTES $DEVCLOUD_LINE_CORES $DEVCLOUD_LINE_GB $DEVCLOUD_LINE_GPU $DEVCLOUD_LINE_ALONE > {at}/asked
                                               touch "$DEVCLOUD_LINE_TURN"; exec sleep 1000""")
         commit, more = c.state({"a": "1"}), dict(limit_s=90, by="s#1")
@@ -142,7 +142,7 @@ class Jobs(standin.Case):
         self.assertTrue(c.facts["line"])
         self.assertFalse(list(m.home.glob("ws/ws*")))           # what waits takes no disk
         def place(job):
-            return record.read(m.attempts / f"{job}-1" / "line.json")["pid"]
+            return int((m.attempts / f"{job}-1" / "pid").read_text())
         first = place(1)
         c.stop(3)
         self.assertEqual(c.over(3)["state"], "refused")
@@ -152,12 +152,26 @@ class Jobs(standin.Case):
         (at / "open-j1").touch()
         done = c.over(1)
         self.assertEqual((done["end"]["exit"], c.log(1), place(1), (at / "asked").read_text()), (0, "1\n", first, "1.5 1 0.3 0 0\n"))
-        self.assertGreater(done["line_s"], 0)
+        self.assertGreater(done["turn"], 0)
         c.until(lambda: not self.alive(first), "that it left the line")
         (at / "open-j2").touch()
         c.reached(2, "running")
         os.kill(place(2), signal.SIGTERM)       # somebody took its place: nothing of it may run beside the next
         self.assertEqual(c.over(2)["end"]["why"], "limit")
+        # With the runner gone the place is given back all the same, and one that is asked for too late is not taken.
+        (at / "open-j5").touch()
+        c.grant(5, "sleep 3", commit, name="j5", **more)
+        c.reached(5, "running")
+        m.kill()
+        until = time.monotonic() + 15
+        while self.alive(place(5)) and time.monotonic() < until:
+            time.sleep(.1)
+        self.assertFalse(self.alive(place(5)))
+        there = line.Place(m.attempts / "5-1")
+        there.take(f"touch {at}/late", dict(limit_s=9, command="", needs=dict(cores=1, gb=1)))
+        self.assertFalse(there.kept or (at / "late").exists())
+        m.start()
+        self.assertEqual(c.over(5)["end"]["exit"], 0)
         self.assertEqual(self.run_job(4, "true", commit)["job_fault"], True)         # without a limit
 
     def test_refused(self):

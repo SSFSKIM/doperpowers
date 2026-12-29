@@ -418,7 +418,7 @@ class Store(fleet.Fleet):
         if unknown:
             job["state"] = "unknown"
         job.update(first=s["project"] in windows or bool(self._one("SELECT 1 FROM first_jobs WHERE job=?", row["id"])), began=r.get("began"), doing=r.get("doing", ""),
-                   use=row["use"] or {}, workspace=r.get("workspace"), line_s=r.get("line_s"), outputs=r.get("outputs", []) + self._held_here(row, r, now), outputs_gb=r.get("outputs_gb") or {},
+                   use=row["use"] or {}, workspace=r.get("workspace"), turn=r.get("turn"), outputs=r.get("outputs", []) + self._held_here(row, r, now), outputs_gb=r.get("outputs_gb") or {},
                    rerun_of_unknown_end=bool(row["reruns"]), reruns=row["reruns"], unknown=unknown)
         return job
 

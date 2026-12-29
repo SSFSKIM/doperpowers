@@ -84,7 +84,7 @@ class Attempt:
         self.version, self.told = 1, 0
         self.shipper = None
         self.stood, self.stands = 0.0, None           # seconds that it stood still, and since when it does now
-        self.line_s = None                          # how long it stood in the machine's own line
+        self.turn = None                            # when the machine's own line let it begin
         self.disk, self.grown = record.read(at / "disk.json"), 0.0      # {"start", "fresh", "want"}: GB of its workspace, and what it will probably take more
         self.settled, self.settling = (record.read(at / "settled.json") or {}).get("kept_gb"), threading.Lock()
         self.gpu_short = card.get("short", False)       # whether the card ever had less left than it could still take of its claim
@@ -164,8 +164,8 @@ class Attempt:
                 "why": self.why, "job_fault": self.job_fault, "end": self.end, "outputs": self.outputs, "not_kept": dict(self.not_kept),
                 "outputs_gb": {p: gb for p, gb in list(self.outputs_gb.items()) if p in self.outputs},
                 "log_bytes": 0, "workspace": self.origin}
-        if self.line_s is not None:
-            said["line_s"] = self.line_s
+        if self.turn is not None:
+            said["turn"] = self.turn
         if self.state in ("running", "ended"):
             said["began"] = (record.read(self.at / "began") or {}).get("at")
             try:
@@ -269,7 +269,7 @@ class Runner:
                 a.acked, a.acked_at = True, acked["at"]
             kept = record.read(at / "kept.json")
             plan = record.read(at / "launch.json") or {}
-            a.origin, a.line_s = plan.get("origin"), plan.get("line_s")
+            a.origin, a.turn = plan.get("origin"), plan.get("turn")
             if kept:
                 a.end, a.outputs, a.not_kept, a.state = record.read(at / "end.json"), kept["outputs"], kept["not_kept"], "ended"
                 a.outputs_gb = kept.get("gb") or {}
@@ -426,8 +426,6 @@ class Runner:
                     return
             self.surely(self.watch, a)
         finally:
-            if not line.Place(a.at).leave():
-                say(f"{a.key}: its place in the machine's own line is still held")
             with self.lock:
                 if a.workspace:
                     a.workspace.holder = None
@@ -672,7 +670,7 @@ class Runner:
         place = line.Place(a.at)
         if not place.kept:
             place.take(self.config["line"], a.asked)
-        while not place.called or not place.kept:
+        while not place.held:
             if a.stopped.is_set():
                 raise Stopped()
             if not place.kept:
@@ -681,7 +679,7 @@ class Runner:
             if said != a.doing:
                 self.changed(a, said)
             a.stopped.wait(.5)
-        a.line_s = place.stood
+        a.turn = place.came()
         self.changed(a, "")
 
     def plan(self, a):
@@ -703,7 +701,7 @@ class Runner:
                 "env": job_environment(a.grant, mark, self.runtime(a), said["env"]), "mark": mark, "cores": needs["cores"], "gb": needs["gb"],
                 "limit_s": asked.get("limit_s"), "nice": 19 if asked.get("background") else 0, "gpu": a.grant.get("gpu") is not None, "again": bool(a.grant.get("again")),
                 "unit": self.systemd, "boot": machine.boot_id(), "awake": self.awake_path(),
-                "workspace": a.workspace.id, "origin": a.origin, "outputs": said["outputs"], **({} if a.line_s is None else {"line_s": a.line_s})}
+                "workspace": a.workspace.id, "origin": a.origin, "outputs": said["outputs"], **({} if a.turn is None else {"turn": a.turn})}
 
     def check(self, a):
         """The last word on whether it starts here now. Answers with the memory it may have at first, where that is less than its limit."""
@@ -736,7 +734,8 @@ class Runner:
         if others and (needs.get("alone") or any(x.asked["needs"].get("alone") for x in others)):
             return Refused(f"job {others[0].job} runs here, and one of the two wants the machine alone")
         if self.config.get("line"):         # it has weighed what runs beside it, with others' jobs too
-            return Refused("the disk is full") if machine.disk_free(self.base) < LEAST_DISK_GB else None
+            return Refused("the disk is full") if machine.disk_free(self.base) < LEAST_DISK_GB else None if line.Place(a.at).held else Refused(
+                "its place in the machine's own line was over before its files were there")
         if self.part and (needs.get("alone") or needs.get("risky")):
             return Refused("the pool has only a part of this machine, where nothing runs --alone or --risky")
         if long := wire.too_long(self.part, a.asked):
@@ -1087,13 +1086,6 @@ class Runner:
                 return f"the machine's own rule gave no answer: {error}"
         return None
 
-    def out_of_line(self):
-        """A job whose place is over, by its limit or because somebody took it, ends: another may begin there now."""
-        if self.config.get("line"):
-            for a in list(self.attempts.values()):
-                if a.state == "running" and not line.Place(a.at).kept and a.begun and not a.end and not (a.at / "end.json").exists():
-                    record.stop(a.at, "limit")
-
     def standing(self):
         """Tells of each job that stands still since when and for what. One that had hardly begun gives up its place: it is over sooner elsewhere."""
         try:
@@ -1219,7 +1211,6 @@ class Runner:
                     self.news.set()
                 self.now = now
                 self.standing()
-                self.out_of_line()
             self.ballast()
             looks += 1
             time.sleep(wire.REPORT_S / 3)
