@@ -428,7 +428,7 @@ def state(session, op, lease_s=None, seal_s=None):
 
     A loop: {id, parent, depth, type, description, state, role: "work" (held in a turn) | "wait" (its turn is over, work of
     its own goes on) | "idle", last_row, on_disk, transcript, calls, unread, workflow?}. `unread`: what the loop was
-    given and has not read, with its text."""
+    given and has not read, with its text. `scripts`: the code tool's that stand open and end with the process (move-rest.tsx)."""
     body = {"move": op}
     if lease_s is not None:
         body["leaseMs"] = int(lease_s * 1000)
@@ -551,6 +551,8 @@ def _shown(session, op, answer):
                 "role": {"held": "work", "waiting": "wait", "idle": "idle"}.get(v["state"], "work"),
                 "calls": v.get("calls") or [], "unread": v.get("unread") or [], "transcript": path,
                 "last_row": v.get("lastRow"), "named": v.get("lastRow")}
+        if v.get("scripts"):
+            loop["scripts"] = v["scripts"]
         if v.get("workflow"):
             loop["workflow"] = v["workflow"]
         if path is None:

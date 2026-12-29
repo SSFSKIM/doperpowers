@@ -4,7 +4,7 @@ import { movingRefusal, requestOver } from '../../hooks/mods/move'
 import { PARKED } from '../../hooks/mods/move-gate'
 import type { Plan, Revival } from '../../hooks/mods/move-gate'
 import { NOT_REPORTED, SCRIPT_REQUESTS, ended, notRun } from '../../hooks/mods/move-rest'
-import { loopOf, moving, wordsOf, writeList } from '../../hooks/mods/move-state'
+import { loopOf, moving, owners, wordsOf, writeList } from '../../hooks/mods/move-state'
 import { state } from '../../hooks/mods/bridge-state'
 import { HOME, OP, SID, gateFile, markerFile, moveHarness } from './move-harness'
 
@@ -200,20 +200,15 @@ describe('coming to rest', () => {
     const h = moveHarness()
     await h.start()
     await h.turn(A, 'work')
-    h.answers.set(A, 'a step')
-    await h.pass(100)
-    // Its command ends in the hold, and the call answers without what it printed.
-    await h.turn(A, 'go on')
     requestOver(A)
+    // Its command ends in the hold, and the call answers without what it printed.
     const exec = await h.call(EXEC, { agentId: A })
     const before = h.requests.length
     expect((await h.op('move-rest', { ...REST, limitMs: 600_000 })).result?.waitsFor).toMatchObject([{ id: A, state: 'calls' }])
     await exec.end(open)
-    const state = async () => (await h.op('move-state')).result as { isAtRest: boolean; waitsFor: { id: string }[] }
+    const state = async () => (await h.op('move-state')).result as { isAtRest: boolean; loops: { id: string; scripts?: string[] }[] }
     expect((await state()).isAtRest).toBe(false)
-    h.answers.set(A, 'waits')
-    await h.turn(A, 'the next request')
-    requestOver(A)
+    await h.step(A)
     expect(h.requests.length).toBe(before + 1)
     // Nothing else begins; the rest of the script is brought.
     expect((await h.call('Read', { agentId: A })).outcome.result).toEqual({ deny: notRun('bee') })
@@ -222,13 +217,15 @@ describe('coming to rest', () => {
     expect(wait.isRunning()).toBe(true)
     await wait.end(over)
     expect(wait.outcome.result).toEqual(over)
-    await h.turn(A, 'one more')
+    await h.step(A)
     expect(h.requests.length).toBe(before + 1)
     expect((await h.call(WAIT, { agentId: A, input: { cell_id: 'C-1' } })).outcome.result).toEqual({ deny: notRun('bee') })
-    expect((await state()).isAtRest).toBe(true)
+    const rest = await state()
+    expect(rest.isAtRest).toBe(true)
+    expect(rest.loops.flatMap((l) => l.scripts ?? [])).toEqual([])
   })
 
-  test('a loop that never asks for the rest of its script is held after a few requests', async () => {
+  test('a loop that never asks for the rest of its script is held after a few requests, and the script is named', async () => {
     const h = moveHarness()
     await h.start()
     await h.turn(A, 'work')
@@ -237,16 +234,46 @@ describe('coming to rest', () => {
     await h.op('move-rest', { ...REST, leaseMs: 600_000, limitMs: 600_000 })
     await exec.end({ text: 'Script running with cell ID C-1\n' })
     const before = h.requests.length
-    for (let i = 0; i < 6; i++) {
-      h.answers.set(A, 'something else')
-      await h.turn(A, 'on')
-      await h.pass(200)
+    for (let i = 0; i < SCRIPT_REQUESTS + 2; i++) {
+      await h.step(A)
     }
     expect(h.requests.length - before).toBe(SCRIPT_REQUESTS)
-    expect((await h.op('move-state')).result?.isAtRest).toBe(true)
-    // The next hold counts anew.
+    const rest = await h.op('move-state')
+    expect(rest.result?.isAtRest).toBe(true)
+    expect(rest.result?.loops).toMatchObject([{ id: 'main' }, { id: A, scripts: ['C-1'] }])
+    // The code tool ends an agent's scripts with its run.
     await h.op('move-release')
+    h.answers.set(A, 'done')
     await h.pass(200)
+    expect(loopOf(A).scripts.size).toBe(0)
+  })
+
+  test("main's script outlives its turn, unless that was cut short", async () => {
+    const h = moveHarness()
+    await h.start()
+    for (const isAborted of [false, true]) {
+      await h.turn(undefined, 'go')
+      requestOver(undefined)
+      const exec = await h.call('mcp__astra-code__exec')
+      await exec.end({ text: 'Script running with cell ID C-1\n' })
+      await h.raise('turn.complete', { turnId: loopOf(undefined).turnId as string, isAborted }, () => ({ text: '' }))
+      expect([...loopOf(undefined).scripts]).toEqual(isAborted ? [] : ['C-1'])
+    }
+  })
+
+  test('whose a command is outlives a module loaded again: the end of one a script started is owed to its loop', async () => {
+    const one = moveHarness()
+    await one.start()
+    await one.turn(A, 'work')
+    requestOver(A)
+    const nested = await one.call('Bash', { agentId: A, origin: 'astra-code', id: 'toolu_plugin_agent_1', input: { command: 'make' } })
+    await nested.end({ text: 'Command running in background with ID: b77.', result: { backgroundTaskId: 'b77' } })
+    await one.settle()
+    owners.clear()
+    const two = moveHarness({ state: one.state, files: Object.fromEntries(one.files) })
+    await two.turn(A, 'more')
+    await two.append('queue', '<task-notification>\n<task-id>b77</task-id>\n<status>completed</status>\n</task-notification>')
+    expect((await two.op('move-rest', REST)).result?.unread).toMatchObject([{ loop: A, kind: 'notice', from: 'b77' }])
   })
 
   test('a loop that is owed something is waited for up to its next request, which may take it in', async () => {

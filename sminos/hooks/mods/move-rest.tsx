@@ -20,7 +20,7 @@ import type { Caught, Loop, MoveCall, MoveState, Owed, Rest } from './move-state
  * where a script has run past its time, as a rule just as its command ended, and gives the rest at the next `wait`. The script is
  * this process's, and what it has not given yet, its commands' output with it, would end with the process. So its loop may make a
  * request, and that call: every other is answered `NOT_RUN`, one of the script's own too, which ends it. After `SCRIPT_REQUESTS` of
- * them the loop is held as any other.
+ * them the loop is held as any other, and the answer names what stands open (`scripts`): the move tells the loop that it ended.
  *
  * The hold is a lease: the mover renews it with each look, and one it stops renewing lets go. The look that finds the
  * session at rest may seal the hold for as long as a stop may take.
@@ -321,6 +321,8 @@ export type LoopView = {
   description?: string
   workflow?: string
   lastRow?: string
+  /** The scripts that would end with the process, by their cells' ids: said at rest, once no request is made for them any more. */
+  scripts?: string[]
   calls: { id: string; tool: string; what: string; begun: boolean; since?: number }[]
   unread: { kind: string; text: string; from?: string }[]
 }
@@ -368,6 +370,7 @@ export function viewLoops(listed: readonly Pick<AgentInfo, 'id' | 'status' | 'pa
       ...(description !== undefined && { description }),
       ...(loop?.workflow !== undefined && { workflow: loop.workflow }),
       ...(loop?.lastRow !== undefined && { lastRow: loop.lastRow }),
+      ...(loop !== undefined && loop.scripts.size > 0 && { scripts: [...loop.scripts] }),
       calls,
       unread,
     })

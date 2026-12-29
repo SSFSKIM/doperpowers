@@ -4,7 +4,7 @@ import type { MoveKept } from '../../types/sminos'
 import { PLUGIN } from './ask'
 import { state } from './bridge-state'
 import type { Answer, Command } from './bridge-state'
-import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
+import { MAIN, caughtFile, errorText, homeOf, loopName, loopOf, moving, owners, ownersKept, owns, readList, schedules, textOf, waitForWord, wakeAll } from './move-state'
 import type { Caught, MoveCall, Rest } from './move-state'
 import { NOTIFICATION, NOT_REPORTED, STALL_MS, answered, clearCalls, cutWaiting, fileCaught, firstHeld, hold, inTurn, isEvent, isHand, isRest, letGo, limitOf, mayFinish, notRun, owe, rowReadies, rowShows, scriptStands, viewLoops } from './move-rest'
 import { GATED, ORPHAN, gateNow, gateStand, giveLeft, gating, goesOn, isHeld, isShut, isToCome, isWaitWord, keepCaught, knowGate, lookAtGate, mainOver, mainShut, rewordEnd, rewordOrphan, sessionIs, shutReason, takeReport, tellFinished, tookIn } from './move-gate'
@@ -45,6 +45,7 @@ async function known($: EngineInterface) {
   }
   if (!isAdopted) {
     const kept = await $.state.get(KEPT).then((r) => r.value, () => null)
+    await ownersKept($)
     if (!isAdopted) {
       isAdopted = true
       if (kept !== null && kept !== undefined && moving.rest === undefined) {
@@ -212,7 +213,7 @@ export function registerMoveCalls(on: On) {
         if ('deny' in first) {
           return { deny: first.deny }
         }
-        taskStarted(e.agentId, first.result)
+        taskStarted($, e.agentId, first.result)
         scriptStands(loop, e as { tool: string; cell_id?: unknown }, first.result)
         return first.result
       } finally {
@@ -348,6 +349,10 @@ export function registerMove(on: On) {
       return await next(e)
     } finally {
       const loop = loopOf(e.agentId)
+      // The code tool ends its scripts with an agent's run, and with a turn of main's that was cut short.
+      if (e.agentId !== undefined || e.isAborted) {
+        loop.scripts.clear()
+      }
       if (loop.turnId === e.turnId) {
         loop.phase = 'idle'
         loop.heldAt = undefined
@@ -556,11 +561,11 @@ function noteQueued(text: string, said = text) {
   owe(loopOf(owner === MAIN ? undefined : owner), { kind: isEvent(text) ? 'event' : 'notice', mark: `<task-id>${id}</task-id>`, text: said, from: id })
 }
 
-function taskStarted(agentId: string | undefined, result: { result?: unknown }) {
+function taskStarted($: EngineInterface, agentId: string | undefined, result: { result?: unknown }) {
   const r = result.result as { backgroundTaskId?: unknown; taskId?: unknown } | null | undefined
   const id = typeof r === 'object' && r !== null ? (r.backgroundTaskId ?? r.taskId) : undefined
   if (typeof id === 'string') {
-    owners.set(id, loopName(agentId))
+    owns($, id, loopName(agentId))
   }
 }
 

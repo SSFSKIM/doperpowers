@@ -115,6 +115,13 @@ class Compose(Home):
         self.assertTrue(main["go"])
         self.assertIn('"the server" (b9) may still run on ay, as one of the processes that nothing here follows (pid 9)', main["text"])
 
+    def test_a_script_that_ended_with_the_process_is_said_to_its_loop(self):
+        gate, agents, _ = self.composed([{**MAIN, "scripts": ["C-9"]}, loop("d", scripts=["C-1"])])
+        self.assertIn("your script with cell ID C-1 had not ended, and ended with the old process", agents["d"]["text"])
+        self.assertNotIn("C-9", agents["d"]["text"])
+        self.assertIn("C-9", gate["main"]["text"])
+        self.assertFalse(gate["main"]["go"])
+
     def test_a_command_whose_agent_had_finished_is_mains(self):
         gate, _, _ = self.composed([MAIN], commands=[COMMAND])
         self.assertEqual(gate["commands"][0]["loop"], "main")

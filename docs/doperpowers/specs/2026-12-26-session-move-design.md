@@ -127,7 +127,8 @@ such a moment), it asks the session's bridge to come to rest:
 4. What a loop was given and has not read (a message, a child's report, the end of a command) is named to the mover and given at B. Only a row of the loop's says that it has read something: the engine takes
    things out of its queue well before the row that brings them. So a loop that is owed something and still makes its request up is waited for until it stands there.
    A script of Astra's code tool that a call left open is owed too, and is the process's alone: as a rule its command is over and its output comes with the next `wait` (*measured*: any foreground command of
-   more than 30 s). So its loop may ask for that, three requests at most, and nothing else is run for it meanwhile.
+   more than 30 s). So its loop may ask for that, three requests at most, and nothing else is run for it meanwhile. One that is
+   open still ends with the process, and its loop is told so: undoing the move instead would let a script its model never asks for again keep a session where it is for good.
 5. The sealed answer is the one word on how the session stood, and it is true or it does not count: once the process is frozen, any row that says or brings something and lies on disk after the one the answer
    names for its loop means that it is let run and sealed again, three times at most; then the move is undone, and says which loop kept it.
 
