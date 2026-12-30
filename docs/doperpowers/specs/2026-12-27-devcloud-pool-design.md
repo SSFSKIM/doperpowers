@@ -483,7 +483,8 @@ ten started at once, and the mean wait was five minutes.
 1. Not met as written: 747 of 13,100 jobs could have ended sooner in room that stood free, on the last day 118 of 3,100. Nearly all come from a wrong guess of how long the
    job before would run, a few from a choice that was wrong when it was made. Better guesses are worth more here than a better rule.
 2. Met in ordinary use. While the account was closed, the session that keeps Palladion's machines again told others where to run.
-3. Open until the bill of a whole day is read.
+3. Met: for the machines the pool made, the bill of 27 December has $87.51 for processors, memory and disks, the report $88.28 (0.9% more). Of the
+   network the report gives an upper bound: on 29 December the machines' own count was within a tenth of what the bill has, at about 1.6 times its cost.
 4. Met for the machines the pool made, until the account was closed and nothing was let go any more. Of the GPU machines the stop after idle minutes has still to be seen.
    Machines whose idle time was long had a forgotten connection on them (a loop in some
    session waiting for a file that would never come), which counts as somebody working there.
