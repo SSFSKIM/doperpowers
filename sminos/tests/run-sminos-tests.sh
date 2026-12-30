@@ -7321,7 +7321,7 @@ assert_rc 0 "$RC" "the owner sets h1 read-only"
 assert_contains "$OUT" "read-only: yes" "and the policy says so"
 RESUMES_C="$(grep -c -- "--resume $C" "$MD/h1/stub/log/calls.log" || true)"
 CLAUDE_CODE_SESSION_ID="$B" run env "${H2[@]}" "$SMINOS" say "@a @c from h2 while h1 is read-only"
-assert_contains "$OUT" "c: written here, on its way to h1" "b's say to a and to the stopped seat c is for h1 to deliver"
+assert_contains "$OUT" "c: recorded (on h1)" "b's say to a and to the stopped seat c is for h1 to deliver"
 run env "${H2[@]}" "$SMINOS" daemon tick
 run env "${H1[@]}" "$SMINOS" daemon tick
 assert_contains "$OUT" "delivered 0" "h1 delivers none of it"
