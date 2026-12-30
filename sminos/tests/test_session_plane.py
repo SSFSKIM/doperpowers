@@ -2770,6 +2770,15 @@ class Desk(unittest.TestCase):
         self.assertIsNone(self.bridges.capabilities(self.sid))
         self.assertEqual(p.presence_of(self.sid, self.now), {"record": None, "bridge": True})
 
+    def test_remote_dismiss_is_the_uplinks_offer_not_a_mod_control(self):
+        self.fake.capabilities = dict(CAPS, controls={"decide.dismiss": {"available": True}})
+        self.fake.start_bridge()
+        self.assertTrue(self.probed(lambda: self.bridges.known(self.sid)))
+        p = plane.Plane("testhost", lambda: None, self.bridges)
+        controls = p.presence_of(self.sid, self.now)["capabilities"]["controls"]
+        self.assertEqual(controls.get("rpc.dismiss"), {"available": True})
+        self.assertNotIn("rpc.dismiss", self.bridges.capabilities(self.sid)["controls"])
+
     def test_a_probe_keeps_the_launch_and_rl10s_presence_carries_it(self):
         """O12 M7: the child's status names its process's launch; the probe
         keeps it, a cut-over machine's presence carries it beside `bridge`
