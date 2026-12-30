@@ -225,14 +225,6 @@ class Cut(type("Rig", (test_arrival.Arrival,), OWN)):
             self.deliver()
         self.assertEqual((self.texts(), self.owed_to(self.sid) != []), ([], True))
 
-    def test_one_that_cannot_be_noted_is_not_made(self):
-        self.event("m")
-        with mock.patch.object(A.Handover, "note", side_effect=OSError(28, "no space")):
-            self.deliver()
-        self.assertEqual((self.texts(), self.owed_to(self.sid) != []), ([], True))
-        self.settle()
-        self.assertOnce(["m"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -456,7 +456,7 @@ def refusal(led, peer, now, mine=None):
 class Handover:
     """`with Handover(...) as h: h.ack = send_frame(...)`: a peer frame's write to an inbox, held back
     (Unread) or noted in the session's ledger. Under the ledger's lock, so pushes to one session are handed over one
-    after the other. Nothing of its own that fails stops a push, but for a mark that cannot be kept."""
+    after the other. Nothing of its own that fails stops a push."""
 
     def __init__(self, session, peer, project, events, text, thread=None, sender="", home=None):
         self.home = home   # the project whose delivery record holds the events; None: none to mark
@@ -513,14 +513,14 @@ class Handover:
         """That this hand-over is about to be made, kept before the write, both durably: the ledger's entry, then the
         delivery record's mark (a batch's first event holds the rest of it back). In that order, since the mark with
         no entry reads as a push that nothing can look for. One that cannot be marked is not made: interrupted, it
-        would be made twice, or taken for made."""
+        would be made twice."""
         if not self.watched or self.home is None:
             return
         try:
             if self.led is not None:
                 self.note(done=False)
-        except Exception as err:  # noqa: BLE001
-            raise S.SendFailed("before", "its hand-over could not be noted: %r" % (err,)) from None
+        except Exception as e:  # noqa: BLE001 — a ledger that cannot be kept holds no message; the mark stops a second
+            S.daemon_log("arrival: a push to %s could not be opened: %r" % (self.session, e))
         e = self.events[0]
         try:
             S.delivered_handoff(self.home, self.thread or self.session, S.position(e), e["seq"])
