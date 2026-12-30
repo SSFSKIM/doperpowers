@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+from xml.parsers.expat import ExpatError
 
 import sminos
 import sminos_daemon as daemon
@@ -119,7 +120,7 @@ def changes(path, raw, plan):
         return None
     target = path.resolve()
     plan.append(f"Update {path}" + (f" (through to {target})" if target != path else "") + ":")
-    text = raw.decode() if raw is not None else "{\n}\n"
+    text = raw.decode() if raw is not None else "{}"
     if add_hooks:
         plan.append(f'  Set env.{HOOKS} to "1".')
         # Insert within env rather than serializing the other variables.
@@ -130,6 +131,8 @@ def changes(path, raw, plan):
     if add_order:
         plan.append("  Put " + ", ".join(ORDER) + " first in prependPlugins, keeping the other entries.")
         text = put(text, "prependPlugins", json.dumps(wanted))
+    if raw is None:
+        text = json.dumps(json.loads(text), indent=2) + "\n"
     return text.encode()
 
 
@@ -162,24 +165,55 @@ def answers():
         return False
 
 
-def current(path, mac, python, cli):
-    """A changed terminal PATH or gateway environment isn't a reason to replace
-    a working service (the next terminal may not even have the route)."""
+def installed(path, mac, python, cli):
+    """(current, previous environment). A repair should not drop a route
+    or machine name just because it isn't set in this particular shell."""
     data = read(path)
-    if not data or stat.S_IMODE(path.stat().st_mode) != 0o600:
-        return False
+    if not data:
+        return False, None
+    private = stat.S_IMODE(path.stat().st_mode) == 0o600
     if mac:
         try:
             plist = plistlib.loads(data)
-            return (plist.get("ProgramArguments") == [python, cli, "daemon", "run"]
-                    and plist.get("EnvironmentVariables", {}).get("SMINOS_HOME") == sminos.root()
-                    and plist.get("Label") == daemon.LABEL and plist.get("KeepAlive"))
-        except (ValueError, AttributeError, plistlib.InvalidFileException):
-            return False
-    lines = data.splitlines()
-    command = "ExecStart=%s %s daemon run" % (daemon.unit_word(python), daemon.unit_word(cli, argument=True))
-    root = "Environment=" + daemon.unit_word("SMINOS_HOME=" + sminos.root())
-    return command.encode() in lines and root.encode() in lines and b"WantedBy=default.target" in lines
+        except (ValueError, ExpatError, plistlib.InvalidFileException):
+            return False, None  # interrupted older in-place installer
+        env = plist.get("EnvironmentVariables") if isinstance(plist, dict) else None
+        if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
+            return False, None
+        correct = (plist.get("ProgramArguments") == [python, cli, "daemon", "run"]
+                   and plist.get("Label") == daemon.LABEL and plist.get("KeepAlive"))
+    else:
+        lines = data.splitlines()
+        command = "ExecStart=%s %s daemon run" % (daemon.unit_word(python), daemon.unit_word(cli, argument=True))
+        correct = command.encode() in lines and b"WantedBy=default.target" in lines
+        env = {}
+        for line in lines:
+            if line.startswith(b"Environment="):
+                # unit_word emits a single JSON-compatible quoted string with
+                # percent specifiers doubled. Don't guess at other unit syntax.
+                word = line[len(b"Environment="):]
+                try:
+                    value = json.loads(word, strict=False).replace("%%", "%")
+                    if daemon.unit_word(value).encode() != word:
+                        raise ValueError
+                    key, value = value.split("=", 1)
+                except (ValueError, AttributeError):
+                    fail(f"cannot preserve the environment in {path}; run sminos daemon install with the original environment first.")
+                env[key] = value
+    same = env.get("SMINOS_HOME") == sminos.root()
+    return private and correct and same, env if same and env.get("PATH") else None
+
+
+def launchd_stale(info, python, cli):
+    """A manual daemon install can leave a previous program loaded.
+    Inspect only launchctl print's arguments, never display its environment."""
+    if not info:
+        return False
+    lines = [line.strip() for line in info.splitlines()]
+    if b"arguments = {" not in lines:
+        return False
+    at = lines.index(b"arguments = {") + 1
+    return lines[at:at + 2] != [os.fsencode(python), os.fsencode(cli)]
 
 
 def setup(yes):
@@ -206,15 +240,20 @@ def setup(yes):
 
     mac = daemon.service() == "launchd"
     service = Path(daemon.plist_path() if mac else daemon.unit_path())
-    install = not current(service, mac, python, daemon.installed_cli())
+    cli = daemon.installed_cli()
+    current, environment = installed(service, mac, python, cli)
+    install = not current
     if mac:
-        loaded = manager("launchctl", "print", JOB) is not None
+        info = manager("launchctl", "print", JOB)
+        loaded = info is not None
+        stale = launchd_stale(info, python, cli)
         enabled, linger = True, True
     else:
         loaded = manager("systemctl", "--user", "is-active", UNIT) is not None
+        stale = loaded and manager("systemctl", "--user", "show", UNIT, "-p", "NeedDaemonReload", "--value") == b"yes"
         enabled = manager("systemctl", "--user", "is-enabled", UNIT) == b"enabled"
         linger = manager("loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value") == b"yes"
-    start = install or not loaded or not answers()
+    start = install or stale or not loaded or not answers()
     if install:
         plan.append(f"Write {service} for Python {python} (private; may include gateway credentials).")
     if start or not enabled:
@@ -250,14 +289,16 @@ def setup(yes):
 
     # Unload before replacing: a retry after an interruption must never
     # mistake an old loaded definition for the newly written file.
+    if start:
+        os.makedirs(sminos.root(), mode=0o700, exist_ok=True)  # managers open daemon.out before exec
+    if loaded and (install or (mac and stale)):
+        if mac:
+            manager("launchctl", "bootout", JOB, required=True)
+        else:
+            manager("systemctl", "--user", "stop", UNIT, required=True)
+        loaded = False
     if install:
-        if loaded:
-            if mac:
-                manager("launchctl", "bootout", JOB, required=True)
-            else:
-                manager("systemctl", "--user", "stop", UNIT, required=True)
-            loaded = False
-        daemon.cmd_install(None, quiet=True)
+        daemon.cmd_install(None, quiet=True, environment=environment)
     if mac and start:
         if loaded:
             manager("launchctl", "kickstart", "-k", JOB, required=True)

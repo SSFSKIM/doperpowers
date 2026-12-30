@@ -141,8 +141,9 @@ shared log, optional lead, and machine pool.
                    # --hub: the project syncs through the desk hub of this machine's org, never git
     sminos setup    [--yes]                              # enable function hooks and start this user's daemon
                    Review the changes and confirm once; --yes accepts them without a terminal.
-                   Undo: restore the two settings.json keys from the backup (or remove new entries)
-                   and remove sminos-python beside it. On macOS run
+                   Undo: in settings.json restore env.CLAUDE_CODE_ENABLE_FUNCTION_HOOKS and
+                   prependPlugins from the backup (or remove new entries); remove sminos-python
+                   beside it. On macOS run
                    launchctl bootout gui/$(id -u)/com.doperpowers.sminos-daemon
                    and remove ~/Library/LaunchAgents/com.doperpowers.sminos-daemon.plist.
                    On Linux run systemctl --user disable --now sminos-daemon.service,

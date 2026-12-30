@@ -27,7 +27,10 @@ MANAGER = r"""#!/bin/sh
 echo private-do-not-display >&2
 cd "$HOME" || exit 1
 case "$*" in
-  print*|*is-active*) test -f running; exit ;;
+  print*) if test -f stale; then printf '  arguments = {\n    /gone/python\n    /old/sminos.py\n    daemon\n    run\n  }\n'; fi
+          test -f running; exit ;;
+  *is-active*) test -f running; exit ;;
+  *NeedDaemonReload*) if test -f stale; then echo yes; else echo no; fi; exit ;;
   *is-enabled*) test -f enabled && echo enabled; exit ;;
   *show-user*) if test -f linger; then echo yes; else echo no; fi; exit ;;
 esac
@@ -36,6 +39,7 @@ case "$*" in
   *enable-linger*) test ! -f denied || exit 1; : > linger ;;
   *daemon-reload*) test ! -f interrupted || exit 1 ;;
   *enable\ --now*) : > enabled; : > running ;;
+  *" stop "*) /bin/rm -f running ;;
   bootout*) /bin/rm -f running; : > busy ;;
   bootstrap*) if test -f busy; then /bin/rm busy; exit 5; fi; : > running ;;
   *restart*|kickstart*) : > running ;;
@@ -201,7 +205,8 @@ class Setup(unittest.TestCase):
         self.env.update(SMINOS_SERVICE="launchd")
         self.responder()
         self.plist.parent.mkdir(parents=True)
-        self.plist.write_text("partial")
+        self.plist.write_text("<?xml version='1.0'?><plist><dict>")
+        self.plist.chmod(0o600)
         (self.home / "running").touch()
         (self.bin / "python3").unlink()
         (self.bin / "python3").write_text("#!/bin/sh\nexit 1\n")
@@ -217,6 +222,58 @@ class Setup(unittest.TestCase):
         for cli in (CLI, SCRIPTS / "sminos"):
             self.assertIn("sminos", self.call("help", cli=cli))
         self.assertIn("nothing to do", self.call("setup").lower())
+
+    def test_service_repair_keeps_its_existing_environment(self):
+        self.responder()
+        route = self.home / "gateway.json"
+        route.write_text(json.dumps({"env": {"ROUTE": ""}}))
+        self.env.update(CLODEX_SETTINGS=str(route), ROUTE=SECRET + ' "/$xyz%\\\n')
+        self.call("setup", "--yes")
+        before = [line for line in self.unit.read_bytes().splitlines() if line.startswith(b"Environment=")]
+        self.assertIn(SECRET.encode(), b"".join(before))
+        self.unit.write_bytes(self.unit.read_bytes().replace(b"ExecStart=", b"ExecStart=/gone/python "))
+        del self.env["ROUTE"]
+        self.call("setup", "--yes")
+        self.assertNotIn("/gone/python", self.unit.read_text())
+        self.assertEqual(before, [line for line in self.unit.read_bytes().splitlines() if line.startswith(b"Environment=")])
+        self.env.update(SMINOS_SERVICE="launchd", DAEMON_HOST="old-machine")
+        self.call("setup", "--yes")
+        del self.env["DAEMON_HOST"]
+        old = plistlib.loads(self.plist.read_bytes())
+        old["ProgramArguments"][1] = "/gone/sminos.py"
+        self.plist.write_bytes(plistlib.dumps(old))
+        self.call("setup", "--yes")
+        self.assertEqual(plistlib.loads(self.plist.read_bytes())["EnvironmentVariables"], old["EnvironmentVariables"])
+
+    def test_systemd_file_updated_but_still_running_previous_service(self):
+        self.responder()
+        self.call("setup", "--yes")
+        (self.home / "stale").touch()
+        self.changes.unlink()
+        self.call("setup", "--yes")
+        self.assertTrue(self.changes.exists(), "the manager still uses the old definition")
+        self.assertIn("daemon-reload", self.changes.read_text())
+        self.assertIn("restart", self.changes.read_text())
+
+    def test_launchd_file_updated_but_still_running_previous_service(self):
+        self.env.update(SMINOS_SERVICE="launchd")
+        self.responder()
+        self.call("setup", "--yes")
+        (self.home / "stale").touch()
+        self.changes.unlink()
+        self.call("setup", "--yes")
+        self.assertTrue(self.changes.exists(), "the manager still uses the old definition")
+        self.assertIn("bootout", self.changes.read_text())
+        self.assertIn("bootstrap", self.changes.read_text())
+
+    def test_log_directory_missing_after_restoring_a_service_file(self):
+        self.call("daemon", "install")
+        state = self.home / "state"
+        state.rename(self.home / "saved")
+        (self.home / "interrupted").touch()
+        self.assertIn("daemon-reload", self.call("setup", "--yes", ok=False))
+        self.assertTrue(state.is_dir())
+        self.assertEqual(state.stat().st_mode & 0o777, 0o700)
 
     def test_no_python_explains_install_without_changing_anything(self):
         (self.bin / "python3").unlink()

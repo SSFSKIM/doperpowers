@@ -3701,12 +3701,14 @@ def interpreter():
     return sys.executable
 
 
-def cmd_install(_a, *, quiet=False):
-    """Write the machine's service. Only setup loads it."""
+def cmd_install(_a, *, quiet=False, environment=None):
+    """Write the machine's service. Only setup loads it; on repair it
+    carries forward the service's route, PATH and other settings."""
+    env = environment or service_env()
     if service() == "systemd":
-        install_systemd(quiet)
+        install_systemd(quiet, env)
     else:
-        install_launchd(quiet)
+        install_launchd(quiet, env)
 
 
 def install_file(path, data, mode=0o600):
@@ -3724,11 +3726,11 @@ def install_file(path, data, mode=0o600):
             os.unlink(tmp)
 
 
-def install_launchd(quiet):
+def install_launchd(quiet, env):
     with open(PLIST_TEMPLATE) as f:
         text = f.read()
     entries = "\n".join("    <key>%s</key><string>%s</string>" % (escape(k), escape(v))
-                        for k, v in sorted(service_env().items()))
+                        for k, v in sorted(env.items()))
     python, cli = interpreter(), installed_cli()
     for key, value in (("LABEL", escape(LABEL)), ("PYTHON", escape(python)), ("SMINOS_CLI", escape(cli)),
                        ("ENV", entries), ("LOG", escape(os.path.join(sminos.root(), "daemon.out")))):
@@ -3757,7 +3759,7 @@ def unit_word(value, argument=False):
     return '"%s"' % value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("%", "%%")
 
 
-def install_systemd(quiet):
+def install_systemd(quiet, env):
     """The systemd user unit, under the launchd agent's contract: the stable
     CLI, the same environment, a 0600 file, the output in daemon.out."""
     if "\n" in sminos.root() or "\r" in sminos.root():
@@ -3766,7 +3768,7 @@ def install_systemd(quiet):
     with open(UNIT_TEMPLATE) as f:
         text = f.read()
     log = os.path.abspath(os.path.join(sminos.root(), "daemon.out"))
-    entries = "\n".join("Environment=%s" % unit_word("%s=%s" % (k, v)) for k, v in sorted(service_env().items()))
+    entries = "\n".join("Environment=%s" % unit_word("%s=%s" % (k, v)) for k, v in sorted(env.items()))
     python, cli = interpreter(), installed_cli()
     for key, value in (("PYTHON", unit_word(python)), ("SMINOS_CLI", unit_word(cli, argument=True)),
                        ("ENV", entries), ("LOG", log.replace("%", "%%"))):
