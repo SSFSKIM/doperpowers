@@ -65,7 +65,9 @@ class Setup(unittest.TestCase):
         for name in ("launchctl", "systemctl", "loginctl"):
             (b / name).write_text(MANAGER)
             (b / name).chmod(0o700)
-        for name in ("bash", "dirname", "readlink"):
+        # A clean Mac uses Apple's Bash 3.2, not a newer one from Homebrew.
+        (b / "bash").symlink_to("/bin/bash")
+        for name in ("dirname", "readlink"):
             (b / name).symlink_to(shutil.which(name))
         (b / "python3").symlink_to(sys.executable)
         self.policy = h / "managed-settings.json"

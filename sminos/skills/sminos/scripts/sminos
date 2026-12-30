@@ -21,18 +21,26 @@ if [[ ${1:-} != setup ]]; then
   fi
 else
   # A PATH can lead with an old Python and have a good one farther down.
-  while IFS= read -r candidate <&3; do
-    [[ -x $candidate && ! -d $candidate ]] && ! stub "$candidate" || continue
-    if "$candidate" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
-      exec "$candidate" -B "$cli" "$@" 3<&-
-    fi
-  done 3< <(
+  # Apple's Bash 3.2 rejects the fd-3 process substitution here. Read
+  # the paths first; exec outside the loop so setup keeps the terminal.
+  candidates=$(
     printf '%s\n' "$python"
     type -ap python3 python3.{15..10} 2>/dev/null
     if [[ $OSTYPE == darwin* && :$PATH: == *:/usr/bin:* ]]; then
       printf '%s\n' /opt/homebrew/bin/python3 /usr/local/bin/python3
     fi
   )
+  python=
+  while IFS= read -r candidate; do
+    [[ -x $candidate && ! -d $candidate ]] && ! stub "$candidate" || continue
+    if "$candidate" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+      python=$candidate
+      break
+    fi
+  done <<< "$candidates"
+  if [[ -n $python ]]; then
+    exec "$python" -B "$cli" "$@"
+  fi
 fi
 if [[ $OSTYPE == darwin* ]]; then
   echo 'sminos needs Python 3.10 or newer. Run brew install python, or install Python 3 from python.org, then rerun sminos setup.' >&2
