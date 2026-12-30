@@ -44,6 +44,7 @@ sys.path.insert(0, str(HERE))
 
 import endpoint_standin  # noqa: E402
 import sminos  # noqa: E402
+import sminos_audience as audience  # noqa: E402
 import sminos_daemon as daemon  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
 import sminos_marker as marker  # noqa: E402
@@ -53,6 +54,7 @@ import sminos_records as records  # noqa: E402
 import sminos_requests as requests  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_rpc as rpc  # noqa: E402
+import sminos_threads as threads  # noqa: E402
 import sminos_uplink as uplink  # noqa: E402
 import fed_link  # noqa: E402 — a Link on the projection (a standalone feed)
 
@@ -1069,10 +1071,10 @@ class Ownership(Machine):
         self.hub_json()
         self.own = sminos.machine_project("org-1", "testhost")
 
-    def record(self, owners=("@machine",), source="hook", **fields):
-        path = records.record_path(S1)
+    def record(self, owners=("@machine",), source="hook", sid=S1, **fields):
+        path = records.record_path(sid)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        sminos.write_json(path, {"session": S1, "source": source, "origin": {"kind": "terminal"},
+        sminos.write_json(path, {"session": sid, "source": source, "origin": {"kind": "terminal"},
                                  "owners": list(owners), "ownersProof": [], "principal": "@machine", **fields})
 
     def joined(self, project=None, **fields):
@@ -1095,6 +1097,29 @@ class Ownership(Machine):
         path = marker.path_of(S1)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         sminos.write_json(path, {"v": 1, "session": S1, "state": state, "home": 2, "machine": {"name": "other"}})
+
+    def at_home(self, home, ts):
+        """A `joined` of a later stay, as a clock gone back would date it."""
+        path = os.path.join(self.own.home, "log", "testhost.%s.jsonl" % S1)
+        self.append(path, json.dumps({"writer": "testhost/" + S1, "seq": 9, "ts": ts, "kind": "joined", "session": S1,
+                                      "home": home}) + "\n")
+
+    @staticmethod
+    def threaded(*sids):
+        """A thread set aside that had these sessions, the last its current one."""
+        os.makedirs(threads.aside_dir(), exist_ok=True)
+        t = threads.ensure(sids[0], project=None)
+        path = os.path.join(threads.store_dir(), t["thread"] + ".json")
+        rec = read(path)
+        os.unlink(path)
+        sminos.write_json(os.path.join(threads.aside_dir(), t["thread"] + ".json"),
+                          {**rec, "sessions": list(sids), "current": sids[-1],
+                           "ended": {"at": sminos.now(), "reason": "ended", "by": "", "pid": None}})
+
+    @staticmethod
+    def append(path, text):
+        with open(path, "a") as f:
+            f.write(text)
 
     @staticmethod
     def broken(path):
@@ -1146,6 +1171,23 @@ class Ownership(Machine):
              {"standing": "elsewhere", **final}),
             ("back from there", lambda: (self.record(), self.ended(), self.marker("here")),
              {"standing": "ended", "reason": "ended", **final}),
+            ("back from there, the clock behind: the later home decides",
+             lambda: (self.record(), self.ended(), self.at_home(2, "2020-01-01T00:00:00.000Z")),
+             {"standing": "member", **final}),
+            ("put to rest by MAWS, its log not joined again",
+             lambda: (self.record(origin={"kind": "maws"}, released={"at": sminos.now(), "id": "r"}), self.ended()),
+             {"standing": "member", **final, "lane": "B"}),
+            ("the current session of a thread that hasn't ended, not joined yet",
+             lambda: (self.record(), threads.ensure(S1, project=self.own)), {"standing": "member", **final}),
+            ("another session's record in its place", lambda: (self.record(session=S2), self.ended()),
+             {"standing": "ended", "reason": "ended", **none, "record": "unread"}),
+            ("a torn line in its log", lambda: (self.record(), self.ended(), self.append(log(), '{"kind": "joi')),
+             {"standing": "unknown", **final}),
+            ("a log of a project no longer registered",
+             lambda: (self.record(), self.ended(), os.unlink(os.path.join(self.own.home, "project.json"))),
+             {"standing": "unknown", **final}),
+            ("a machine whose name does not read",
+             lambda: (self.record(), self.ended(), self.broken(rl10.identity_path())), {"standing": "unknown", **final}),
             ("a marker that does not read",
              lambda: (self.record(), self.ended(), self.broken(marker.path_of(S1))), {"standing": "unknown", **final}),
         ])
@@ -1183,6 +1225,18 @@ class Ownership(Machine):
             ("no record, and a joined that says who asked, and from where",
              lambda: self.ended(origin=bob["origin"], by_machine="far"),
              {**ended, "record": "none", "named": ["mem-bob"], "machines": ["far"]}),
+            ("final and nobody's, though bound to a member's launch", lambda: (self.record(), bind(), self.ended()),
+             {**ended, "record": "final", "lane": "A", "owners": ["@machine"], "named": [], "machines": [],
+              "bound": True}),
+            ("no record, bound to a launch of this machine nobody claimed",
+             lambda: (records.write_pending("a" * 32, records.default_provenance("launch")), records.bind("a" * 32, S1),
+                      self.ended()), {**ended, "record": "none", "named": [], "machines": [], "bound": True}),
+            ("nobody's now, and the endpoint had resolved another owner",
+             lambda: (self.record(), audience.keep_audience(endpoint_standin.audience_frame(S1, ["mem-bob"])), self.ended()),
+             {**ended, "record": "final", "lane": "A", "owners": ["@machine"], "named": ["mem-bob"], "machines": []}),
+            ("no record, and its thread's earlier session was a member's",
+             lambda: (self.threaded(S2, S1), self.record(["mem-bob"], sid=S2), self.ended()),
+             {**ended, "record": "none", "named": ["mem-bob"], "machines": []}),
             ("a record that does not read", lambda: (self.ended(), self.broken(records.record_path(S1))),
              {**ended, "record": "unread", "named": [], "machines": []}),
         ])
