@@ -82,7 +82,7 @@ due name, nothing else:
   delivery runs between slices.
 - **Nudges.** daemon/nudge touched, or a `nudge` poke: what waits on a
   dependency is passed again (each recipient left owed, its failed pushes
-  still paced), and the replies' and channels' passes run; a poke naming a
+  still paced), and the replies', sheets' and channels' passes run; a poke naming a
   project is that project's turn. A touch no poke of this version
   accounts for is an older copy's: the waiter looks at every writer
   file's stat key (Projection's writer pass).
@@ -112,8 +112,8 @@ what the files say is owed (Loop.backstop): each recipient here the
 delivery index addresses past its settled prefix, each kept refusal not
 reported, each owed restatement (a restate.json holding one), each release
 mark, each open journal, a policy that moved; every thread is swept (stop
-and end marks, a wake's grace and backoff), and the replies' pass reads
-the asks. So an obligation whose fact was lost, or whose deadline nobody
+and end marks, a wake's grace and backoff), the replies' pass reads
+the asks, and the sheets' pass finds outstanding answers. So an obligation whose fact was lost, or whose deadline nobody
 armed, is late by one pass at most, never lost. Its cost grows with what
 is owed: a quiet recipient's look is one stat. And whatever a path left
 undone without counting it (a missed sminos.deferred), each pass gives a
@@ -981,7 +981,7 @@ class Loop:
         self.began = began
         self.threads_owed = None   # every thread
         self.policy_moved()        # seeded: the start's full turns publish what it says
-        self.ask_side("replies", "channels", "duties")
+        self.ask_side("replies", "channels", "sheets", "duties")
         for pid, p in self.known.items():
             if self.D.mirrored(p):
                 self.ask_side(("mirror", pid))   # attached on first sight, and what the remote holds integrated
@@ -1464,7 +1464,7 @@ class Loop:
         for scope in sorted(self.owed):
             if scope[0] == "recipient":
                 self.dirty(scope[1], LOG)
-        self.ask_side("replies", "channels")
+        self.ask_side("replies", "channels", "sheet-nudge")
         self.D.move_starts()   # here, not on the side thread: a session that stands still waits for it, and git may be on that
         self.policy_moved()
         try:
@@ -1561,7 +1561,7 @@ class Loop:
             if p.hub is not None and p.remote:
                 self.ask_side(("archive", pid))   # its due (sminos_archive.due) reads uplink.json alone
         self.threads_owed = None
-        self.ask_side("replies", "channels")
+        self.ask_side("replies", "channels", "sheets")
         self.arrivals.kick()   # a sender's own push (no daemon answered it) opens a ledger too
         self.next_pass = time.time() + self.sweep_every
         self.at(self.next_pass, ("pass",))
@@ -2238,6 +2238,8 @@ class Loop:
             try:
                 if job == "replies":
                     D.reply_pass(D.nudged_at())
+                elif job in ("sheets", "sheet-nudge"):
+                    D.sheet_pass(nudged=job == "sheet-nudge")
                 elif job == "channels":
                     D.channel_pass(channels, all_seats, unclean=unclean, paced=self.channel_paced, failed=heads)
                 elif job == "duties":

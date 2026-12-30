@@ -914,17 +914,13 @@ def mine(st, recipient):
     return [o for o in st["pending"] if same(o["recipient"], recipient) and not held(o) and not sent(o)]
 
 
-def wakes(o):
-    return o["kind"] == "answer" and not o["acrossStop"]
-
-
 def is_answer(o):
     return o["kind"] == "answer"
 
 
 def batches(outs, answers_first=False):
     """What is pending for one recipient as batches (an outcome with no batch is one alone), those that hold an
-    outcome that wakes first, or with `answers_first` those that hold an answer, each group in the order accepted."""
+    answer before dismissals alone. A terminal still puts fresh answers before answers owed across a stop."""
     groups, order = {}, []
     for o in outs:
         b = o.get("batch") or ("\0" + o["key"])
@@ -933,8 +929,13 @@ def batches(outs, answers_first=False):
             order.append(b)
         groups[b].append(o)
     out = [groups[b] for b in order]
-    leads = is_answer if answers_first else wakes
-    return [g for g in out if any(leads(o) for o in g)] + [g for g in out if not any(leads(o) for o in g)]
+
+    def priority(o):
+        if not is_answer(o):
+            return 2
+        return 0 if answers_first or not o["acrossStop"] else 1
+
+    return sorted(out, key=lambda group: min(map(priority, group)))
 
 
 def block(obj):
@@ -1007,10 +1008,9 @@ def envelope_text(outs, filed, recipient, more, where, tz, running):
 
 def envelope(st, recipient, where, tz=None, running=(), answers_first=False):
     """The next envelope for one recipient (I7), packed from what is pending for it, or None: {recipient, keys, text,
-    wakes, more}. `where` is the record's absolute path, which names its texts and images. `answers_first` packs the
-    batches that hold an answer first, and a first batch that has to be cut its answers before its dismissals: what
-    a MAWS-run session's main conversation is given (MAWS's C5, F33), so its envelope names an answer while one is
-    pending, which is what fills MAWS's ring; nothing else asks for it."""
+    wakes, more}. `where` is the record's absolute path, which names its texts and images. The first envelope must
+    name an answer while one is pending, even if its batch is cut: it fills MAWS's ring or opens the idle route.
+    Under MAWS (`answers_first`, C5, F33) all answers have equal priority."""
     outs = mine(st, recipient)
     if not outs:
         return None
@@ -1037,9 +1037,8 @@ def envelope(st, recipient, where, tz=None, running=(), answers_first=False):
                     chosen, text = b, t
                     break
             else:
-                # 3. still not: the batch's outcomes in order while they fit (one always does), its answers first where
-                # they are to lead
-                for o in (sorted(b, key=lambda o: not is_answer(o)) if answers_first else b):
+                # 3. still not: the batch's answers first, then dismissals, while they fit (one always does)
+                for o in sorted(b, key=lambda o: not is_answer(o)):
                     t = fits(chosen + [o], filed)
                     if t is None and chosen:
                         break
@@ -1050,7 +1049,7 @@ def envelope(st, recipient, where, tz=None, running=(), answers_first=False):
     ans = sorted((o for o in chosen if o["kind"] == "answer"), key=lambda o: idnum(o["id"]))
     dis = sorted((o for o in chosen if o["kind"] == "dismiss"), key=lambda o: idnum(o["id"]))
     return {"recipient": recipient, "keys": [o["key"] for o in ans + dis], "text": text,
-            "wakes": any(wakes(o) for o in chosen), "more": len(chosen) < total}
+            "wakes": bool(ans), "more": len(chosen) < total}
 
 
 def ready(st, runner, where, tz=None, running=()):

@@ -1465,6 +1465,127 @@ def tick_all(quiet=False):
     mark_tick()
 
 
+_SHEETS = {}   # root → (last door hint, stat keys of records known to owe no answer), side thread alone
+SHEET_WAKE_LIMIT = 3   # launches, including failed launches; one that starts a process spends the whole allowance
+
+
+def sheet_pass(nudged=False):
+    """At daemon start and each sweep, or at a nudge when the answer door moved. A quiet sheet costs only stats
+    after the first look; a sheet with debt is reconsidered even if its files stand still (its process may stop,
+    or a reason the thread cannot be woken may pass). The hint is read before the scan, so a racing put asks again."""
+    sheet = sminos.sibling_module("sminos_sheet")
+    root = sheet.sheet_root()
+    before, quiet = _SHEETS.get(root, (None, {}))
+    hint = _stat_key(sheet.answer_hint())
+    if nudged and hint == before:
+        return
+    clean = {}
+    for storage in sheet._records():
+        try:
+            rec = sheet.record_dir(storage)
+            key = tuple(_stat_key(os.path.join(rec, name)) for name in ("state.json", "inbox.jsonl", sheet.PRESS))
+            if quiet.get(storage) == key:
+                clean[storage] = key
+                continue
+            sid, keys = sheet.owed_answers(storage)
+            if not keys:
+                clean[storage] = key
+            elif isinstance(sid, str) and sminos.UUID_RE.fullmatch(sid):
+                if _wake_sheet(sheet, storage, sid, keys):
+                    clean[storage] = key
+        except (sheet.Busy, sminos.LockBusy, sminos.ResumeRefused, sminos.PassLost):
+            pass   # no longer ours, or another writer: the next pass looks again
+        except Exception as e:  # noqa: BLE001 — one broken sheet must not keep the others asleep
+            sminos.daemon_log("sheet: could not check %s for answers: %s" % (storage[:8], e))
+    _SHEETS[root] = hint, clean
+
+
+def _wake_sheet(sheet, storage, sid, owed):
+    """Like wake_member but without a message to push. Delivery, seat (if any), then wake lock. W2 decides all
+    ordinary refusals and the failure schedule. At W5 recheck the debt under the sheet lock and reserve the wake
+    durably before launching; a crash cannot cause unlimited launches. The mark travels and dies with the record.
+    The same key going from queued to pending, or one of several keys landing, never replenishes the allowance.
+    True when all keys are spent: look again only if the record or queues change."""
+    if sminos.under_move(sid) or sminos.running_now(sid) or sminos.release_module().holding(sid):
+        return False
+    path = os.path.join(sheet.record_dir(storage), ".answer-wakes.json")
+
+    def last():
+        try:
+            mark = sheet._read_regular_json(path)
+        except FileNotFoundError:
+            return {}
+        return mark if mark["keeper"] == sid else {}
+
+    def spent(mark, keys):
+        attempts = mark.get("attempts", {})
+        if mark.get("launched"):
+            return keys <= attempts.keys()
+        return all(attempts.get(k, 0) >= SHEET_WAKE_LIMIT for k in keys)
+
+    if spent(last(), owed):
+        with sheet.Lock(storage):
+            mark = last()
+            if spent(mark, owed):
+                if not mark.get("said"):
+                    sminos.daemon_log("sheet: gave up waking %s for %d undelivered answers; new answers wake it again"
+                                      % (sid[:8], len(owed)))
+                    sminos.write_json(path, dict(mark, said=True), durable=True)
+                return True
+    project = sminos.member_project_strictly(sid)
+    if project is None:
+        return False
+    reservation = None
+
+    def check():
+        nonlocal reservation
+        if sminos.under_move(sid) or sminos.release_module().holding(sid) or not sminos.threads_module().lane_a(sid) \
+                or sminos.latest_membership(sminos.own_membership(project, sid)) != "joined":
+            raise sminos.PassLost()
+        transcript = sminos.transcript_now(sid)
+        if not transcript or sheet.moved_to(transcript) is not None:
+            raise sminos.PassLost()
+        with sheet.Lock(storage):
+            keeper, keys = sheet.owed_answers(storage)
+            if keeper != sid or not keys or sheet.storage_of(sid) != storage:
+                raise sminos.PassLost()
+            mark = last()
+            if mark == reservation:
+                return   # W4's flagless retry is part of this wake
+            if spent(mark, keys):
+                raise sminos.PassLost()
+            previous = mark.get("attempts", {})
+            counts = {k: SHEET_WAKE_LIMIT if mark.get("launched") and k in previous else previous.get(k, 0) + 1
+                      for k in keys}
+            reservation = {"keeper": sid, "attempts": counts, "launched": True}
+            sminos.write_json(path, reservation, durable=True)
+
+    with sminos.words_module().delivery_lock(project, sid):
+        thread = sminos.threads_module().current_record(sid, fresh=True)
+        if thread is None or thread.get("pending"):
+            return False
+        if thread["opened"] == "spawned":
+            seat = sminos.reload_seat(thread["thread"])
+            if seat is None:
+                return False
+            locks = sminos.lock_seat(seat, refusal=sminos.ResumeRefused)
+            try:
+                seat = sminos.reload_seat(thread["thread"])
+                if seat is None or seat["current"] != sid or seat["status"] == "retired":
+                    return False
+                result = sminos.resume_session(seat, locks, quiet=True, due=False, check=check)
+            finally:
+                sminos.unlock(locks)
+        else:
+            result = sminos.wake(thread, sid, check=check)
+        if reservation is not None and not result.live and not result.short:
+            # Only a definite failure returns any allowance. A launch still starting (or a crash) spends it.
+            with sheet.Lock(storage):
+                if last() == reservation:
+                    sminos.write_json(path, dict(reservation, launched=False), durable=True)
+    return False
+
+
 REPLY_PASS_EVERY = 60.0   # seconds: how often the reply pass looks at owed replies when nothing changed (reply_pass)
 _REPLY_FAILED = [""]   # the reply pass's failure as last said (tick_all), said once while it keeps failing
 _REPLIES = {}   # the sminos root → what reply_pass last went by: the store's generation passed and cleaned, the

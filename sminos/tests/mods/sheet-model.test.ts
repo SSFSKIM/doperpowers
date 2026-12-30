@@ -465,6 +465,7 @@ function reads(
       ]),
     ) as ChoiceReads['env'],
     hasRecord: async () => (asked.push('record'), over.record ?? false),
+    fromDisk: async () => (asked.push('disk'), NONE),
     near: async () => (asked.push('near'), over.isNear ?? false),
     source: async () => (asked.push('source'), over.started),
     todayAsks: async () => (asked.push('today asks'), over.today ?? 'none'),
@@ -962,9 +963,9 @@ describe("the terminal's drawing (M5, §8.3)", () => {
   test("the band's line: its four forms, and none with nothing open or owed", async () => {
     expect(bandLine({ open: 3, owed: 0 }, SURFACE, S)).toBe(`3 open questions · http://sheet.localhost:47590/s/${S}`)
     expect(bandLine({ open: 3, owed: 0 }, null, S)).toBe('3 open questions · the page is unreachable: sminos sheet show 5eed0000')
-    expect(bandLine({ open: 3, owed: 2 }, SURFACE, S)).toBe(`3 open questions · http://sheet.localhost:47590/s/${S} · 2 answers go with your next message`)
-    expect(bandLine({ open: 0, owed: 2 }, SURFACE, S)).toBe('2 answers go with your next message')
-    expect(bandLine({ open: 1, owed: 1 }, null, S)).toBe('1 open question · the page is unreachable: sminos sheet show 5eed0000 · 1 answer goes with your next message')
+    expect(bandLine({ open: 3, owed: 2 }, SURFACE, S)).toBe(`3 open questions · http://sheet.localhost:47590/s/${S} · 2 answers awaiting delivery`)
+    expect(bandLine({ open: 0, owed: 2 }, SURFACE, S)).toBe('2 answers awaiting delivery')
+    expect(bandLine({ open: 1, owed: 1 }, null, S)).toBe('1 open question · the page is unreachable: sminos sheet show 5eed0000 · 1 answer awaiting delivery')
     expect(bandLine({ open: 0, owed: 0 }, SURFACE, S)).toBeUndefined()
   })
 

@@ -1337,11 +1337,43 @@ def append(session, lines, progress=None, judged=None, own=None, took=None, exac
                     took.update(rec=rec, identity=identity,
                                 verdicts={x["key"]: known_verdict(state, x["key"]) for x in stamped
                                           if known_verdict(state, x["key"]) is not None})
+            if any(x["kind"] == "answer" for x in stamped):
+                # Outside the record lock. The hint only saves a scan for unrelated nudges; the files are the debt.
+                with contextlib.suppress(OSError):
+                    path = answer_hint()
+                    with open(path, "a"):
+                        pass
+                    os.utime(path)
+                S.nudge_daemon()
             return stamped
     except Busy:
         pass
     S.die("sheet put: %s's sheet is busy (its lock was not had in %d s, or it kept moving); send again"
           % (asked, LOCK_WAIT_S), EXIT_BUSY)
+
+
+def answer_hint():
+    return os.path.join(S.root(), "daemon", "sheet-answers")
+
+
+def owed_answers(storage):
+    """A keeper and the keys that need a turn, across both queues and the applied record. A retract in either
+    queue cancels a queued key, never an applied one. Exclude a delivery already queued for the next step too."""
+    if record_problem(record_dir(storage)):
+        return None, set()
+    got = snapshot(storage)
+    if got is None:
+        return None, set()
+    state, tail, press = got
+    if state.get("fallback") or state.get("session") != storage:
+        return None, set()
+    step = STEP()
+    pending = {o["key"] for o in state["pending"] if step.is_answer(o) and not step.held(o) and not step.sent(o)}
+    lines = queued_lines(state, tail, press)
+    cancelled = {x["target"] for x in lines if x["kind"] == "retract"}
+    delivered = {key for x in lines if x["kind"] == "delivered" for key in x["keys"]}
+    queued = {x["key"] for x in lines if x["kind"] == "answer"}
+    return keeper_of(state), (queued - cancelled) | (pending - delivered)
 
 
 def nudge(session, keys):

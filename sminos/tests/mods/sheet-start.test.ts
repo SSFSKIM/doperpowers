@@ -48,6 +48,35 @@ const sheet = ['ask', 'withdraw']
 const withdrawnBy = async (h: Harness) => ((await h.describe('AskUserQuestion', 'The built-in.')) as { description: string }).description
 const band = async (h: Harness) => linesOf(await h.render('AbovePrompt', { hasSurvey: false }))
 
+describe('a terminal resume when the probe times out', () => {
+  test('a queued or pending answer still has a sheet, but a predecessor never takes it', async () => {
+    for (const where of ['pending', 'queued', 'adopted', 'former', 'moved']) {
+      const storage = where === 'adopted' ? X : S1
+      const dir = `${HOME}/sheet/${storage}`
+      const state = { session: storage, keeper: where === 'former' ? X : S1, questions: [], pending: where === 'queued' ? [] : [{ kind: 'answer' }], inbox: { offset: 0 } }
+      const row = { type: 'continued-in', sessionId: S1, continuedInSessionId: S2 }
+      const h = harness({
+        env: SHEET_OFF,
+        probes: async () => { throw new Error('timeout') },
+        files: {
+          [`${dir}/state.json`]: JSON.stringify(state),
+          [`/t/${S1}.jsonl`]: where === 'moved' ? JSON.stringify(row) + '\n' : '',
+          ...(where === 'queued' && { [`${dir}/press.jsonl`]: '{"kind":"answer"}\n' }),
+          ...(where === 'adopted' && { [`${HOME}/sheet/.keepers/${S1}`]: X + '\n' }),
+        },
+      })
+      await h.classicStart('resume')
+      const starting = h.start()
+      await h.settle()
+      await h.elapse(3000)
+      await starting
+      expect(choiceOf(h).choice).toBe(['former', 'moved'].includes(where) ? 'today' : 'sheet')
+      expect(h.runs().filter((r) => r.startsWith('sheet probe')).length).toBeGreaterThan(1)
+      expect(h.logs().join('\n')).toContain('probe gave no answer')
+    }
+  })
+})
+
 describe("a session on today's tool, moved to the background with a question open", () => {
   test("its successor keeps today's tool, the question on its band, and makes no record", async () => {
     const h = harness({ env: BG, probe: ALIVE, messages: asking() })

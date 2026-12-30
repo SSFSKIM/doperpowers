@@ -550,10 +550,8 @@ in the last section.
 - U9 (taken) · A headless process MAWS did not launch never takes the
   sheet, also when its session has one.
 - U10 (taken) · A `/clear` drops what was pending with the record.
-- U11 (taken, as §5.2 now words it) · What is owed across a stop never
-  starts a turn by itself and leaves with whichever route opens first:
-  usually the first prompt that enters, whoever submitted it, and
-  otherwise the turn a fresh answer starts.
+- U11 (revised 2026-12-31) · An answer owed across a stop starts a
+  turn as any answer does. Dismissals alone never do.
 - U12 (taken) · `sminos sheet answer`, `dismiss` and `retract` refuse a
   session acting on its own sheet; the door refuses nobody.
 - U13 · A row that lands an envelope is told by what the engine says of
@@ -1355,6 +1353,10 @@ Made at a process's first `session.start` and kept:
       alive whose reach suits                    → 'sheet', runner 'terminal'
     otherwise                                    → 'today'
 
+- A terminal with a record or pointer whose probe gives no answer
+  retries once after 250 ms, allowing that retry 3 s. If it too is silent,
+  the mod checks the record, keeper and transcript directly. A predecessor
+  or a session whose role is unclear never takes the sheet.
 - **The proof for MAWS** (§7; as C5 agreed it, its F2 and F32): MAWS's
   engine host sets `MAWS_QUESTION_SHEET` to `2:` and the launch's session
   id, which `buildLaunch` in MAWS's `src/engine-host/launch.ts` resolves for
@@ -1414,15 +1416,23 @@ Made at a process's first `session.start` and kept:
 
 ### I9 · Delivery in a terminal session
 
+An answer also wakes a stopped thread (U11). The door nudges the daemon;
+at start, at that nudge and on the regular sweep the daemon checks the
+keeper's un-retracted queued answers and pending answers eligible for an
+envelope. It uses the ordinary thread or seat wake, never for MAWS or a
+released session. The record keeps a private wake mark by answer key:
+one launch that starts or may have started, at most three attempts for
+definite failures on the normal wake schedule. New keys get a new wake.
+
 `H/sheet.tsx` holds, in memory: the view it last adopted; the flights;
 the notices; and whether a main turn runs (`turn.start` and
 `turn.complete` without an `agentId`, as `ask.tsx` tracks it). The view's
 `ready` holds, for the main conversation, at most one envelope: its text,
-its keys, whether it **wakes** (it holds an answer that is not owed
+its keys, whether it **wakes** (it holds an answer, including one owed
 across a stop) and whether more is pending behind it. What wakes is
 packed first (I7), so the ready envelope wakes exactly when anything
-pending for the main conversation does: a fresh answer is never held
-behind an envelope of old ones that starts no turn. An envelope is
+pending for the main conversation does: an answer is never held
+behind an envelope of dismissals. An envelope is
 **ready** when none of its keys is in a flight.
 
 | trigger | condition | route |
@@ -1442,9 +1452,8 @@ behind an envelope of old ones that starts no turn. An envelope is
   envelope anyway, and the engine raises no `prompt.submit` for a
   plugin's own submit (M4's probe: "skipped: re-entry"), so the notice
   would otherwise wait past it.
-- A dismissal and an outcome owed across a stop never make an envelope
-  wake; they leave with whichever route opens first, a fresh answer's
-  idle turn included (§5.2, U11).
+- A dismissal never makes an envelope wake. An answer owed across a
+  stop does, once the start has checked what already landed (U11).
 - **The idle route is opened from a `$.clock.after(0)` callback, never
   inside a hook's dispatch.** C0's P1: a submit made inside a `tool.call`
   hook is refused by the host, and a view can be adopted there (a check
@@ -1577,7 +1586,7 @@ relies on, then the rules the task review settled.
   the exact reminder framing and a block with pending keys would count:
   U13's limit.
 - *The idle route's wake.* An envelope wakes when it, or the view's
-  pending past it, holds a fresh answer; a failed idle submit marks its
+  pending past it, holds an answer not yet tried on this route; a failed idle submit marks its
   keys and the fresh keys that authorized it `noIdle` (or moves
   `idleFailedAt` past `answeredCount` where the view is cut), so failed
   work alone never reopens the route, while a newer answer does and the
@@ -2443,16 +2452,15 @@ tool changes); their tests; `T/mods/live-sheet-check.py`; `H/README.md`,
   entry on the next result or prompt route, once.
 
 **Does not touch.** MAWS's steer and the context the tool adds to one
-(C5). The band's count of answers that will go with the next message
+(C5). The band's count of answers awaiting delivery
 (M5).
 
 **Proves.** Acceptance 2, 4, 5, 6's resume, 8, 17, 18, and G2's line on
 one Send that answers the main agent's question and a running
 subagent's. Tests pin:
 - each row of I9's table; an envelope that does not wake opens no idle
-  route and leaves with the next that opens; an outcome owed across a
-  stop and a fresh answer, before any prompt, leave together on the
-  fresh answer's idle turn (§5.2); when the old ones fill an envelope
+  route and leaves with the next that opens; an answer owed across a
+  stop opens the idle route without waiting for another prompt; when the old ones fill an envelope
   and the fresh answer does not fit beside them, the first envelope
   holds the fresh answer and wakes; a view adopted inside a `tool.call`
   dispatch submits from the hop, not from the dispatch;
@@ -2503,8 +2511,8 @@ the view, I6's grammar and its published examples, I5's `start.today`.
 
       3 open questions · http://sheet.localhost:47590/s/<session>
       3 open questions · the page is unreachable: sminos sheet show <session's first 8>
-      3 open questions · <link> · 2 answers go with your next message
-      2 answers go with your next message
+      3 open questions · <link> · 2 answers awaiting delivery
+      2 answers awaiting delivery
 
   The link is the first alive, suiting surface's `url`. Between steps the
   timer re-reads the registrations' `heartbeatAt` every third tick, by

@@ -576,6 +576,82 @@ class NoDurableEffect(Daemon):
             time.sleep(0.2)
 
 
+class SheetAnswers(DaemonRun, test_wake_seat.Wakers):
+    def setUp(self):
+        super().setUp()
+        self.sheet = sminos.sibling_module("sminos_sheet")
+        self.daemon = sminos.daemon_module()
+        os.makedirs(os.path.join(sminos.root(), "daemon"), exist_ok=True)
+
+    def questions(self, sid):
+        step = self.sheet.STEP()
+        at = sminos.now(ms=True)
+        state, *_ = step.apply(None, b"", {"event": "start", "start": {"source": "startup"}}, at, sid)
+        call = {"callId": "toolu_q", "asker": "main", "withdraw": [],
+                "entries": [{"entry": {"question": q}, "captures": []} for q in ("Which?", "When?")]}
+        state, *_ = step.apply(state, b"", {"event": "call", "call": call}, at, sid, {"name": "test"})
+        os.makedirs(self.sheet.record_dir(sid), exist_ok=True)
+        sminos.write_json(os.path.join(self.sheet.record_dir(sid), "state.json"), state)
+
+    def put(self, sid, kind="answer", n=1, press=False):
+        line = {"v": 1, "by": "cli", "kind": kind, "key": "%s-key-%d" % (kind, n)}
+        if kind == "retract":
+            line.update(target="answer-key-%d" % n)
+        else:
+            line.update(id="q%d" % n, revision=1)
+        if kind == "answer":
+            line.update(text="yes")
+        if press:
+            question = self.sheet.snapshot(sid)[0]["questions"][n - 1]
+            line.update(press={"at": sminos.now(ms=True)}, by="desk",
+                        bound={"id": line["id"], "revision": 1, "digest": self.sheet.question_digest(question)})
+        result = self.sheet.put(sid, (json.dumps(line) + "\n").encode())
+        self.assertEqual(result["results"][0]["state"], "queued")
+
+    def test_queued_answer_wakes_once_even_after_restart_and_another_answer_wakes_again(self):
+        _, sid = self.human_thread()
+        self.questions(sid)
+        proc = self.start_daemon()
+        self.put(sid, press=True)
+        self.assertTrue(wait_for(lambda: self.record(sid) is not None, 10), self.daemon_log())
+        self.stop_daemon(proc)
+        self.assertEqual(len(self.resumes(sid)), 1, self.daemon_log())
+        self.stop(sid)
+        # Its module never started, then a start applied it but didn't deliver it. Neither gives another wake.
+        self.daemon._SHEETS.clear()
+        self.daemon.sheet_pass()
+        out = self.sheet.run_step(sid, json.dumps({"event": "start", "start": {"source": "resume"}}))
+        self.assertTrue(out["view"]["ready"][0]["wakes"])
+        self.daemon.sheet_pass()
+        self.assertEqual(len(self.resumes(sid)), 1)
+        self.assertIn("gave up waking", self.daemon_log())
+        self.put(sid, n=2)
+        self.daemon.sheet_pass(nudged=True)
+        self.assertEqual(len(self.resumes(sid)), 2, self.daemon_log())
+
+    def test_no_wake_for_a_dismissal_or_a_retracted_answer(self):
+        _, sid = self.human_thread()
+        self.questions(sid)
+        self.put(sid, "dismiss")
+        self.daemon.sheet_pass()
+        self.put(sid, n=2)
+        self.put(sid, "retract", 2)
+        self.daemon.sheet_pass()
+        self.assertEqual(self.resumes(sid), [])
+
+    def test_backstop_finds_a_seats_pending_answer_but_never_launches_for_maws(self):
+        sid = self.seat()["current"]
+        self.questions(sid)
+        self.put(sid)
+        self.sheet.run_step(sid, json.dumps({"event": "start", "start": {"source": "resume"}}))
+        sminos.records_module().set_controller(sid, "B")
+        self.daemon.sheet_pass()
+        self.assertEqual(self.resumes(sid), [])
+        sminos.records_module().set_controller(sid, "A")
+        self.daemon.sheet_pass()
+        self.assertEqual(len(self.resumes(sid)), 1, self.daemon_log())
+
+
 class Restarted(DaemonRun, test_wake_seat.Wakers):
     """R3-17, M3's "restart reconstruction of wakes and asks" on the switched path: `daemon run` killed (SIGKILL)
     and started again finds what is pending in the files alone — no fact of it after the restart — keeps its due

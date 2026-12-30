@@ -884,7 +884,9 @@ export type ChoiceReads = {
   todayAsks: () => Promise<TodayHeld>
   /** The probe; with `move`, it asks for a move, its probe waiting up to `move.wait` ms for the row; given `within`, stopped past that many ms. */
   probe: (remote: boolean, move?: { wait: number }, within?: number) => Promise<Probe | undefined>
-  /** The process's clock in ms, and a pause of it: what bounds the probe's asks under MAWS's proof. */
+  /** Only the keeper and its drain row, from disk when a terminal's probe stays silent. */
+  fromDisk: () => Promise<Probe>
+  /** The process's clock in ms, and a pause of it: what bounds the probe's asks. */
   clock: { now: () => Promise<number>; sleep: (ms: number) => Promise<void> }
 }
 
@@ -1013,8 +1015,19 @@ export async function chooseStart(reads: ChoiceReads): Promise<Chosen> {
     if (isAdoptable(p)) return { choice: 'sheet', runner: 'terminal', why: ADOPTED_WHY }
     return holds(p) ? drain : undefined
   }
-  if ((await reads.hasRecord()) || look !== undefined) {
+  const hasRecord = await reads.hasRecord()
+  if (hasRecord || look !== undefined) {
     probe = await reads.probe(remote, look)
+    if (hasRecord && probe === undefined) {
+      // The first process may already have spent its whole timeout. Give one retry a budget of its own.
+      log.push('sheet: the probe gave no answer: asked again')
+      await reads.clock.sleep(PROOF_PROBE_PAUSE_MS)
+      probe = await reads.probe(remote, look, PROOF_PROBE_MS)
+      if (probe === undefined) {
+        log.push('sheet: the probe gave no answer twice: checking the keeper and held work on disk')
+        probe = await reads.fromDisk()
+      }
+    }
     const row = rows(probe)
     if (row !== undefined) {
       return chosen(row)
@@ -1916,8 +1929,7 @@ function terminalText(text: string): string {
 /**
  * The line above the prompt (§8.3): how many questions are open and the
  * surface's link to this session's sheet, or how to read them when no
- * surface can show them; how many answers owed across a stop leave with the
- * next message. None when neither.
+ * surface can show them; how many answers still await delivery after a stop. None when neither.
  */
 export function bandLine(counts: { open: number; owed: number }, surface: Surface | null, session: string): string | undefined {
   const parts: string[] = []
@@ -1926,7 +1938,7 @@ export function bandLine(counts: { open: number; owed: number }, surface: Surfac
     parts.push(surface !== null ? `${surface.url}/s/${session}` : `the page is unreachable: sminos sheet show ${session.slice(0, 8)}`)
   }
   if (counts.owed > 0) {
-    parts.push(`${counts.owed} ${counts.owed === 1 ? 'answer goes' : 'answers go'} with your next message`)
+    parts.push(`${counts.owed} ${counts.owed === 1 ? 'answer' : 'answers'} awaiting delivery`)
   }
   return parts.length === 0 ? undefined : terminalText(parts.join(' · '))
 }

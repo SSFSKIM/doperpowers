@@ -460,13 +460,15 @@ The command's side is in `skills/sminos/scripts/sminos_sheet.py`'s docstrings.
 <path>]` for each picture), and a `<sheet-delivery>` block
 the readers read. In a terminal session the main conversation's envelope
 goes by the first route that opens: as this plugin's prompt when no main
-turn runs and it holds a fresh answer (handed to the engine from a
+turn runs and it holds an answer (handed to the engine from a
 `$.clock.after(0)` hop, never inside a dispatch; a prompt that enters first
 takes it instead); as context on the result of the model's next main-loop
 call that returned (not a denied or aborted one, nor a plugin's own call);
 or as context on the next prompt that enters (not a slash command). An
-answer given while the session was stopped (marked with its times) starts
-no turn and leaves with whatever route opens next. A dismissal goes by none:
+answer owed across a stop (marked with its times) starts a turn too.
+For a terminal with a record, if the probe gives no answer twice, the
+mod checks the keeper, transcript and held work on disk before choosing
+the older question tool. A dismissal goes by none:
 the step closes the question and the agent is not told, so it learns of one
 where it revises or withdraws the question (`q3 is not open (dismissed at
 …)`). One that a sminos before 1.140.0 left pending in a record is still
@@ -583,8 +585,7 @@ that the sheet is kept by the session that continues it.
 registered outside the ask's band, draws one line above the to-human band in
 a terminal session whose start has answered, while it has open questions or
 answers owed across a stop, and not while a survey holds the band: `3
-open questions · <surface url>/s/<session> · 2 answers go with your next
-message`, or `the page is unreachable: sminos sheet show <first 8>` when
+open questions · <surface url>/s/<session> · 2 answers awaiting delivery`, or `the page is unreachable: sminos sheet show <first 8>` when
 no surface suits. Between steps it refreshes the link from the
 registrations' heartbeats alone (every third tick); a step's view is the
 full rule. A call of the sheet's form draws, in every session, what it did
