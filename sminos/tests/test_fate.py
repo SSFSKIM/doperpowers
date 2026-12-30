@@ -255,6 +255,70 @@ class Moves(Pair):
             self.assertEqual(self.got(), [])
         self.assertEqual(self.steps(), [[("undelivered", "lost")]], "its evidence came with it")
 
+    def test_given_up_on_outlives_everything_that_came_after_it(self):
+        e = self.say()
+        self.sync()
+        self.patch(F, "MOST", 2)
+        with self.on("mb"):
+            F.note(self.p, self.sid, e, "undelivered", "failed")
+            for n in range(5):
+                F.note(self.p, self.sid, dict(e, seq=100 + n), "handed")
+            self.assertEqual(F.given_up(self.p, self.sid), {(e["writer"], e["seq"])})
+            self.assertEqual(len(F._load(F._rel(self.p, self.sid))), 3)
+
+    def test_an_uncertain_hand_over_is_not_known(self):
+        e = self.say()
+        self.round()
+        with self.on("mb"):
+            F.note_outcome(self.p, self.sid, e, "sent?")
+        self.turn("mb"), self.sync()
+        self.assertEqual(self.one(), "unknown")
+        self.assertIn("not known. Sent again it may arrive twice", self.asked())
+
+    def test_a_position_the_hub_holds_a_void_at_did_not_arrive(self):
+        e = self.say()
+        self.up("ma")
+        self.assertEqual(self.one(), "left")
+        with self.on("ma"):
+            path = os.path.join(self.p.home, S.UPLINK_STATE)
+            d = S.json_at(path)
+            for more in ({"dead": {e["writer"]: {"at": [e["seq"]], "last": e["seq"]}}}, {"voided": {e["writer"]: [e["seq"]]}}):
+                S.write_json(path, dict(d, **more))
+                self.assertEqual(self.steps(), [[("undelivered", "not-reachable")]])
+            S.write_json(path, d)
+            S.write_json(os.path.join(self.p.home, "uplink-taken.json"), {"taken": {}, "conflicts": {e["writer"]: e["seq"]}})
+        self.assertEqual(self.one(), "kept", "the hub holds another event there")
+
+    def test_a_reply_that_went_to_the_senders_own_project_answers(self):
+        self.say()
+        self.round()
+        with self.on("mb"):
+            self.read(self.sid)
+        self.round()
+        other = "7a000001-0000-4000-8000-00000000000b"
+        with self.on("mb"):
+            S.log_append(self.p, S.writer_id(self.sid), "say", **{"from": "planner", "text": "f-1", "to": [
+                {"session": self.me, "alias": "writer", "project": other}], "copy": "%s:mb/%s:7" % (other, self.sid)})
+        self.round()
+        with self.on("ma"):
+            [m] = F.fates(self.me)
+        self.assertEqual((m["to"][0]["step"], m["to"][0]["ref"]), ("answered", self.sid[:8] + ":7"))
+
+    def test_the_hub_is_asked_what_it_holds_while_nothing_else_says_that_it_left(self):
+        asked = []
+        self.patch(F, "ASK", 0.0)
+        self.books["ma"] = F.Book(lambda line: self.fail(line), asked.append)
+        self.say()
+        self.turn("ma")
+        self.turn("ma")
+        self.turn("ma")
+        self.assertEqual(asked[:1], [self.p.id])
+        self.up("ma")
+        self.turn("ma")
+        n = len(asked)
+        self.turn("ma")
+        self.assertEqual((len(asked), self.one()), (n, "left"))
+
     def test_for_a_session_maws_runs_the_receipts_admission_is_the_arrival(self):
         self.say()
         self.sync()
@@ -343,6 +407,32 @@ class Told(Pair):
         self.assertEqual(self.steps(), [[("held", "mode")]])
         self.assertEqual(self.told(), [])
 
+    def test_a_hold_within_this_machine_that_the_tool_said_is_not_told_again(self):
+        with self.on("ma"):
+            other, proc = self.opened(name="resting", inbox=True)
+            self.end(proc)
+            self.tick()
+            with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=self.me):
+                self.assertIn("held", str(self.cli("say", "--to", "@resting", "--", "m-1")))
+        self.turn("ma"), self.turn("ma")
+        self.assertEqual(self.told(), [])
+
+    def test_an_old_one_no_notice_named_is_found_by_asking(self):
+        self.refuse()
+        self.say(ts=F.iso(time.time() - 3 * 86400))
+        self.round()
+        self.assertIn("mb takes nothing from another machine", self.asked())
+
+    def test_what_a_sender_was_told_goes_with_it(self):
+        self.refuse()
+        self.say()
+        self.round()
+        self.assertEqual(len(self.told()), 1)
+        with self.on("ma"):
+            home = S.sibling_module("sminos_home")
+            self.assertIn("fates/told/%s.json" % self.me, home._records(self.me, None))
+            self.assertIn("fates/%s.json" % self.me, home._here_only(self.me, None))
+
     def test_a_hub_refusal_is_one_of_them_and_one_from_before_is_not_told_again(self):
         ghost = [{"session": str(uuid.uuid4()), "alias": "ghost"}]
         with mock.patch.object(home_rig.Two, "takes", lambda *_: False):
@@ -427,6 +517,39 @@ class Rights(Pair):
         self.up("ma")
         self.turn("ma")
         self.assertEqual(self.surfaces(), closed)
+
+    def test_a_start_says_nothing_of_one_that_was_closed_since_it_was_listed(self):
+        self.say()
+        self.sync()
+        with self.on("mb"):
+            F.note(self.p, self.sid, S.log_read(self.p)[-1], "undelivered", "read-only")
+        self.end(self.mine)
+        self.turn("mb"), self.sync(), self.turn("ma")
+        with self.on("ma"):
+            self.assertIn("takes nothing", F.start_lines(self.me)[0])
+        self.close()
+        with self.on("ma"):
+            self.assertEqual(F.start_lines(self.me), ("", {}))
+        self.books.pop("ma")   # its uplink begins again, the withdrawal in its log already
+        self.turn("ma"), self.turn("ma")
+        self.assertEqual(self.listed(), [[("left", None)]])
+
+    def test_a_session_that_continues_it_speaks_by_its_own_reach(self):
+        self.say()
+        self.round()
+        with self.on("mb"):
+            job, _ = self.opened(name="planner-job", inbox=True)
+            S.log_append(self.p, S.writer_id(self.sid), "retired", session=self.sid, reason="continued", to=job)
+        for name in ("ma", "mb"):
+            with self.on(name):
+                audience.keep_audience({"session": job, "owners": ["bob"], "members": None, "digest": None, "policyRev": 0})
+        e = next(e for e in S._own_events(self.p, self.me) if e["kind"] == "say")
+        with self.on("mb"):
+            F.note(self.p, job, dict(e, to=[{"session": job}]), "entered")
+        self.turn("mb"), self.sync()
+        self.assertEqual(self.one(), "entered")
+        self.close(job)
+        self.assertEqual(self.one(), "handed", "what the one it wrote to said stands")
 
     def test_its_machine_reports_nothing_once_it_is_closed(self):
         self.say()

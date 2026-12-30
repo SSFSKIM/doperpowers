@@ -803,6 +803,7 @@ def visit(session, now=None):
             # holds nothing else back.
             led["sent"].remove(x)
             _spend(led, x)
+            _fate(session, x["key"], x.get("n"), "unknown")
         led["came"] = {k: v for k, v in led["came"].items() if now - v[0] < KEPT and not _settled(session, k, v[1])}
         led["sent"] = [x for x in led["sent"] if now - x["t1"] < KEPT]
         led["again"] = {k: v for k, v in led["again"].items() if now - v[1] < KEPT or _still_owed(session, k)}

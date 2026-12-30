@@ -13057,7 +13057,7 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             if away is not None and e not in away and fate_module().place(e, r["session"]) is not None:
                 away.append(e)
             if remote_held(member):
-                fate_module().told_held(dest, e, r["session"], read_only)
+                fate_module().told_now(dest, e, r["session"], "undelivered" if read_only else "held")
                 held_for.append(r)
                 if failures_out is not None and read_only:
                     failures_out.append((label, rline or "read-only"))
@@ -13101,6 +13101,8 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             say_line(dest, r, label, held_line(why, session=session), held=why in HOLD_WORDS)
             if why in HOLD_WORDS:
                 held_for.append(r)
+                if why != "lane":
+                    fate_module().told_now(dest, e, r["session"], "held")
             if why == "lane":
                 nudge_daemon()   # the daemon lists it for MAWS (sminos_release)
             return
@@ -13115,6 +13117,7 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             failed = mine[0] not in ("sent", "woken", "recorded", "delivered", HOLDER_AWAITING) \
                 and not str(mine[0]).startswith("held:")
             say_line(dest, r, label, said, failed=failed)
+            fate_module().told_now(dest, e, r["session"], (fate_module().of_outcome(str(mine[0])) or ("",))[0])
             if failures_out is not None and failed:
                 failures_out.append((label, str(mine[0])))
             return
@@ -27316,7 +27319,6 @@ def build_parser():
 
     ft = sub.add_parser("fate", add_help=False)
     ft.add_argument("ref", nargs="?", default="")
-    ft.add_argument("--session", default="")
     ft.add_argument("--json", action="store_true")
     ft.set_defaults(fn=lambda a: fate_module().cmd_fate(a))
 

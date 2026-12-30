@@ -1053,7 +1053,7 @@ class Link:
         self.words_index = words_index   # a member layer the words and reach passes read owed events from (E3)
         self.watch = watch               # the uplink's Watch: its subscriptions' transcripts
         self.want = Wants()              # what the next react runs (take_feed, the frames, the deadlines)
-        self.fates = sminos.fate_module().Book(log)   # what became of messages (sminos_fate)
+        self.fates = sminos.fate_module().Book(log, self.ask_have)   # what became of messages (sminos_fate)
         self.owed = {}            # scope → {"tries", "at" (monotonic)}: dirty until a run of it is clean (E5)
         self.deferred_now = set()   # the scopes this react left undone (defer)
         self.credit = False       # a write of the lane was taken since the last react: what waited for room runs
@@ -2506,6 +2506,10 @@ class Link:
         self.members_unsent = unsent
         if not unsent:
             self.members_whole = True
+
+    def ask_have(self, pid):
+        """The hub's `have` of a project asked for: it is sent in answer to nothing but its `hello` (X1)."""
+        self.log_lane.send([self.logs[pid].hello(self.follows.get(pid, False))])
 
     def confirm_moves(self, mono):
         """The hub's `have` asked for (a project's `hello`), which is sent in answer to nothing else (X1): where a

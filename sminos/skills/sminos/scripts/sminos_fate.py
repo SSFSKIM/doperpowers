@@ -40,8 +40,11 @@ import sminos as S
 V = 1
 KEPT = 14 * 86400.0      # s evidence is kept, as the arrival ledger keeps its own
 MOST = 512               # messages of one session and log
+GIVEN_UP = 2000          # and of those given up on, kept past both: a move must never owe one again
 LISTED = 200             # messages of one sender in its listing
 SOON, LATER = 5.0, 30.0  # s an arrival or an end stands before it is told, and any other step
+ASK, ASK_MOST = 20.0, 300.0   # s a message is `kept` before the hub is asked what it holds, and at most between two asks:
+#                          it says so of itself only as a stream opens
 AT_START, NOTICED = 3, 10   # lines a start says, and one notice
 STEPS = ("unknown", "kept", "left", "there", "held", "handed", "entered", "answered", "undelivered")
 ENDS = ("entered", "undelivered")
@@ -95,6 +98,8 @@ def of_outcome(outcome, admitted=False, written=False):
         return "entered", ""
     if outcome in ("sent", "woken"):
         return "handed", ""
+    if outcome in ("sent?", "woken?"):
+        return "unknown", ""
     if outcome == S.HOLDER_AWAITING:
         return ("handed" if written else "there"), ""
     if outcome == "recorded":
@@ -137,9 +142,12 @@ def _keep(project, session, notes):
                 key = "%s %d" % (writer, seq)
                 m[key] = dict(m.get(key) or {}, step=step, why=why, n=n, at=at or iso(now), t=now,
                               **({"slot": slot} if slot != writer else {}))
-            m = {k: v for k, v in m.items() if now - v.get("t", 0) < KEPT}
-            for k in sorted(m, key=lambda k: m[k]["t"])[:-MOST]:
-                del m[k]
+            lost = {k: v for k, v in m.items() if v["step"] == "undelivered"}
+            m = {k: v for k, v in m.items() if k not in lost and now - v.get("t", 0) < KEPT}
+            for kept, most in ((m, MOST), (lost, GIVEN_UP)):
+                for k in sorted(kept, key=lambda k: kept[k]["t"])[:-most]:
+                    del kept[k]
+            m.update(lost)
             _write(path, m)
         S.poked(path)   # the uplink tells the sender's machine
     except Exception as err:  # noqa: BLE001
@@ -297,25 +305,39 @@ def _own(home, session):
 
 
 class Recipient:
-    """One recipient as its own events in a project's log show it, those of the sessions that continue it included."""
+    """One recipient as its own events in a project's log show it, and each session that continues it, in turn
+    (`parts`). Each speaks for itself: what one of them said is read by its own reach and its own signers."""
 
     def __init__(self, project, session):
-        self.project, self.session, self.local = project, session, S.audience_module().is_local(session)
-        self.events, self.chain = [], []
-        while session and session not in self.chain and len(self.chain) < 20:
-            self.chain.append(session)
-            own = _own(project.home, session)
-            self.events += own
-            to = next((e.get("to") for e in reversed(own) if e["kind"] == "retired" and e.get("reason") == "continued"), "")
+        self.session, self.local, self.parts = session, S.audience_module().is_local(session), []
+        while session and all(session != p.session for p in self.parts) and len(self.parts) < 20:
+            part = _Part(project, session)
+            self.parts.append(part)
+            to = next((e.get("to") for e in reversed(part.events)
+                       if e["kind"] == "retired" and e.get("reason") == "continued"), "")
             session = to if isinstance(to, str) and S.UUID_RE.fullmatch(to) else ""
+
+    def spoken(self, project, sender):
+        """Those whose word may be told to the sender now; none where the one it wrote to is not among them."""
+        got = [p for p in self.parts if tellable(project, sender, p)]
+        return got if got and got[0] is self.parts[0] else []
+
+
+class _Part:
+    def __init__(self, project, session):
+        self.session, self.events = session, _own(project.home, session)
         snapshots = [e for e in self.events if e["kind"] in ("joined", "state", "moved")]
-        self.signers = {_signer(e) for e in snapshots}
+        self.signers = {_signer(e) for e in snapshots} - {None}
         self.machine = next((str(e.get("machine") or e["writer"].partition("/")[0]) for e in reversed(snapshots)
                              if e["kind"] == "joined"), "")
         self.present = any(e["kind"] == "joined" for e in self.events)
         rev = lambda kinds: max([e.get("policyRev") for e in self.events  # noqa: E731
                                  if e["kind"] in kinds and type(e.get("policyRev")) is int] or [0])
-        self.unlisted = not self.local and rev(("unlisted",)) > rev(("joined", "state"))
+        self.unlisted = not S.audience_module().is_local(session) and rev(("unlisted",)) > rev(("joined", "state"))
+
+    def said(self, *kinds):
+        """Its own events of these kinds, by a machine whose word of it the hub took."""
+        return [e for e in self.events if e["kind"] in kinds and _signer(e) in self.signers]
 
     def why_held(self):
         """Why it is held, as its machine publishes it now, or "": sminos.HOLD_WORDS' code."""
@@ -333,19 +355,38 @@ def _signer(e):
     return "name", e["writer"].partition("/")[0]
 
 
-def _reports(r, writer, seq, n):
-    """The recipient's reports of one message, oldest first."""
-    for e in r.events:
-        if e["kind"] == "fate" and _signer(e) in r.signers and _signer(e) is not None and isinstance(e.get("of"), list):
-            for x in e["of"]:
+def _reports(parts, writer, seq, n):
+    """(what the recipient's side said of one message, by which part of it), oldest first."""
+    for p in parts:
+        for e in p.said("fate"):
+            for x in e["of"] if isinstance(e.get("of"), list) else ():
                 if isinstance(x, dict) and (x.get("writer"), x.get("seq"), x.get("n")) == (writer, seq, n) \
-                        and x.get("step") in ("there", "held", "handed", "entered", "undelivered"):
-                    yield dict(x, at=x["at"] if isinstance(x.get("at"), str) else e["ts"])
+                        and x.get("step") in ("unknown", "there", "held", "handed", "entered", "undelivered"):
+                    yield dict(x, at=x["at"] if isinstance(x.get("at"), str) else e["ts"]), p
+
+
+def _answer(parts, sender, after):
+    """(when, by which ref) the recipient's side first wrote to the sender after `after`, or None. One whose sender is
+    of another project stands in that project's log, and here as its copy (sminos.record_copy)."""
+    for p in parts:
+        for e in p.said("say"):
+            to = next((t for t in e.get("to") if isinstance(t, dict) and t.get("session") == sender), None) \
+                if e["ts"] > after and isinstance(e.get("to"), list) else None
+            if to is None:
+                continue
+            of = e.get("copy")
+            for ref in [of] if isinstance(of, str) else of if isinstance(of, list) else ():
+                pid, _, at = str(ref).partition(":")
+                writer, _, seq = at.rpartition(":")
+                if pid == to.get("project") and seq.isdigit():
+                    return e["ts"], S.event_ref({"writer": writer, "seq": int(seq)})
+            return e["ts"], S.event_ref(e)
+    return None
 
 
 def tellable(project, sender, r):
-    """Whether what the recipient's side said may be told to the sender now: it could write to it (sminos_audience.
-    stream_for, the choice each message goes by), and sees it."""
+    """Whether what a session of the recipient's side said may be told to the sender now: it could write to it
+    (sminos_audience.stream_for, the choice each message goes by), and sees it."""
     if not r.present or r.unlisted:
         return False
     try:
@@ -373,14 +414,25 @@ class Hub:
         d = d if isinstance(d, dict) else {}
         have = d.get("archive_have") if isinstance(d.get("archive_have"), dict) else {}
         self.have = have.get("have") if isinstance(have.get("have"), dict) else {}
-        self.withheld = d.get("withheld") if isinstance(d.get("withheld"), dict) else {}
+        part = lambda k: d[k] if isinstance(d.get(k), dict) else {}  # noqa: E731
+        self.withheld, self.voided, self.dead = part("withheld"), part("voided"), part("dead")
+        try:
+            taken = S.json_at(os.path.join(project.home, "uplink-taken.json"))
+        except (OSError, ValueError):
+            taken = {}
+        conflicts = taken.get("conflicts") if isinstance(taken, dict) else None
+        self.conflicts = conflicts if isinstance(conflicts, dict) else {}
 
     def step(self, e):
         w, n = e["writer"], e["seq"]
-        if n in (self.withheld.get(w) or ()):
-            return {"step": "undelivered", "why": "not-reachable"}
-        held = self.have.get(w)
-        return {"step": "left" if type(held) is int and held >= n or "verified" in e else "kept", "at": e["ts"]}
+        dead = self.dead.get(w)
+        # Withheld by the hub; or refused for its audience, a void standing in its place there (HubLog.revive).
+        if n in (self.withheld.get(w) or ()) or n in (self.voided.get(w) or ()) \
+                or isinstance(dead, dict) and n in (dead.get("at") or ()):
+            return {"step": "undelivered", "why": "not-reachable", "at": e["ts"]}
+        held, bad = self.have.get(w), self.conflicts.get(w)
+        took = type(held) is int and held >= n and not (type(bad) is int and n >= bad)   # another event stands there
+        return {"step": "left" if took or "verified" in e else "kept", "at": e["ts"]}
 
 
 def fate(project, e, n, r, hub, now):
@@ -391,36 +443,36 @@ def fate(project, e, n, r, hub, now):
     if base["step"] == "undelivered":
         return base
     sender = S.writer_session(e["writer"])
-    got = None
-    if tellable(project, sender, r):
-        if r.local:
-            got = next((x for x in (noted(project, s, e["writer"], e["seq"]) for s in r.chain) if x), None)
-        else:
-            for x in _reports(r, e["writer"], e["seq"], n):
-                if got is None or got["step"] != "entered":
-                    got = x
-    elif r.local:
-        base = {"step": "kept", "at": e["ts"]}
-    if got is None:
+    parts, got, by = r.spoken(project, sender), None, None
+    if r.local:
+        for p in parts:
+            got, by = noted(project, p.session, e["writer"], e["seq"]), p
+            if got:
+                break
+        if not parts:
+            base = {"step": "kept", "at": e["ts"]}
+    else:
+        for x, p in _reports(parts, e["writer"], e["seq"], n):
+            if got is None or got["step"] != "entered":
+                got, by = x, p
+    if not got:
         old = now - (S._ts_epoch(e["ts"]) or now) > KEPT
         return {"step": "unknown", "at": e["ts"]} if old else base
-    out = {"step": got["step"], "at": got["at"], "machine": r.machine}
+    out = {"step": got["step"], "at": got["at"], "machine": by.machine}
     if got.get("why") in WHYS:
         out["why"] = got["why"]
-    if out["step"] == "held" and _one_owner(sender, r) and r.why_held():
-        out["why"] = r.why_held()
+    if out["step"] == "held" and _one_owner(sender, parts[-1]) and parts[-1].why_held():
+        out["why"] = parts[-1].why_held()
     if out["step"] == "entered":
-        answer = next((x for x in r.events if x["kind"] == "say" and x["ts"] > out["at"] and "copy" not in x
-                       and isinstance(x.get("to"), list)
-                       and any(isinstance(t, dict) and t.get("session") == sender for t in x["to"])), None)
+        answer = _answer(parts, sender, out["at"])
         if answer is not None:
-            out.update(step="answered", at=answer["ts"], ref=S.event_ref(answer))
+            out.update(step="answered", at=answer[0], ref=answer[1])
     return out
 
 
 def fates(session, projects=None, since=0.0, ref="", remote=False):
     """What became of the session's messages, oldest first: [{"id", "project", "ref", "at", "text", "from_agent",
-    "to": [{"n", "session", "alias", "agent"?, "local", …fate}]}]. `projects`: those logs alone, else every one here.
+    "to": [{"n", "session", "alias", "agent"?, "local", "chain", …fate}]}]. `projects`: those logs alone, else every one here.
     `ref`: those it names alone. `remote`: only those with a recipient on another machine."""
     now, out, seen = time.time(), [], {}
     for p in S.known_logs() if projects is None else projects:
@@ -437,7 +489,8 @@ def fates(session, projects=None, since=0.0, ref="", remote=False):
                 if not isinstance(sid, str) or not S.UUID_RE.fullmatch(sid) or sid == session:
                     continue
                 r = seen.get((p.id, sid)) or seen.setdefault((p.id, sid), Recipient(p, sid))
-                rows.append(dict({"n": n, "session": sid, "alias": str(t.get("alias") or sid[:8]), "local": r.local},
+                rows.append(dict({"n": n, "session": sid, "alias": str(t.get("alias") or sid[:8]), "local": r.local,
+                                  "chain": [p.session for p in r.parts]},
                                  **({"agent": t["agent"]} if isinstance(t.get("agent"), str) else {}),
                                  **fate(p, e, n, r, hub, now)))
             if rows and not (remote and all(x["local"] for x in rows)):
@@ -620,12 +673,12 @@ def notice_words(m, r, to):
         ". %s" % ENDED if r.get("why") == "ended" else "")
 
 
-def told_held(project, e, session, read_only):
-    """That the sender was told, as it sent the message, that it is held for the session, or refused there."""
+def told_now(project, e, session, step):
+    """That the sender was told, as it sent the message, that it did not arrive or is held (`step`)."""
     n, sender = place(e, session), S.writer_session(e["writer"])
-    if n is not None and S.UUID_RE.fullmatch(sender):
+    if n is not None and step in ("undelivered", "held") and S.UUID_RE.fullmatch(sender):
         with contextlib.suppress(OSError, S.LockBusy):
-            tell(sender, {"%s/%s:%d#%d" % (project.id, e["writer"], e["seq"], n): "undelivered" if read_only else "held"})
+            tell(sender, {"%s/%s:%d#%d" % (project.id, e["writer"], e["seq"], n): step})
 
 
 def names(pairs):
@@ -649,11 +702,16 @@ def notice(pairs):
 
 def start_lines(session):
     """(what the session is told at its start of messages that did not arrive while nothing could tell it, the names
-    to `tell` once it was said). Read from its listing alone, so that a start waits for nothing."""
+    to `tell` once it was said). Its listing says whether there is any, so that most starts read nothing more; what
+    is said is read afresh, since who may be told of whom may be another by now. A hold is the uplink's to tell."""
     since = time.time() - KEPT
-    late = [(m, r) for m, r in owed(session, [dict(m, from_agent="") for m in listing(session)
-                                              if (S._ts_epoch(m.get("at")) or 0) > since])
-            if r["step"] == "undelivered"]
+
+    def lost(messages):
+        return [(m, r) for m, r in owed(session, messages) if r["step"] == "undelivered"]
+    shown = {m["id"] for m, _ in lost([dict(m, from_agent="") for m in listing(session)
+                                       if (S._ts_epoch(m.get("at")) or 0) > since])}
+    projects = [p for p in map(S.known_project, sorted({i.partition("/")[0] for i in shown})) if p is not None]
+    late = lost([m for m in fates(session, projects, since=since) if m["id"] in shown]) if projects else []
     if not late:
         return "", {}
     return "sminos: of what this session sent before:\n" + "\n".join(
@@ -671,22 +729,24 @@ REF_RE = re.compile(r"(?:(?P<project>[^\s/][^/\n]*)/)?(?P<ref>[^\s:/]+:[1-9][0-9
 
 
 def cmd_fate(a):
-    session = a.session or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if not S.UUID_RE.fullmatch(session or ""):
-        S.die("fate: whose messages? Run it in a session, or name one with --session <id>")
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not S.UUID_RE.fullmatch(session):
+        S.die("fate: whose messages? It answers the session it runs in")
     m = REF_RE.fullmatch((a.ref or "").strip().lstrip("@")) if a.ref else None
     if a.ref and m is None:
         S.die("fate: %r is no message ref (`<project>/<writer>:<seq>`, as the tool that sent it named it)" % a.ref)
-    since = 0.0 if m else time.time() - 86400.0
+    since, today = 0.0 if m else time.time() - KEPT, time.time() - 86400.0
     named = m.group("project") if m else ""
     got = fates(session, [p for p in S.known_logs() if named in (p.name, p.id)] if named else None, since=since,
                 ref=m.group("ref") if m else "")
     if not m:
-        got = [x for x in got if any(r["step"] not in ("entered", "answered") for r in x["to"])]
+        # What did not arrive as far back as it is known, since a notice may name only the first of them.
+        got = [x for x in got if any(r["step"] in ("undelivered", "held") or r["step"] not in ("entered", "answered")
+                                     and (S._ts_epoch(x["at"]) or 0) > today for r in x["to"])]
     if a.json:
         print(json.dumps({"v": V, "session": session, "messages": [
             dict({k: x[k] for k in ("id", "project", "ref", "at")},
-                 to=[{k: v for k, v in r.items() if k != "local"} for r in x["to"]]) for x in got]},
+                 to=[{k: v for k, v in r.items() if k not in ("local", "chain")} for r in x["to"]]) for x in got]},
             ensure_ascii=False))
         return
     if not got:
@@ -699,9 +759,8 @@ def cmd_fate(a):
             " ".join(x["text"].split())[:60], ensure_ascii=False)))
         for r in x["to"]:
             print("  %s: %s" % (label(r), step_words(r)))
-    if session == os.environ.get("CLAUDE_CODE_SESSION_ID"):
-        with contextlib.suppress(OSError, S.LockBusy):
-            tell(session, names([(x, r) for x in got for r in x["to"] if r["step"] in ("undelivered", "held")]))
+    with contextlib.suppress(OSError, S.LockBusy):
+        tell(session, names([(x, r) for x in got for r in x["to"] if r["step"] in ("undelivered", "held")]))
     sys.stdout.flush()
 
 
@@ -711,10 +770,12 @@ def cmd_fate(a):
 class Book:
     """What the uplink does about fates, on its own thread, a project's turn at a time: tells the senders' machines
     (publish), and keeps the listings and the notices of this machine's own senders as the log, the hub's answers and
-    the sessions' audiences move. Nothing of it runs while none of those does."""
+    the sessions' audiences move. Nothing of it runs while none of those does. `ask(project id)` asks the hub what it
+    holds, which it says of itself only as a stream opens."""
 
-    def __init__(self, uplink_log):
-        self.log = uplink_log
+    def __init__(self, uplink_log, ask=lambda pid: None):
+        self.log, self.ask = uplink_log, ask
+        self.asks = {}     # project id → [when the hub is asked next (monotonic), the s until the one after]
         self.due = {}      # (project id, sender) → when its listing is looked at again (monotonic)
         self.of = {}       # recipient → {(project id, sender)} of what may still move
         self.kept = set()  # (project id, sender) with a message the hub has not said it holds
@@ -738,8 +799,8 @@ class Book:
             writer, kind = S.writer_session(e.get("writer")), e.get("kind")
             if kind == "fate":
                 self.stir(project.id, str(e.get("session") or ""))
-            elif kind == "say" and isinstance(e.get("to"), list):
-                self.stir(project.id, writer)
+            elif kind == "say" and isinstance(e.get("to"), list) or kind == "moved":
+                self.stir(project.id, writer)   # one that moved here has its listing made here
             if kind in ("say", "joined", "retired", "moved", "unlisted") or kind == "state" and "wake" in e:
                 for key in [k for k in self.of.get(writer, ()) if k[0] == project.id]:
                     self.stir(*key)
@@ -766,7 +827,7 @@ class Book:
 
     def meet(self, project):
         """A project open for the first time in this process: what may have moved while none looked. The listings that
-        are not at their end, and the senders that wrote since the last look (`.seen`)."""
+        are not at their end or whose recipients wrote since the last look (`.seen`), and the senders that did."""
         self.met.add(project.id)
         os.makedirs(home(), mode=0o700, exist_ok=True)
         since = os.path.join(home(), ".since")
@@ -783,12 +844,13 @@ class Book:
         for session in {s for s in wrote if S.audience_module().is_local(s)} | set(listed()):
             mine = [m for m in listing(session) if m["id"].startswith(project.id + "/")]
             self._index(project, session, mine)
-            if session in wrote or any(r.get("step") not in ("answered", "undelivered") for m in mine for r in m["to"]):
+            if session in wrote or any(r.get("step") not in ("answered", "undelivered") or r.get("session") in wrote
+                                       for m in mine for r in m["to"]):
                 self.stir(project.id, session, 0.0)
 
     def _index(self, project, session, messages):
         key = project.id, session
-        for r in {r.get("session") for m in messages for r in m["to"]}:
+        for r in {s for m in messages for r in m["to"] for s in r.get("chain") or [r.get("session")]}:
             self.of.setdefault(r, set()).add(key)
         (self.kept.add if any(r.get("step") == "kept" for m in messages for r in m["to"]) else self.kept.discard)(key)
 
@@ -813,6 +875,16 @@ class Book:
                 if not S.is_channel_id(project.id):   # a channel's refusals are its sending thread's (show_notices)
                     hl.owe_notices(key[1], owed(key[1], got))
                 del self.due[key]
+            if telling and any(k[0] == project.id for k in self.kept):
+                at, wait = self.asks.get(project.id) or (mono + ASK, ASK)
+                if at <= mono:
+                    self.ask(project.id)
+                    wait = min(2 * wait, ASK_MOST)
+                    at = mono + wait
+                self.asks[project.id] = at, wait
+                nexts.append(at)
+            else:
+                self.asks.pop(project.id, None)
             if not self.due and mono - self.seen > 60.0:
                 self.seen = mono
                 with open(os.path.join(home(), ".seen"), "w"):

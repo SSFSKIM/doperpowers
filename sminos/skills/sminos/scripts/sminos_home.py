@@ -159,7 +159,7 @@ def _records(session, thread):
     own = S.last_project(session)
     if own is not None:   # what became of messages to it, which its new machine tells on (sminos_fate)
         out.append("projects/%s/fates/%s.json" % (own.id, session))
-    return out + _sheet(session)
+    return out + ["fates/told/%s.json" % session] + _sheet(session)
 
 
 def _sheet(session):
@@ -174,8 +174,8 @@ def _sheet(session):
 
 def _here_only(session, thread):
     """What is of this machine alone, and goes aside with the session: hand-over notes, the arrival ledger, a launch
-    looked up, what was reported of it to the hub. No bundle names them."""
-    out = ["arrivals/%s.json" % session, "launch/%s.json" % session]
+    looked up, what was reported of it to the hub, the listing of its messages (made afresh where it goes). No bundle names them."""
+    out = ["arrivals/%s.json" % session, "launch/%s.json" % session, "fates/%s.json" % session]
     for pid in _logs_here():
         out += ["projects/%s/pushes/%s%s" % (pid, session, ext) for ext in (".jsonl", ".agents.jsonl")]
         out.append("projects/%s/recorded/%s.json" % (pid, session))
