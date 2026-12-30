@@ -137,6 +137,28 @@ class Fixture(unittest.TestCase):
         return answer
 
 
+class Binding(unittest.TestCase):
+    def test_display_build_is_additional_and_exact(self):
+        from producer import Invalid, Producer
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            p = Producer()
+            p.rl10 = Path(tmp).resolve() / "rl10.json"
+            old = dict(pid=1234, build="a" * 16)
+            current = dict(old, descriptor="1.2.3+af0bc2")
+            def serve(build):
+                p.rl10.write_text(json.dumps(dict(pid=1234, build=build, socket=str(p.rl10.with_suffix(".sock")))))
+            serve(current["descriptor"])
+            self.assertEqual(p.binding(current)["build"], current["descriptor"])
+            for wrong in [old, dict(current, pid=1235), dict(current, build=""),
+                          dict(current, descriptor="1.2.3+af0bc3"), dict(current, build="endpoint-standin")]:
+                with self.assertRaises(Invalid):
+                    p.binding(wrong)
+            serve(old["build"])
+            self.assertEqual(p.binding(old)["build"], old["build"])
+            with self.assertRaises(Invalid):
+                p.binding(current)
+
+
 class Machine(Fixture):
     def test_snapshot_gated_separately_from_subscribe_and_send_recovery(self):
         self.terminal()
