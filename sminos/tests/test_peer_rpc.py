@@ -1111,6 +1111,10 @@ class TwoHomes(PeerRpcBase):
             unread.write_text("{")
             self.assertIsNone(rpc.peer_stopped(op, entry))
             unread.unlink()
+            # A crash between claude stop and the pause's mark: absence
+            # alone proves no more than a manual stop.
+            self.assertIsNone(rpc.peer_stopped(op, entry))
+            sminos.threads_module().note_halt(sid, sid)
             self.assertEqual(rpc.peer_stopped(op, entry)["state"], "done")
             sminos.meta_set(sid, {"current": str(uuid.uuid4())})
             self.assertIsNone(rpc.peer_stopped(op, entry))

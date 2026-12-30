@@ -949,8 +949,9 @@ def _exec_stop(payload):
                 locks, fresh = sminos.locked_fresh(seat, "halt", sid)
                 try:
                     recheck(fresh)
-                    sminos._halt_pinned(fresh, sid, force=args.get("force", False), expected_thread=tid, guard=recheck)
-                    if sminos.process_holds(sid) != (False, True):
+                    paused = sminos._halt_pinned(fresh, sid, force=args.get("force", False), expected_thread=tid,
+                                                 guard=recheck)
+                    if paused is False or sminos.process_holds(sid) != (False, True):
                         raise PeerRefusal("unknown", "could not confirm the session stopped")
                 finally:
                     sminos.unlock(locks)

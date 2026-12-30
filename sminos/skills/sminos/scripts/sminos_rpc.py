@@ -2016,6 +2016,11 @@ def peer_stopped(op, e):
         if result.get("purged") is e["purge"]:
             return done(result)
         return None
+    # The process could have stopped for another reason. Without a
+    # matching pause marker the cut remains unconfirmed.
+    waking = sminos.threads_module().waking(fresh_t, sid)
+    if "halt" not in waking or waking["halt"] != sminos.wake_module().job_stamp(sid):
+        return None
     enrolled = sminos.enrollment()
     return done({"mode": mode, "thread": tid, "session": sid, "alias": seat["alias"], "purged": False,
                  "machine": enrolled["machine"] if enrolled else sminos.host_name()})

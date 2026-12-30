@@ -1453,8 +1453,18 @@ def note_halt(thread_id, session):
     """The background job whose stop was a pause (halt). An older
     sminos may not clear it on a launch: bind it to this end alone."""
     stamp = sminos.wake_module().job_stamp(session)
-    if stamp:
-        _waking_change(thread_id, session, lambda w: {**w, "halt": stamp})
+    return _waking_change(thread_id, session, lambda w: {**w, "halt": stamp})
+
+
+def note_interactive(session, lock_until=None):
+    """A terminal resume can leave a previous background job untouched.
+    Its last state no longer describes the end of the session."""
+    stamp = sminos.wake_module().job_stamp(session)
+    if stamp is None:
+        return
+    record = current_record(session)
+    if record:
+        _waking_change(record["thread"], session, lambda w: {**w, "interactive": stamp}, lock_until)
 
 
 def wake_cleared(thread_id, session, lock_until=None):

@@ -218,6 +218,33 @@ class Press(Wakers):
         self.assertNotIn(self.home, refused["said"])
         self.assertFalse([e for e in self.log() if e.get("to")])
 
+    def test_press_wakes_a_spawned_seat_only_once_and_waits_for_its_bridge(self):
+        from sminos_press import start, bridge
+        seat = self.seat()
+        sid = seat["current"]
+        live = {"ready": True, "session": sid, "launch": "this-job"}
+        with mock.patch.object(bridge, "probe", side_effect=lambda path: live if self.record(sid) else None):
+            self.assertEqual(start(self.p.id, sid, False), {"launch": "this-job"})
+            self.assertEqual(start(self.p.id, sid, False), {"launch": "this-job"})
+        self.assertEqual(len(self.resumes(sid)), 1)
+        self.assertNotIn("line", self.waking(seat["seat_id"], sid), "an agent who writes later did not wake it")
+
+    def test_press_a_terminal_reopened_after_a_failed_background_job(self):
+        from sminos_press import stopped
+        tid, sid = self.human_thread()
+        self.row(sid, {"state": "failed"})
+        self.assertIsNone(stopped(threads.get(tid), sid))
+        _, proc = self.session(sid=sid, kind="interactive")
+        sminos.record_session(self.p, sid, wake.transcript_file(sid), "SessionStart", source="resume")
+        self.end(proc)
+        self.assertEqual(stopped(threads.get(tid), sid), "ended-unexplained")
+
+    def test_press_a_worker_killed_while_its_supervisor_is_up(self):
+        from sminos_press import stopped
+        tid, sid = self.human_thread()
+        self.row(sid, {"state": "crashed", "detail": "SIGKILL (137); respawning", "tempo": "idle"})
+        self.assertIsNone(stopped(threads.get(tid), sid))
+
     def test_press_halt_and_a_crash_are_not_a_persons_stop(self):
         from sminos_press import stopped
         seat = self.seat()

@@ -15496,6 +15496,8 @@ def record_session(project, session, tpath, event, last_message="", source="", o
         # the rule's clock never runs on a mark from before this process (T1's M4).
         try:
             threads_module().stop_seen(session, lock_until=_RECORD_DEADLINE)
+            if source == "resume" and (peer or {}).get("kind") != "bg":
+                threads_module().note_interactive(session, lock_until=_RECORD_DEADLINE)
         except (OSError, LockBusy):
             pass
     if event == "SessionStart" and source in ("startup", "resume") and alias is not None and seat is None:
@@ -22268,7 +22270,9 @@ def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None, guard=No
             die("halt %s: process still runs after stop request" % ref, 1)
         # Halt, from any caller, promises a pause. Distinguish this job's
         # stop from a later one the person asked for outside sminos.
-        threads.note_halt(rec["thread"], resolved_sid)
+        if not threads.note_halt(rec["thread"], resolved_sid):
+            warn("the process stopped but its pause could not be confirmed")
+            return False
     finally:
         lock.release()
     print("halted %s: its process is down; its next message wakes it" % ref)

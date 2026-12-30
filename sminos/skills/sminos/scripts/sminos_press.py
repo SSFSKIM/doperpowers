@@ -16,16 +16,29 @@ import sminos_wake as wake
 
 def stopped(record, sid):
     """What a plain Send must ask before it starts this stopped session.
-    Agent correspondence keeps its own wake rules. A job still recorded
-    running after its process died is not a deliberate stop."""
+    Agent correspondence and Halt keep their own wake rules.
+
+    Claude Code 2.1.358, real jobs on Linux under systemd (manual stop
+    also on macOS under launchd). jobs/<short>/state.json, not agents:
+      claude stop       stopped, detail stopped; halt uses it too
+      terminal /exit    no job row or process record: ask without guessing
+      worker killed     crashed; supervisor may already be respawning it
+      abrupt loss       working until a new supervisor writes failed
+      failed start      failed (so a plain Send may try again)
+    A row permits only an attempt. The wake lock and fresh process,
+    bridge and job checks still decide if anything should start.
+    Never quote a job's detail: even failed can hold the last answer."""
     row = wake.row_of(sid)
+    evidence = threads.waking(record, sid)
+    stamp = wake.job_stamp(sid)
+    if "interactive" in evidence and evidence["interactive"] == stamp:
+        return "ended-unexplained"
+    if "halt" in evidence and evidence["halt"] == stamp:
+        return None
     if isinstance(row, dict):
-        halt = threads.waking(record, sid).get("halt")
-        if halt and halt == wake.job_stamp(sid):
-            return None
         if row.get("state") == "stopped" and row.get("detail") == "stopped":
             return "stopped"
-        if row.get("state") in ("working", "blocked", "failed"):
+        if row.get("state") in ("working", "blocked", "failed", "crashed"):
             return None
     return "ended-unexplained"
 
@@ -47,7 +60,7 @@ def start(project, sid, resume):
                 return refused("moved")
             locks = S.lock_seat(seat, refusal=S.ResumeRefused)
             seat = S.reload_seat(tid)
-            if not seat or seat["current"] != sid or seat["engine"] != "claude":
+            if not seat or seat["current"] != sid or seat["engine"] == "codex":
                 return refused("moved")
         else:
             seat = None
@@ -81,6 +94,12 @@ def start(project, sid, resume):
                 if got.why in wake.REASONS:
                     return refused(got.why)
                 return refused("start-failed", got.said or S.wake_words(got.why))
+            if got.short:
+                # A press didn't come by agent correspondence. The next
+                # message that does must not claim it woke the session.
+                line = threads.waking(threads.get(tid), sid).get("line") or {}
+                if line.get("short") == got.short and line.get("id"):
+                    S.wake_line_dropped(tid, sid, line["id"])
         # Running is not ready. Only a bridge that names this conversation
         # and launch can accept it. The bridge checks the launch at delivery.
         until = time.monotonic() + 15
