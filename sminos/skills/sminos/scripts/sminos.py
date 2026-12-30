@@ -139,6 +139,17 @@ shared log, optional lead, and machine pool.
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
                    # --hub: the project syncs through the desk hub of this machine's org, never git
+    sminos setup    [--yes]                              # enable function hooks and start this user's daemon
+                   Review the changes and confirm once; --yes accepts them without a terminal.
+                   Undo: in settings.json restore env.CLAUDE_CODE_ENABLE_FUNCTION_HOOKS and
+                   prependPlugins from the backup (or remove new entries); remove sminos-python
+                   beside it. On macOS run
+                   launchctl bootout gui/$(id -u)/com.doperpowers.sminos-daemon
+                   and remove ~/Library/LaunchAgents/com.doperpowers.sminos-daemon.plist.
+                   On Linux run systemctl --user disable --now sminos-daemon.service,
+                   remove the unit under ~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user)
+                   and run systemctl --user daemon-reload. If setup enabled lingering and no
+                   other service needs it, run loginctl disable-linger.
     sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off] [--auto-trust on|off] [--check-arrival on|off]
     sminos hub      show                                  # this machine's name, hub and org from its endpoint
     sminos rpc-query [--created T] -- <opId>              # diagnostic read of the daemon's RPC ledger
@@ -262,7 +273,7 @@ from fractions import Fraction
 from typing import NamedTuple, NoReturn, Optional
 
 # The oldest Python sminos runs on (its annotations are evaluated: `float |
-# None`). The launcher runs the first python3 on PATH, which on a Mac whose
+# None`). Before setup the launcher runs the first python3 on PATH; on a Mac whose
 # PATH leads to /usr/bin is macOS's own 3.9: say what fixes it rather than
 # fail mid-import. Everything above this line runs on 3.9.
 MIN_PYTHON = (3, 10)
@@ -18030,8 +18041,11 @@ def peer_notes():
 
 def pid_alive(pid):
     try:
-        os.kill(int(pid), 0)
-    except (ProcessLookupError, ValueError, TypeError):
+        pid = int(pid)
+        if pid <= 0:   # kill would check a process group, not a process
+            return False
+        os.kill(pid, 0)
+    except (ProcessLookupError, ValueError, TypeError, OverflowError):
         return False
     except PermissionError:
         return True
@@ -18325,10 +18339,15 @@ def running_elsewhere(session_id, besides, whole=False):
     there), every record read; OSError where a listing, a registration or
     a record fails for any reason but absence. `whole` (FV3's keyed retire,
     K10): a record that names the session and no process it could be (its
-    `pid` no positive integer) is OSError too, never passed over, and a
+    `pid` no positive pid_t) is OSError too, never passed over, and a
     matching record's process start is read afresh (same_process's
     `fresh`)."""
-    found = []
+    found = [(name, r) for name, r in _checked_engine_records() if session_id and r.get("sessionId") == session_id]
+    return _checked_running(found, session_id, besides, whole)
+
+
+def _checked_engine_records():
+    """Every engine record, failing closed on any unreadable part."""
     for d, owners in _read_registry(os.path.join(root(), CONFIG_DIRS), whole=True)[1]:
         base = os.path.join(d, "sessions")
         try:
@@ -18348,17 +18367,45 @@ def running_elsewhere(session_id, besides, whole=False):
             if not isinstance(rec, dict):
                 raise OSError("the engine session record %s is no object" % name)
             if speaks_for(owners, rec) and not engine_spare(rec):
-                found.append(rec)
-                pid = rec.get("pid")
-                if whole and session_id and rec.get("sessionId") == session_id \
-                        and not (type(pid) is int and pid > 0):
-                    raise OSError("the engine session record %s names session %s and no process"
-                                  % (name, session_id[:8]))
+                yield name, rec
+
+
+def _checked_running(found, session_id, besides, whole):
+    if whole:
+        for name, rec in found:
+            pid = rec.get("pid")
+            if not (type(pid) is int and 0 < pid < 1 << 31):   # signed pid_t on both macOS and Linux
+                raise OSError("the engine session record %s names session %s and no process"
+                              % (name, session_id[:8]))
     # `whole` (absent_now's authority): each matching record's process start read afresh, never this generation's
     # proc_start, which a pid reused within it would answer for the earlier process.
     running = (lambda r: pid_alive(r.get("pid")) and same_process(r, fresh=True)) if whole else peer_running
-    return next((r for r in found if session_id and r.get("sessionId") == session_id and r.get("pid") != besides
-                 and running(r)), None)
+    return next((r for _, r in found if r.get("pid") != besides and running(r)), None)
+
+
+def absences_now(sessions):
+    """absence_now for a group sharing both walks. A bad pid affects its
+    session alone, an unreadable record any that might be in it."""
+    with fresh_records() as records:
+        running = {sid for r in records if isinstance((sid := r.get("sessionId")), str)
+                   and sid in sessions and peer_running(r)}
+    out = {sid: "running" if sid in running else "uncertain" for sid in sessions}
+    missing = {sid: [] for sid in sessions if sid not in running}
+    if not missing:
+        return out
+    try:
+        for name, r in _checked_engine_records():
+            sid = r.get("sessionId")
+            if isinstance(sid, str) and sid in missing:
+                missing[sid].append((name, r))
+    except OSError:
+        return out
+    for sid, matches in missing.items():
+        try:
+            out[sid] = "absent" if _checked_running(matches, sid, None, True) is None else "running"
+        except OSError:
+            pass   # uncertain
+    return out
 
 
 def quiet_inbox_refusal(ref):
@@ -27060,6 +27107,9 @@ def build_parser():
         po.add_argument("dir", nargs="?", default="")
         po.set_defaults(fn=cmd_project)
 
+    setup = sub.add_parser("setup", add_help=False, allow_abbrev=False)
+    setup.add_argument("--yes", action="store_true")
+
     dm = sub.add_parser("daemon", add_help=False)
     dsub = dm.add_subparsers(dest="op")
     dr = dsub.add_parser("run", add_help=False)
@@ -27491,6 +27541,10 @@ def main(argv=None):
         sys.exit(EXIT_USAGE)
     if a.cmd == "spawn":
         normalize_spawn_args(a)
+    if a.cmd == "setup":
+        # Not even the registry or its migration lock before consent.
+        sibling_module("sminos_setup").run(a.yes)
+        return
     if a.cmd == "migrate":
         did = migrate(quiet=True)
         if did and not a.quiet:

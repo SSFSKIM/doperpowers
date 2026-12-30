@@ -94,17 +94,13 @@ In Claude Code:
 /plugin install task@doperpowers
 ```
 
-Then, in `~/.claude/settings.json`, turn on function hooks (sminos's bridge and question tool, and the to-human view, are built on them) and put the plugins' hooks in order:
+Then in a terminal, set up the machine (macOS or Linux with systemd, Python 3.10+):
 
-```json
-{
-  "env": { "CLAUDE_CODE_ENABLE_FUNCTION_HOOKS": "1" },
-  "prependPlugins": ["to-human@doperpowers", "sminos@doperpowers", "doperpowers@doperpowers"],
-  "outputStyle": "doperpowers:to-human"
-}
+```sh
+~/.claude/plugins/marketplaces/doperpowers/sminos/bin/sminos setup
 ```
 
-`outputStyle` is optional: leave it out to keep reading the transcript. Spanning machines takes one more step, a git mirror or a desk hub reached through the machine's MAWS endpoint: see [sminos's setup guide](sminos/skills/sminos/references/setup.md). Updating, and how this coexists with other marketplaces: [`docs/INSTALL-doperpowers.md`](docs/INSTALL-doperpowers.md).
+Review the changes and confirm once. This enables function hooks for installed plugins, puts the hooks in order and starts your sminos daemon. Open a new session. To read reports instead of the transcript, also set `"outputStyle": "doperpowers:to-human"` in `~/.claude/settings.json`. Spanning machines takes one more step, a git mirror or a desk hub reached through the machine's MAWS endpoint: see [sminos's setup guide](sminos/skills/sminos/references/setup.md). Updating, and how this coexists with other marketplaces: [`docs/INSTALL-doperpowers.md`](docs/INSTALL-doperpowers.md).
 
 ## What to expect
 

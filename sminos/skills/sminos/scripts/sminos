@@ -1,6 +1,42 @@
 #!/usr/bin/env bash
 # sminos — the project family for Claude Code sessions: members, seats, the
-# project log and its mirror, the daemon. The CLI lives in sminos.py next to this file;
-# this launcher only resolves its own real path, because the board pipeline reaches
-# it through relative seams (`$SMINOS_CLI`) and symlinks.
-exec python3 "$(dirname "$(readlink -f "$0")")/sminos_cli.py" "$@"
+# project log and its mirror, the daemon. The hooks and bin/sminos both come
+# here. Keep normal calls to a single Python start, including on a session
+# PATH quite unlike the terminal's. Only setup searches for a new interpreter.
+cli="$(dirname "$(readlink -f "$0")")/sminos_cli.py"
+pin="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sminos-python"
+python=
+if [[ -f $pin ]]; then
+  IFS= read -r python < "$pin" || python=
+  [[ $python = /* && -x $python ]] || python=
+fi
+
+# On a clean Mac even asking Apple's stub for its version opens a dialog.
+stub() { [[ $OSTYPE == darwin* && $1 -ef /usr/bin/python3 ]]; }
+
+if [[ ${1:-} != setup ]]; then
+  python=${python:-$(type -P python3)}
+  if [[ -n $python ]] && { ! stub "$python" || xcode-select -p >/dev/null 2>&1; }; then
+    exec "$python" "$cli" "$@"
+  fi
+else
+  # A PATH can lead with an old Python and have a good one farther down.
+  while IFS= read -r candidate <&3; do
+    [[ -x $candidate && ! -d $candidate ]] && ! stub "$candidate" || continue
+    if "$candidate" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+      exec "$candidate" -B "$cli" "$@" 3<&-
+    fi
+  done 3< <(
+    printf '%s\n' "$python"
+    type -ap python3 python3.{15..10} 2>/dev/null
+    if [[ $OSTYPE == darwin* && :$PATH: == *:/usr/bin:* ]]; then
+      printf '%s\n' /opt/homebrew/bin/python3 /usr/local/bin/python3
+    fi
+  )
+fi
+if [[ $OSTYPE == darwin* ]]; then
+  echo 'sminos needs Python 3.10 or newer. Run brew install python, or install Python 3 from python.org, then rerun sminos setup.' >&2
+else
+  echo 'sminos needs Python 3.10 or newer. Install it (on Ubuntu 22.04 or newer: sudo apt install python3), then rerun sminos setup.' >&2
+fi
+exit 1
