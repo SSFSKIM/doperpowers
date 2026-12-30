@@ -24,6 +24,7 @@ class Option:
     machine: Machine            # as it would be, with `ready`
     price: float = 0
     left: int = 1 << 30         # how many more of it there may be
+    after: float = 0            # only for a job that has waited so long
 
 
 def _ends(now, jobs, machines, history, planner, background):
@@ -44,6 +45,7 @@ def _gains(before, after):
 def grow(now, jobs, machines, history, options, planner=plan, background=False):
     """[(option, the jobs it is for)…], the most useful first. No input is changed."""
     machines, options, found = list(machines), list(options), []
+    waited = {j.id: now - j.submitted for j in jobs}
     before = _ends(now, jobs, machines, history, planner, background)
     while before and options and len(found) < (1 if background else AT_ONCE):
         tried = []
@@ -53,8 +55,9 @@ def grow(now, jobs, machines, history, options, planner=plan, background=False):
             gains = _gains(before, after)
             total = sum(gains.values()) - sum(max(0, after[job] - end) for job, end in before.items()
                                               if end is not None and after.get(job) is not None)
-            if total >= LEAST_S and max(gains.values(), default=0) >= LEAST_ONE_S:
-                tried.append((total, option, more, after, [job for job, gain in gains.items() if gain >= LEAST_ONE_S]))
+            helped = [job for job, gain in gains.items() if gain >= LEAST_ONE_S]
+            if total >= LEAST_S and any(waited[job] >= option.after for job in helped):
+                tried.append((total, option, more, after, helped))
         if not tried:
             break
         best = max(total for total, *_ in tried)

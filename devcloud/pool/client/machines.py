@@ -42,7 +42,7 @@ def _profile(path=None):
         kinds = []
         for k in said.get("kind", []):
             kind = dict(k)
-            for name in ("idle", "delete_after"):
+            for name in ("idle", "delete_after", "make_after"):
                 if name in kind:
                     kind[name] = seconds(kind[name])
             if "setup" in kind:

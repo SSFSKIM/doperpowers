@@ -87,6 +87,12 @@ class Growth(unittest.TestCase):
         self.assertEqual(self.names(jobs, [host(), there], [kind(up=60), back]), ["s"])
         self.assertEqual(self.names(jobs, [host()], [kind("dear", up=60, price=3), kind("cheap", up=90, price=1)]), ["cheap"])
 
+    def test_a_kind_that_is_made_only_for_who_has_waited_long(self):
+        dear = kind()
+        dear.after = 3600
+        for age, made in (600, []), (3600, ["big"]):
+            self.assertEqual(self.names([*self.full(), job(2, cores=8, gb=8, seconds=600, age=age)], [host()], [dear]), made)
+
     def test_much_work_gets_several_up_to_what_the_kind_may_have(self):
         jobs = [*self.full(), *(job(n, cores=8, gb=8, seconds=600) for n in range(2, 6))]
         self.assertEqual(len(self.names(jobs, [host()], [kind()])), 4)
