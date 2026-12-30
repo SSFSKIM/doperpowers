@@ -288,7 +288,7 @@ class Welcome(Machine):
         self.assertEqual(hello["token"], ep.token)
         self.assertEqual(hello["protocol"], {"major": 1, "minor": 0})
         self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc", "ledger-name",
-                                                 "moved", "sends-entered", "ownership"],
+                                                 "moved", "sends-entered", "ownership", "ownerships"],
                          "its archive copies only the admitted projection (O18 D9); it executes record.* (MAWS O8 M6b); "
                          "it keeps and acknowledges the org frame's locations (the project registry's §D); "
                          "it sends a thread's declared channels on its member frame (CH1, X5); its RPC ledger has a name; "
@@ -1144,6 +1144,8 @@ class Ownership(Machine):
                 make()
                 before = self.on_disk()
                 self.assertEqual(records.ownership(S1), want)
+                group = records.ownerships([S2, S1, S3])
+                self.assertEqual(group, {S2: records.ownership(S2), S1: want, S3: records.ownership(S3)})
                 self.assertEqual(self.on_disk(), before, "nothing is made, renewed or repaired")
 
     def test_whether_it_has_ended(self):
@@ -1273,6 +1275,42 @@ class Ownership(Machine):
             ("a record that does not read", lambda: (self.ended(), self.broken(records.record_path(S1))),
              {**ended, "record": "unread", "named": [], "machines": []}),
         ])
+
+    def test_one_check_of_the_processes(self):
+        self.runs()
+        path = os.path.join(os.environ["HOME"], ".claude", "sessions", "9.json")
+        sminos.write_json(path, {"sessionId": S2, "kind": "interactive"})
+        sessions = [S1, S2, S3]
+        want = {sid: records.ownership(sid) for sid in sessions}
+        self.assertEqual([v["standing"] for v in want.values()], ["running", "unknown", "never"])
+        with mock.patch.object(sminos, "_peer_files", wraps=sminos._peer_files) as walk:
+            self.assertEqual(records.ownerships(sessions), want)
+            self.assertEqual(walk.call_count, 1)
+        self.broken(path)
+        self.assertEqual([v["standing"] for v in records.ownerships(sessions).values()],
+                         ["running", "unknown", "unknown"])
+
+    def test_many_at_once(self):
+        self.record(("someone",), sid=S1)
+        self.ended()
+        self.record(source="default", sid=S2)
+        self.threaded(S2, S3)
+        sessions = [S1, S2, S3, S0]
+        before = self.on_disk()
+        want = {sid: records.ownership(sid) for sid in sessions}
+        with mock.patch.object(threads, "_human_strictly", wraps=threads._human_strictly) as read:
+            self.assertEqual(records.ownerships(sessions), want)
+            self.assertEqual(read.call_count, 1, "one walk of the threads for all of them")
+        self.assertEqual(self.on_disk(), before)
+        ep = self.endpoint()
+        self.uplink()
+        ep.wait(lambda f: f["t"] == "hello" and f.get("project") == self.own.id)
+        ep.send({"t": "ownerships?", "id": "wrong", "sessions": [S1, "../" + S2]},
+                {"t": "ownerships?", "id": "many", "sessions": [S1] * 1001},
+                {"t": "ownerships?", "id": "batch", "sessions": sessions})
+        ep.wait(lambda f: f["t"] == "ownerships" and f["id"] == "batch")
+        self.assertEqual(ep.frames("ownerships"), [{"t": "ownerships", "id": "batch", "held": want,
+                                                    "otherStores": False}])
 
     def test_over_the_link(self):
         self.record()

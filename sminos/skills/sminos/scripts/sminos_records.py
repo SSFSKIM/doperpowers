@@ -899,7 +899,30 @@ def ownership(sid):
     - `bound`: true where its record names nobody and it, or another session
       of its thread, was bound to a launch: MAWS's for a remote member, or
       one still pending here."""
-    before, unread, out = _home_of(sid), [], {}
+    return ownerships([sid])[sid]
+
+
+def ownerships(sessions):
+    """The same statements in one read. Share only the expensive walks, never
+    a judgement or a previous ask. A torn writer affects the sessions whose
+    evidence depends on that file, not every session in the group."""
+    before = {sid: _home_of(sid) for sid in sessions}
+    unread = []
+    try:
+        threads = sminos.threads_module().threads_of_strictly(sessions)
+    except sminos.PositionsUnread as e:
+        threads = {}
+        unread.append(str(e))
+    identity = _identity(unread)
+    files = _membership_files(unread)
+    bindings = {}
+    states = sminos.absences_now(before) if len(before) > 1 else {}
+    return {sid: _ownership(sid, home, threads.get(sid), identity, files, bindings, list(unread), states.get(sid))
+            for sid, home in before.items()}
+
+
+def _ownership(sid, before, thread, identity, files, bindings, unread, absence):
+    out = {}
     try:
         rec = _own_record(sid)
         kind = "none" if rec is None else "final" if is_final(rec) else "provisional"
@@ -908,16 +931,14 @@ def ownership(sid):
     if rec is not None:
         out.update(lane=lane_of(rec), owners=list(rec["owners"]))
     threads = sminos.threads_module()
-    try:
-        thread = threads.thread_of_strictly(sid)
-    except sminos.PositionsUnread as e:
-        thread = None
-        unread.append(str(e))
     named, machines = _names(rec)
     whose = {sid}
     if not any(m != MACHINE for m in named if isinstance(m, str)):
         whose.update(s for s in (thread or {}).get("sessions") or [] if sminos.UUID_RE.fullmatch(str(s)))
-        if _bound(whose, unread):
+        if not bindings:
+            bindings["sessions"], bindings["unread"] = _bindings()
+        unread.extend(bindings["unread"])
+        if not whose.isdisjoint(bindings["sessions"]):
             out["bound"] = True
     for other in whose - {sid}:
         try:
@@ -932,8 +953,8 @@ def ownership(sid):
             named += (sminos_audience.entry_of(s) or {}).get("owners") or []
     except sminos_audience.StreamUnknown as e:
         unread.append(str(e))
-    (me, former), lasts = _identity(unread), {}
-    for pid, session, host, events in _memberships(whose, unread):
+    (me, former), lasts = identity, {}
+    for pid, session, host, events in _memberships(whose, files, unread):
         # A name this machine had is still its own for the sessions it held under it, and may be another's since.
         if session not in former.get(host, ()):
             machines.append(host)
@@ -945,7 +966,8 @@ def ownership(sid):
         if session == sid:
             lasts.setdefault(pid, []).append(events)
     lasts = {pid: threads.in_effect(list(heapq.merge(*files, key=lambda e: e["ts"]))) for pid, files in lasts.items()}
-    absence = sminos.absence_now(sid)
+    if absence is None:
+        absence = sminos.absence_now(sid)
     # The home is read around the rest: a move takes and puts back the record and the log between its markers.
     homes = {before, _home_of(sid)}
     # The number of its home before the clock, and a `joined` before a retirement of the same moment.
@@ -1008,10 +1030,16 @@ def _listing(path, unread):
         return []
 
 
-def _bound(sids, unread):
-    """Whether one of the sessions is bound to a launch MAWS made for a
+# A bound id may be the only intact part of a torn file. Match at every
+# position, including adjacent and overlapping ids, like the single-id substring check.
+_BOUND_ID = re.compile(r"(?=(%s))" % sminos.UUID_RE.pattern[1:-1])
+
+
+def _bindings():
+    """Session ids bound to a launch MAWS made for a
     remote member (bind_launched), or to one of this sminos not claimed yet
     (bind). By the text: a file torn elsewhere still says so of them."""
+    found, unread = set(), []
     for kind, ext in (("launched", ".jsonl"), ("pending", ".session")):
         where = os.path.join(records_dir(), kind)
         names = _listing(where, unread)
@@ -1026,26 +1054,37 @@ def _bound(sids, unread):
             except OSError:
                 unread.append(name)
                 continue
-            if any(sid in text for sid in sids):
-                return True
-    return False
+            found.update(match[1] for match in _BOUND_ID.finditer(text))
+    return found, unread
 
 
-def _memberships(sids, unread):
-    """(project id, session, the machine it wrote as, its membership events)
-    for each writer file of the sessions in any project's log here, its
+def _membership_files(unread):
+    """(project id, machine name, path) by session for the writer files
+    in any project's log here, its
     audience streams' too, read from disk now. Found by the files' names and
     by nothing that would have to be whole first: not a registration, a
     catalog of streams, or the names this machine had."""
+    files = {}
     for pid in sminos._project_dirs(unread):
         if sminos.is_channel_id(pid):
             continue
         where = os.path.join(sminos.projects_root(), pid, "log")
         for name in _listing(where, unread):
-            for sid in sids:
+            if not name.endswith(".jsonl"):
+                continue
+            for sid in {m[1] for m in _BOUND_ID.finditer(name)}:
                 host, found, rest = name.partition("." + sid)
-                if found and rest.endswith(".jsonl") and rest[0] in ".~":
-                    yield pid, sid, host, _membership_lines(os.path.join(where, name), unread)
+                if found and rest.startswith((".", "~")):
+                    files.setdefault(sid, []).append((pid, host, os.path.join(where, name)))
+    return files
+
+
+def _memberships(sids, files, unread):
+    # Files for one writer keep directory order. A thread's other writers
+    # only contribute names; their order never chooses a membership.
+    for sid in sids:
+        for pid, host, path in files.get(sid, ()):
+            yield pid, sid, host, _membership_lines(path, unread)
 
 
 def _membership_lines(path, unread):

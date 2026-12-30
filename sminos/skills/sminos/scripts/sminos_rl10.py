@@ -303,8 +303,9 @@ class Connection:
 # send_since), so asking again is worth it; its session's bridge child has to be as new.
 # `ownership`: an `ownership? {id, session}` is answered with what is held here of whose that session is, one that has
 # ended included (sminos_records.ownership); an sminos without it passes the ask by, unanswered.
+# `ownerships`: the same for a bounded group, plus whether other engine stores are known here.
 CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "moved", "sends-entered",
-                "ownership")
+                "ownership", "ownerships")
 
 
 def hello_frame(token, version, policy, ledger=None):

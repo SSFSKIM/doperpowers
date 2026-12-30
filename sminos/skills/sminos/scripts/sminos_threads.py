@@ -733,10 +733,15 @@ def thread_of_strictly(session):
     whole. For a keyed door (the words door, sminos_words_act), which keeps what it answers."""
     if not session:
         return None
+    return threads_of_strictly([session])[session]
+
+
+def threads_of_strictly(sessions):
+    """One strict walk, in thread_of_strictly's order, for a group of engine sessions."""
     seats, unread = sminos.seats_strictly()
     if unread:
         raise sminos.PositionsUnread("whether session %s has a thread cannot be told: %s cannot be read"
-                                     % (session[:8], ", ".join(os.path.basename(u) for u in unread)))
+                                     % (sessions[0][:8], ", ".join(os.path.basename(u) for u in unread)))
     records = sminos.records_module()
     for s in seats:
         if "opened" not in s and s.get("current") and records.unreadable(s["current"]):
@@ -755,8 +760,16 @@ def thread_of_strictly(session):
                                    if n.endswith(".json") and _ID_RE.fullmatch(n[:-5])) if r is not None])
     live += stores[0]
     have = {t["thread"] for t in live}
-    aside = [t for t in stores[1] if t["thread"] not in have and (t["current"] == session or session in t["sessions"])]
-    return _selected(session, live, lambda: aside)
+    def by_session(rows):
+        matches = {}
+        for row in rows:
+            for sid in set(row["sessions"]) | {row["current"]}:
+                matches.setdefault(sid, []).append(row)
+        return matches
+
+    current = by_session(live)
+    aside = by_session(t for t in stores[1] if t["thread"] not in have)
+    return {sid: _selected(sid, current.get(sid, []), lambda: aside.get(sid, [])) for sid in sessions}
 
 
 def _human_strictly(path, tid):
