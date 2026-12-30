@@ -650,6 +650,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_trust.py"; then
     pass "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"
   else fail "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_handover_cut.py"; then
+    pass "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"
+  else fail "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_arrival.py"; then
     pass "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"
   else fail "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"; fi

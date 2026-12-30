@@ -371,7 +371,8 @@ class Receipt(Rig):
         with mock.patch.object(sminos, "send_frame", side_effect=send):
             got = self.deliver()
         self.assertIsNotNone(seen.get("receipt"), "prepared before the inbox was written")
-        self.assertEqual(seen["receipt"]["attempt"]["state"], "prepared")
+        self.assertEqual((seen["receipt"]["attempt"]["state"], "open" in seen["receipt"]["attempt"]), ("pushed", True))
+        self.assertNotIn("open", self.receipt(e)["attempt"], "told once the write was made")
         self.assertEqual([o for _, o in got["outcomes"]], [sminos.HOLDER_AWAITING], "pending, not PUSHED")
         self.assertEqual(got["delivered"], 0)
         r = self.receipt(e)
@@ -492,16 +493,81 @@ class Restart(Rig):
         self.pid = self.launch(S1)
         self.gate(self.pid)
 
-    def test_at_prepare_the_next_pass_pushes_the_same_id(self):
+    def conversation(self, *texts):
+        """The session's transcript, each text a row a push made; what the engine wrote while the deliverer was gone."""
+        d = os.path.join(os.environ["HOME"], ".claude", "projects", "p")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, S1 + ".jsonl"), "a") as f:
+            f.write(json.dumps({"type": "user", "sessionId": S1, "cwd": self.hp.root,
+                                "message": {"role": "user", "content": "work"}}) + "\n")
+            for text in texts:
+                body = text.partition("\n")[2].rpartition("\n")[0]
+                f.write(json.dumps({"type": "user", "sessionId": S1, "origin": {"kind": "peer", "body": body},
+                                    "message": {"role": "user", "content": "Another session:\n" + text}}) + "\n")
+        sminos.forget_caches()
+
+    def later(self, seconds=61):
+        """The pass a while later, by the clocks a look asks."""
+        return mock.patch.multiple(sminos.sibling_module("sminos_arrival"), RESTS=-1.0, QUIET=-1.0, WATCHED=-1.0)
+
+    def killed(self, point):
+        """A deliverer that ends at `point`: before the attempt is opened, before its write, or after it."""
+        at = {"prepared": mock.patch.object(hd, "opening", side_effect=SystemExit("killed")),
+              "opened": mock.patch.object(sminos, "send_frame", side_effect=SystemExit("killed")),
+              "written": mock.patch.object(hd, "pushed", side_effect=SystemExit("killed"))}[point]
+        with at, self.assertRaises(SystemExit):
+            self.deliver()
+
+    def test_an_attempt_never_opened_is_pushed_by_the_next_pass(self):
         e = self.arrive(OTHER, 1)
-        with mock.patch.object(sminos, "send_frame", side_effect=SystemExit("killed")):
-            with self.assertRaises(SystemExit):
-                self.deliver()
+        self.killed("prepared")
         r = self.receipt(e)
         self.assertEqual((r["attempt"]["state"], self.inbox(S1)), ("prepared", []))
         self.deliver()
         self.assertEqual(self.ids(), [[r["id"]]], "pushed once the deliverer is back, the same id")
         self.assertEqual(self.receipt(e)["attempt"]["n"], 1)
+
+    def test_an_open_attempt_never_written_goes_once_the_session_was_looked_at(self):
+        self.conversation()
+        e = self.arrive(OTHER, 1)
+        self.killed("opened")
+        self.assertEqual(self.receipt(e)["attempt"]["state"], "pushed", "what an older copy takes for one it leaves")
+        self.deliver()
+        self.assertEqual(self.inbox(S1), [], "whether it was written is not known yet")
+        with self.later():
+            self.deliver()
+            self.deliver()
+        self.assertEqual(self.ids(), [[self.receipt(e)["id"]]])
+        self.assertEqual(self.receipt(e)["attempt"]["n"], 1)
+
+    def test_an_open_attempt_that_was_written_is_never_written_again(self):
+        self.conversation()
+        e = self.arrive(OTHER, 1)
+        self.killed("written")
+        rid = self.receipt(e)["id"]
+        self.deliver()
+        self.assertEqual(self.ids(), [[rid]])
+        self.conversation(self.inbox(S1)[0])
+        with self.later():
+            self.deliver()
+            self.deliver()
+        self.assertEqual(self.ids(), [[rid]], "it stands in the conversation")
+        self.assertNotIn("open", self.receipt(e)["attempt"])
+        hd.admit([rid], self.pid, S1)
+        self.deliver()
+        self.assertEqual((self.ids(), self.settled(OTHER)), ([[rid]], 1))
+
+    def test_an_open_attempt_of_a_working_session_waits(self):
+        self.conversation()
+        self.arrive(OTHER, 1)
+        self.killed("written")
+        path = self.procs[S1][2]
+        d = json.loads(Path(path).read_text())
+        Path(path).write_text(json.dumps(dict(d, status="busy")))
+        sminos.forget_caches()
+        with self.later():
+            self.deliver()
+        self.assertEqual(len(self.inbox(S1)), 1, "a working session may hold it unread")
 
     def test_a_push_that_failed_before_it_reached_is_an_attempt_and_retried(self):
         e = self.arrive(OTHER, 1)
@@ -511,21 +577,6 @@ class Restart(Rig):
         self.assertEqual(self.record()[OTHER]["attempts"], 1)
         self.deliver()
         self.assertEqual(self.ids(), [[self.receipt(e)["id"]]])
-
-    def test_at_the_inbox_write_the_push_is_made_again_under_the_same_id(self):
-        """At least once: the frame went, the deliverer died before it noted
-        so; the next pass pushes the same attempt again."""
-        e = self.arrive(OTHER, 1)
-        with mock.patch.object(hd, "pushed", side_effect=SystemExit("killed")):
-            with self.assertRaises(SystemExit):
-                self.deliver()
-        self.deliver()
-        rid = self.receipt(e)["id"]
-        self.assertEqual(self.ids(), [[rid], [rid]])
-        self.assertEqual(self.receipt(e)["attempt"]["n"], 1)
-        self.deliver()
-        self.assertEqual(len(self.inbox(S1)), 2, "then never again")
-        self.assertEqual(self.settled(OTHER), 0)
 
     def test_a_release_of_an_attempt_whose_push_was_never_noted_is_honoured(self):
         """The frame went and the deliverer died before it noted so; the

@@ -9675,6 +9675,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     channels = channels_module() if o is not None else None
     policy = sibling_module("sminos_policy")
     outcomes = sibling_module("sminos_outcomes")
+    arrival = sibling_module("sminos_arrival")
     gate = WordsGate(project) if sibling_module("sminos_rl10").cut_over() else None
     reach = ReachGate(project) if gate is not None else None
     if gate is not None:
@@ -9725,8 +9726,10 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                             # push accepted included: a mark, a refusal, `recorded` are the thread's alone.
                             raise PassLost()
                         outside = not channels.appended_here(project, e)
-                    if noted and noted[0] == e["seq"]:
-                        outcome = noted[1]
+                    cut = arrival.cut_off(project, session, e, noted=noted[1] if noted and noted[0] == e["seq"] else None,
+                                          **_th(o))
+                    if cut not in (None, "again"):
+                        outcome = cut
                     elif (owed := holder_owed(project, member, session, e, **_kw(o))) \
                             not in (None, HOLDER_RETRY):
                         outcome = owed
@@ -9901,6 +9904,7 @@ def holder_owed(project, member, session, e, owing=None):
     if not hd.exists(project.id, session, e, **_th(owing)):
         return None
     peer = peer_for_session(session)
+    hd.look(project.id, session, e, peer, **_th(owing))   # one left open by a deliverer that died
     plan = hd.plan(project.id, session, e, event_hash(e), peer.get("pid") if peer else None, existing_only=True,
                    prepare=False, **_th(owing))
     if plan is None:
@@ -10139,16 +10143,23 @@ def holder_carry(plan, project, member, session, e, peer, owing=None):
                           **({} if owing is None else {"looked": peer}), **_kw(owing))
     text = frame_of(project, e, words=plan.words) if plan.body == "full" \
         else holder_wake(project, e, plan.words)
+    hd = holder_module()
+    try:
+        hd.opening(plan.receipt, plan.attempt, session)
+    except (OSError, hd.Unreadable) as err:
+        return "failed:its receipt could not be opened: %s" % err
     try:
         # The receipt's verdict rides along: the reach gate tells a peer's push from a person's words by it.
         control_module().push_live(peer, session, text, e, project, words=plan.words,
                                    marker=holder_module().marker(plan.receipt, plan.attempt, plan.body))
     except PushHeld as err:
+        hd.unopened(plan.receipt, plan.attempt)
         return err.outcome()   # its receipt stays prepared: its next step is a push (HOLDER_RETRY)
     except SendFailed as err:
         if err.phase == "before":
+            hd.unopened(plan.receipt, plan.attempt)
             return "failed:%s" % err
-    holder_module().pushed(plan.receipt, plan.attempt)
+    hd.pushed(plan.receipt, plan.attempt)
     return HandedOff()
 
 
@@ -10544,8 +10555,10 @@ def deliver_verdict(project, member, event, verdict, owing=None, word=None, log=
                 raise PassLost()   # before anything is decided of it, an earlier pass's receipt accepted included
             if word is not None and channels_module().take_word(o, e, word, verdict) is None:
                 return None   # the kept word gone (another carrier took it), stale or not this event's: nothing
-            if noted and noted[0] == e["seq"]:
-                outcome = noted[1]
+            cut = sibling_module("sminos_arrival").cut_off(
+                project, session, e, noted=noted[1] if noted and noted[0] == e["seq"] else None, **_th(o))
+            if cut not in (None, "again"):
+                outcome = cut
             elif (owed := holder_owed(project, member, session, e, **_kw(o))) \
                     not in (None, HOLDER_RETRY):
                 outcome = owed
@@ -11240,8 +11253,10 @@ def deliver_reach(project, member, event, verdict, reason=None, owing=None, word
                 raise PassLost()   # before anything is decided of it, an earlier pass's receipt accepted included
             if word is not None and channels_module().take_word(o, e, word, verdict) is None:
                 return None   # the kept word gone (another carrier took it), stale or not this event's: nothing
-            if noted and noted[0] == e["seq"]:
-                outcome = noted[1]
+            cut = sibling_module("sminos_arrival").cut_off(
+                project, session, e, noted=noted[1] if noted and noted[0] == e["seq"] else None, **_th(o))
+            if cut not in (None, "again"):
+                outcome = cut
             elif (owed := holder_owed(project, member, session, e, **_kw(o))) \
                     not in (None, HOLDER_RETRY):
                 outcome = owed
@@ -22384,6 +22399,14 @@ class SendDelivery:
         # A send shares deliver_next's lock. Honor its writer's handoff
         # before routing anything, even if the agent's bridge has since gone.
         noted = _delivery(record, writer).get("pushed")
+        arrival = sibling_module("sminos_arrival")
+        if self.queue:
+            first = next((e for e in self.queue if noted and e["seq"] == noted[0]), self.queue[0])
+            cut = arrival.cut_off(project, session, first, noted=noted[1] if noted and noted[0] == first["seq"] else None)
+            if cut is not None and cut.startswith("held:"):
+                self.held = "an earlier hand-over to it was interrupted, and whether that arrived is being looked at"
+                return
+            noted = None if cut in (None, "again") else [first["seq"], cut]
         if noted:
             for i, pushed in enumerate(self.queue):
                 if pushed["seq"] != noted[0]:
@@ -22477,10 +22500,10 @@ class SendDelivery:
         self.word = "sent" if live else "woken"
         for text, route, carried in self.runs(live):
             self.pushing, self.run = route, carried
-            # An agent run is a singleton. Settle the skipped prefix first:
-            # its pre-handoff fence makes only the fenced seq settleable.
-            if agent_of(route, session) and self.queue[0] != route:
-                self.landed(self.queue[self.queue.index(route) - 1], "recorded")
+            # Settle the skipped prefix first: the mark before a hand-over
+            # makes only the marked seq, the run's first, settleable.
+            if self.queue[0] != carried[0]:
+                self.landed(self.queue[self.queue.index(carried[0]) - 1], "recorded")
             control_module().push_live(peer, session, text, route, self.project, carried=carried)
             self.landed(route)
         self.pushing, self.run = None, []

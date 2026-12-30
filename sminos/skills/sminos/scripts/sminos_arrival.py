@@ -53,6 +53,15 @@ steps, or STUCK_LONG whatever the session does (one long step, a dialog open:
 messages are read between steps). It is withdrawn once nothing has waited
 STUCK_S (tell).
 
+**Cut off.** A hand-over is marked before it is made (Handover.mark): an entry `open` here, and the delivery record's
+`pushed` with `sent?`, which every copy obeys. Whoever died between the mark and the settlement left the event owed, and
+a hand-over again would give the conversation a second copy where the first was written. So the next pass asks `cut_off`
+first: it settles one that is in the conversation, or whose write was noted; one that was never written goes again, on a
+loss's evidence, once no process runs the session, or once the session is idle QUIET later with all of its transcript
+read and this process looking since WATCHED (`never`; the last guards a machine that slept with the message on its
+way); until then it is held. With no entry to look with (the check off, no daemon at
+the push, an older copy's pass) the mark settles it as uncertain, and nothing sends it again.
+
 All of it is the work of `daemon run`: a push made while none runs is watched and held back by nothing, as before.
 The machine's policy turns all of it off (`sminos daemon policy
 --check-arrival off`): the ledgers are then removed, and pushes go as before.
@@ -82,6 +91,9 @@ GRACE = 30.0            # s a loss stands before it is acted on
 LAG = 900.0             # s after a hand-over in which the engine may still be about to queue the message, or to drop it
 MS = 0.001              # a row's time is cut to the millisecond, on the clock hand-overs are timed by
 RESTS = 60.0            # s a session has been idle when nothing waits in it any more
+QUIET = WATCHED = LAG   # s after a hand-over that was cut off before an idle session proves that nothing was written: an
+#                         engine that stands still takes a message up minutes late. `WATCHED` is on this process's own
+#                         clock, which stands still while the machine sleeps
 STUCK_S, STUCK_STEPS = 900.0, 3   # s the oldest unread message waits, and the model steps begun meanwhile, before
 #                         the owner is told: one long step on a loaded machine is no stuck queue
 STUCK_LONG = 3600.0     # s after which the owner is told whatever the session does
@@ -128,7 +140,7 @@ def sessions():
 
 def _empty():
     return {"v": 1, "at": None, "sent": [], "again": {}, "held": {}, "pace": None, "notices": [], "requests": [],
-            "queue": "", "left": [], "proc": "", "since": 0.0, "told": None}
+            "queue": "", "left": [], "proc": "", "since": 0.0, "told": None, "came": {}}
 
 
 def load(session):
@@ -153,7 +165,7 @@ def _save(session, led):
     """Written while anything in it waits, else removed."""
     now = time.time()
     led["pace"] = [_paced(led, now), now] if _paced(led, now) else None
-    if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or _full(led):
+    if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or led["came"] or _full(led):
         # `full`, and `in` in the entries: what a copy of 1.143 to 1.145.0, which a session keeps until it is restarted,
         # holds its own pushes back by.
         S.write_json(_path(session), dict(led, full=now if _full(led) else 0.0))
@@ -324,6 +336,7 @@ def _arrived(led, head, text):
     for x in [x for x in led["sent"] if x["t0"] == got["t0"]]:
         led["sent"].remove(x)
         led["again"].pop(x["key"], None)
+        led["came"][x["key"]] = [time.time(), x.get("thread")]
     if exact is None:
         return   # another stream's of the same head, or a text the engine changed: it proves nothing of the others
     for x in led["sent"]:
@@ -403,7 +416,7 @@ def unread(led, peer, now):
     to come, and of the older ones no more than the queue holds."""
     if peer is None or _idle(peer, now):
         return []
-    mine = [x for x in led["sent"] if x["proc"] == proc_of(peer) and "lost" not in x]
+    mine = [x for x in led["sent"] if x["proc"] == proc_of(peer) and "lost" not in x and "open" not in x]
     old = [x for x in mine if now - x["t1"] >= LAG]
     old = old[len(old) - min(len(old), led["queue"].count("m")):]
     return old + [x for x in mine if now - x["t1"] < LAG]
@@ -445,7 +458,9 @@ class Handover:
     (Unread) or noted in the session's ledger. Under the ledger's lock, so pushes to one session are handed over one
     after the other. Nothing of its own that fails stops a push."""
 
-    def __init__(self, session, peer, project, events, text, thread=None, sender=""):
+    def __init__(self, session, peer, project, events, text, thread=None, sender="", home=None):
+        self.home = home   # the project whose delivery record holds the events; None: none to mark
+        self.marked = False
         self.session, self.peer, self.events, self.thread = session, peer, events, thread
         self.pid = str(getattr(project, "id", project) or "")
         self.head, self.print, self.name = head_of(text), _print(text), S.envelope_name(sender)
@@ -491,11 +506,44 @@ class Handover:
         if self.led is not None:
             peer = self.peer = S.bound_peer(peer, self.session)
         self.t0 = time.time()
+        self.mark()
         return peer
+
+    def mark(self):
+        """That this hand-over is about to be made, kept before the write: the ledger's entry, then the delivery
+        record's mark, durably (a batch's first event holds the rest of it back). A push that cannot be marked is not
+        made: interrupted, it would be made twice."""
+        if not self.watched or self.home is None:
+            return
+        try:
+            if self.led is not None:
+                self.note(done=False)
+        except Exception as e:  # noqa: BLE001 — the mark below still stops a second copy
+            S.daemon_log("arrival: a push to %s could not be opened: %r" % (self.session, e))
+        e = self.events[0]
+        try:
+            S.delivered_handoff(self.home, self.thread or self.session, S.position(e), e["seq"])
+        except (S.PositionsUnread, S.DeliveryUnreadable):
+            raise
+        except (OSError, ValueError) as err:
+            raise S.SendFailed("before", "its hand-over could not be marked: %s" % err)
+        self.marked = True
+
+    def unmark(self):
+        """Nothing was written: owed as it was."""
+        if self.led is not None:
+            keys = {key_of(self.pid, e) for e in self.events}
+            self.led["sent"] = [x for x in self.led["sent"] if not (x["key"] in keys and "open" in x)]
+            _save(self.session, self.led)
+        if self.marked:
+            e = self.events[0]
+            S.delivered_handoff_clear(self.home, self.thread or self.session, S.position(e), e["seq"])
 
     def __exit__(self, kind, err, _tb):
         try:
-            if self.led is not None and (err is None or getattr(err, "phase", "") == "after"):
+            if err is not None and getattr(err, "phase", "") == "before":
+                self.unmark()
+            elif self.led is not None and (err is None or getattr(err, "phase", "") == "after"):
                 self.note()
         except Exception as e:  # noqa: BLE001
             S.daemon_log("arrival: a push to %s could not be noted: %r" % (self.session, e))
@@ -503,7 +551,7 @@ class Handover:
             self.locked.close()
         return False
 
-    def note(self):
+    def note(self, done=True):
         led, now = self.led, time.time()
         for e in self.events:   # one frame may carry several of a writer's: its first line is the head of them all
             key = key_of(self.pid, e)
@@ -512,9 +560,72 @@ class Handover:
                                 "source": S.recipient(e, self.session), "thread": self.thread,
                                 "head": self.head, "print": self.print, "name": self.name,
                                 "t0": self.t0, "t1": now, "ack": bool(self.ack), "proc": proc_of(self.peer),
-                                "copy": (led["again"].get(key) or [0])[0] + 1})
-        led["pace"] = [_paced(led, now) + 1, now]
+                                "copy": (led["again"].get(key) or [0])[0] + 1, **({} if done else {"open": True})})
+        if done:
+            led["pace"] = [_paced(led, now) + 1, now]
         _save(self.session, led)
+
+
+# ------------------------------------------------------------------ a hand-over that was cut off
+
+CUT_OFF = "its hand-over was interrupted, and whether it reached the session is being looked at"
+_LOOKED = {}   # (session, what was handed over) → when this process first looked for it, on the monotonic clock
+
+
+def watched(session, what):
+    """Whether this process has looked for it for WATCHED."""
+    return time.monotonic() - _LOOKED.setdefault((session, what), time.monotonic()) >= WATCHED
+
+
+def quiet(peer, t0, now):
+    """Whether the process sits idle QUIET after a hand-over at `t0`: its queue holds nothing."""
+    return _idle(peer, now) and now - t0 > QUIET
+
+
+def cut_off(project, session, e, thread=None, noted=None):
+    """What to make of an owed event that may have been handed over by a pass that never settled it. None: no sign of
+    one, it goes as any other. A push's word: settle it on that. `held:…`: not known yet, owed. "again": it never reached
+    the session, its mark is gone, it goes now. `noted`: the outcome the delivery record's mark names. The caller holds
+    the delivery lock."""
+    if noted not in (None, "sent?") or not os.path.exists(_path(session)):
+        return noted
+    key = key_of(project.id, e)
+    peer = S.peer_for_session(session)
+    with _lock(session, WAIT):
+        led = load(session)
+        whole = False
+        if any(x["key"] == key and "open" in x for x in led["sent"]):
+            _in_process(led, peer)
+            whole = look(session, led)[1]
+            judge(led, peer, time.time())
+            _save(session, led)
+        if (led["came"].get(key) or [0, ""])[1] == thread:
+            return "sent"
+        x = next((x for x in led["sent"] if x["key"] == key and x.get("thread") == thread), None)
+        if x is None:
+            return noted
+        if "open" not in x:
+            return "sent" if noted is None or x["ack"] else noted   # the write was made and noted: watched from here on
+        if x.get("blind"):
+            return "sent?"   # its row may stand in what was passed over
+        if "lost" not in x and not (whole and peer is None and S.absent_now(session)):
+            return "held:%s" % CUT_OFF
+        led["sent"].remove(x)
+        _spend(led, x)
+        _LOOKED.pop((session, key), None)
+        _save(session, led)
+    if noted is not None:
+        S.delivered_handoff_clear(project, thread or session, S.position(e), e["seq"])
+    S.daemon_log("arrival: the hand-over of %s (%s) to %s was interrupted before it reached the session: handed over now" % (
+        S.event_ref(e), project.name, session))
+    return "again"
+
+
+def _settled(session, key, thread):
+    """Whether what came is settled in its delivery record (read with no lock: a settlement only grows)."""
+    pid, writer, seq = key.split(" ")
+    p = S.known_project(pid)
+    return p is None or int(seq) <= S._delivery(S.delivered_load(p, thread or session), writer)["settled"]
 
 
 # ------------------------------------------------------------------ the watcher
@@ -631,14 +742,19 @@ def visit(session, now=None):
         if peer is not None and _idle(peer, now):
             led["queue"] = ""
         judge(led, peer, now)
+        for x in [x for x in led["sent"] if "open" in x and "lost" not in x and not x.get("blind")]:
+            if watched(session, x["key"]) and whole and peer is not None and quiet(peer, x["t0"], now):
+                _prove(x, "never", now)
+        led["came"] = {k: v for k, v in led["came"].items() if now - v[0] < KEPT and not _settled(session, k, v[1])}
         led["sent"] = [x for x in led["sent"] if now - x["t1"] < KEPT]
         led["again"] = {k: v for k, v in led["again"].items() if now - v[1] < KEPT or _still_owed(session, k)}
         again = set()
         if led["held"] and (peer is None or not refusal(led, peer, now)):
             again, led["held"] = set(led["held"]), {}
         ripe = [dict(x) for x in led["sent"]
-                if "lost" in x and (x["lost"][1] == "restarted" or now - x["lost"][0] >= GRACE)] \
+                if "lost" in x and "open" not in x and (x["lost"][1] == "restarted" or now - x["lost"][0] >= GRACE)] \
             if whole and peer is not None else []
+        cut = {x["project"] for x in led["sent"] if "open" in x and "lost" in x}   # goes now (cut_off)
         waits, told = stuck(led, peer, now), led["told"]
         tells = bool(waits) and not told and held_up(led, waits, now)
         if tells:
@@ -662,7 +778,7 @@ def visit(session, now=None):
             pass   # a pass runs for the recipient: the next look
         except (OSError, S.PositionsUnread) as e:
             S.daemon_log("arrival: %s's lost message %s waits: %r" % (session[:8], x["key"], e))
-    return again, left or bool(ripe)
+    return again | cut, left or bool(ripe)
 
 
 def visit_all():
