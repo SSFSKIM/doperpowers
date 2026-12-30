@@ -575,6 +575,7 @@ def why_words(r):
 
 
 AGAIN = "Sent again it may arrive twice"
+ENDED = "If the session runs again, send it again: nothing else will"
 
 
 def step_words(r):
@@ -597,7 +598,8 @@ def step_words(r):
     if step == "answered":
         return "it wrote to you at %s (%s), with your message in its conversation" % (at, r.get("ref"))
     if step == "undelivered":
-        return "not delivered: %s. Nothing tries again" % (why_words(r) or "it was given up")
+        return "not delivered: %s. %s" % (why_words(r) or "it was given up", ENDED if r.get("why") == "ended"
+                                          else "Nothing tries again")
     return "not known. %s" % AGAIN
 
 
@@ -613,7 +615,9 @@ def notice_words(m, r, to):
         why = why_words(r)
         return "%s %s/%s to %s is held%s; it is handed over once the session runs again" % (
             whose, m["project"], m["ref"], to, ": %s" % why if why else "")
-    return "%s %s/%s to %s was not delivered: %s" % (whose, m["project"], m["ref"], to, why_words(r) or "it was given up")
+    return "%s %s/%s to %s was not delivered: %s%s" % (
+        whose, m["project"], m["ref"], to, why_words(r) or "it was given up",
+        ". %s" % ENDED if r.get("why") == "ended" else "")
 
 
 def told_held(project, e, session, read_only):

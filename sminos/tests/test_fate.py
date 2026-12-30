@@ -189,7 +189,8 @@ class Moves(Pair):
         self.assertEqual(len(said), 2, said)
         self.assertIn("to resting on mb is held: a wake would run it in a mode that asks for approval; it is handed "
                       "over once the session runs again", said[0])
-        self.assertIn("to done on mb was not delivered: its session ended first", said[1])
+        self.assertIn("to done on mb was not delivered: its session ended first. If the session runs again, send it "
+                      "again: nothing else will", said[1])
 
     def test_a_sender_that_was_off_learns_it_on_its_return(self):
         self.say()
