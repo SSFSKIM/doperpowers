@@ -15,7 +15,7 @@ hands a reply over, and only on the endpoint's word for that one delivery (G4).
      "event": {"kind": "human", "writer": "<machine>/press", "seq": <n>, "ts": <at>, "from": "human",
                "to": [{"session", "alias"}], "text", "press": {"key", "at"}},
      "taken": {"delivery": "running" | "waking" | "held", "hold": <why> (held alone), "words": <the verdict's>},
-     "attempts": <n>,
+     "attempts": <n>, "firstFailure": <epoch seconds, once a push failed>,
      "handing": {"at", "route": "receipt" | "bridge" | "inbox"}    while a hand-over is marked (G13)
      "settled": {"at", "outcome"}}                                  once settled: `event.text`, `press.proof` gone
 
@@ -422,11 +422,12 @@ def unmark(key):
 
 
 def count_attempt(key):
-    """One failed attempt counted, the mark off; the attempts now."""
+    """One failed attempt counted, the mark off; the reply with its failure count and clock."""
     def change(r):
         r.pop("handing", None)
         r["attempts"] = int(r.get("attempts") or 0) + 1
-    return _rewrite(key, change)["attempts"]
+        r["firstFailure"] = S.failure_since(r)
+    return _rewrite(key, change)
 
 
 def settle(key, outcome):

@@ -391,9 +391,10 @@ class Revocation(Machine):
         self.arrive(self.p, "hub/mem-1", 2, signer=DEV_B)
         with self.delivered_lock(self.p, S1):
             sminos.delivered_fail(self.p, S1, "hub/mem-1", 1)
+        since = self.record(self.p, S1)["hub/mem-1"]["firstFailure"]
         self.revoke_owed(devices=["dev-b"])
         self.assertEqual(self.record(self.p, S1)["hub/mem-1"], {"settled": 0, "pending": 1, "attempts": 1,
-                                                                "revoked": [2]})
+                                                                "firstFailure": since, "revoked": [2]})
         with self.delivered_lock(self.p, S1):
             self.assertEqual(sminos.delivered_fail(self.p, S1, "hub/mem-1", 1), 2, "retried, no ValueError")
             sminos.delivered_settle(self.p, S1, "hub/mem-1", 1)

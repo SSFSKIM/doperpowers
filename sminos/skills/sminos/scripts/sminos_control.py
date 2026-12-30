@@ -258,7 +258,7 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
     # last paragraph, one empty line after its last frame: a frame's header stays the text's first line (a receipt's
     # marker before it), and on the inbox the reply line alone follows the line. Removed once this push was made,
     # only while it is still that wake's.
-    # A reply's event (S.reply_event) closes with the note of when it was written (S.reply_note), the same paragraph
+    # A late reply (S.reply_event) closes with the note of when it was written (S.reply_note), the same paragraph
     # on every route and on a receipt's pointer: alone, or after the wake's line in that line's own paragraph.
     line = S.wake_line_for(peer, session)
     said = S.wake_module().line_text(line[1]) if line is not None else None

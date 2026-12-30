@@ -503,11 +503,23 @@ class NeverTwice(Rig):
 
 
 class Note(Rig):
+    def test_a_prompt_reply_keeps_the_frame_and_only_the_owners_words(self):
+        sid, _ = self.live()
+        r = self.reply(sid, "yes", pressed=sminos.now(ms=True))
+        self.assertEqual(self.deliver(r, "words"), "sent")
+        self.assertEqual(self.bridged(), [self.head(r, "yes")])
+        when = sminos._ts_epoch(r["event"]["press"]["at"])
+        with mock.patch.object(time, "time", return_value=when + 299):
+            self.assertEqual(sminos.reply_note(r["event"], "wake line"), "wake line")
+        with mock.patch.object(time, "time", return_value=when + 300):
+            self.assertIn("was written on", sminos.reply_note(r["event"]))
+
     def test_a_pressed_time_after_the_doors_is_the_doors(self):
         sid, _ = self.live()
         ahead = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 3600))
         r = self.reply(sid, "from a clock ahead", pressed=ahead)
-        self.assertEqual(self.deliver(r, "words"), "sent")
+        with mock.patch.object(time, "time", return_value=time.time() + 301):
+            self.assertEqual(self.deliver(r, "words"), "sent")
         [text] = self.bridged()
         day, minute = r["at"][:10], r["at"][11:16]
         self.assertTrue(text.endswith("written on %s at %s UTC, and reached this session when it could be "
@@ -777,13 +789,26 @@ class Ledger(Rig):
                 self.assertEqual((got["attempts"], "handing" in got, "settled" in got), (1, False, False))
                 self.assertEqual((self.inbox(sid), self.bridge), ([], []), "nothing to the inbox")
 
+    def test_a_slow_bridge_does_not_lose_the_reply_even_past_the_attempt_limit(self):
+        sid, _ = self.live()
+        self.no_bridge.add(sid)
+        r = self.reply(sid)
+        with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 2):
+            for _ in range(3):
+                self.assertTrue(self.deliver(r, "words").startswith("failed:"))
+                self.assertIsNone(self.outcome(r))
+            self.no_bridge.remove(sid)
+            self.assertEqual(self.deliver(r, "words"), "sent")
+        self.assertEqual(len(self.bridge), 1)
+
     def test_the_attempts_given_up_settle_failed(self):
         sid, _ = self.live()
         self.no_bridge.add(sid)
         r = self.reply(sid)
         with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 2):
             self.assertTrue(self.deliver(r, "words").startswith("failed:"))
-            self.assertTrue(self.deliver(r, "words").startswith("failed:"))
+            with mock.patch.object(time, "time", return_value=time.time() + 601):
+                self.assertTrue(self.deliver(r, "words").startswith("failed:"))
         self.assertEqual(self.outcome(r), "failed")
         self.assertIn("gave up delivering reply %s" % r["key"], self.daemon_log())
 

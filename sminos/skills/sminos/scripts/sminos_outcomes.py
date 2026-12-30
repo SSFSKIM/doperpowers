@@ -14,7 +14,7 @@ the outcome here, in the project's `outcomes.jsonl`, before the settlement:
 session, or the stopped seat resumed with it), `uncertain` (the frame was
 written and no answer came: settled, never pushed again), `recorded` (the
 recipient was not running and is pushed nothing), `refused-read-only` (the
-machine's policy), `failed` (given up after DELIVERY_ATTEMPTS); on a machine
+machine's policy), `failed` (given up after both delivery bounds); on a machine
 cut over to its endpoint (RL10, O12 M6) also `refused-words` (the endpoint
 refused a person's words into the session) and `refused-revoked` (the
 event's signer was revoked: it is marked, never delivered, and settles in
@@ -93,7 +93,7 @@ def of_push(push, member):
     if push in UNCERTAIN:
         return "uncertain", UNCERTAIN[push]
     if push.startswith("failed"):
-        return "failed", "given up after %d attempts: %s" % (sminos.DELIVERY_ATTEMPTS, push[len("failed:"):])
+        return "failed", "given up after at least %d attempts: %s" % (sminos.DELIVERY_ATTEMPTS, push[len("failed:"):])
     if member.seat is None:
         return "recorded", ("the session is not running here (closed, or its membership ended): the message is "
                             "recorded, and was not pushed to it")

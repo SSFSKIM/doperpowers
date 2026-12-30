@@ -297,6 +297,31 @@ class Once(Asks):
 
 
 class Answers(Asks):
+    def test_an_answer_before_the_bridge_is_ready_does_not_spin_at_endpoint_speed(self):
+        sid, _ = self.live()
+        self.no_bridge.add(sid)
+        r = self.reply(sid)
+        link = self.link()
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        self.assertEqual(self.ask(link), [])
+        self.assertIsNone(self.outcome(r))
+        self.no_bridge.remove(sid)
+        with mock.patch.object(time, "monotonic", return_value=time.monotonic() + 12):
+            [again] = self.ask(link)
+            self.answer(link, again, "words")
+        self.assertEqual(self.outcome(r), "sent")
+
+    def test_while_the_inbox_is_still_starting_a_reply_waits_without_spinning_or_counting(self):
+        sid, proc = self.maws()
+        r = self.reply(sid)
+        link = self.link()
+        [ask] = self.ask(link)
+        self.peer_set(proc, messagingSocketPath=os.path.join(self.home, "gone.sock"))
+        self.answer(link, ask, "words")
+        self.assertEqual(self.stored(r)["attempts"], 0)
+        self.assertEqual(self.ask(link), [])
+
     def test_sixty_one_unanswered_asks_count_nothing(self):
         sid, _ = self.live()
         r = self.reply(sid)
