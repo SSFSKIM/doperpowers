@@ -87,8 +87,11 @@ def parent_pid(pid):
 
 def pid_alive(pid):
     try:
-        os.kill(int(pid), 0)
-    except (ProcessLookupError, ValueError, TypeError):
+        pid = int(pid)
+        if pid <= 0:   # kill would check a process group, not a process
+            return False
+        os.kill(pid, 0)
+    except (ProcessLookupError, ValueError, TypeError, OverflowError):
         return False
     except PermissionError:
         return True

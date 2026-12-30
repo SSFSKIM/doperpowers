@@ -254,7 +254,7 @@ def matches(expected, actual, vary=()):
 
 
 LEDGER_RE = re.compile(r"[A-Za-z0-9_-]{22}")
-SINCE = ("sends-entered", "ownership")   # hello capabilities the pinned conversation was recorded before
+SINCE = ("sends-entered", "ownership", "ownerships")   # hello capabilities the pinned conversation was recorded before
 
 
 def as_pinned(want, f):
