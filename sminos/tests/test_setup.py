@@ -41,9 +41,10 @@ case "$*" in
   *daemon-reload*) test ! -f interrupted || exit 1; /bin/rm -f stale ;;
   *enable\ --now*) test ! -f activation-fails || exit 1; : > enabled; : > running ;;
   *" stop "*) /bin/rm -f running ;;
-  bootout*) /bin/rm -f running; : > busy ;;
+  bootout*) /bin/rm -f running throttled; : > busy ;;
   bootstrap*) if test -f busy; then /bin/rm busy; exit 5; fi; : > running ;;
-  *restart*|kickstart*) : > running ;;
+  kickstart*) test ! -f throttled || exit 1; : > running ;;
+  *restart*) : > running ;;
   *) exit 1 ;;
 esac
 """
@@ -108,7 +109,7 @@ class Setup(unittest.TestCase):
                     continue
                 with conn:
                     conn.settimeout(1)
-                    if conn.recv(4096) and (self.home / "running").exists():
+                    if conn.recv(4096) and (self.home / "running").exists() and not (self.home / "throttled").exists():
                         conn.sendall(b'{"t":"refuse","v":1,"why":"protocol 1 only"}\n')
 
         t = threading.Thread(target=serve)
@@ -271,6 +272,15 @@ class Setup(unittest.TestCase):
         self.assertTrue(self.changes.exists(), "the manager still uses the old definition")
         self.assertIn("bootout", self.changes.read_text())
         self.assertIn("bootstrap", self.changes.read_text())
+
+    def test_loaded_but_unresponsive_launch_agent_recovers_without_waiting_for_the_throttle(self):
+        self.env.update(SMINOS_SERVICE="launchd")
+        self.responder()
+        self.call("setup", "--yes")
+        (self.home / "throttled").touch()
+        self.call("setup", "--yes")
+        self.assertFalse((self.home / "throttled").exists())
+        self.assertIn("nothing to do", self.call("setup").lower())
 
     def test_launchd_running_previous_environment(self):
         self.env.update(SMINOS_SERVICE="launchd")

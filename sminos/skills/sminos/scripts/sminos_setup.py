@@ -303,7 +303,9 @@ def setup(yes):
         os.makedirs(sminos.root(), mode=0o700, exist_ok=True)  # managers open daemon.out before exec
     # systemd forgets NeedDaemonReload as soon as daemon-reload returns,
     # even when the old process survives it. Leave a stopped job on interruption.
-    if loaded and (install or stale):
+    # launchctl kickstart can wait out the job's full 60-second throttle;
+    # unloading and bootstrapping also picks up its latest environment.
+    if loaded and start and (mac or install or stale):
         if mac:
             manager("launchctl", "bootout", JOB, required=True)
         else:
@@ -312,14 +314,11 @@ def setup(yes):
     if install:
         daemon.cmd_install(None, quiet=True, environment=environment)
     if mac and start:
-        if loaded:
-            manager("launchctl", "kickstart", "-k", JOB, required=True)
-        else:
-            # launchd can return error 5 for several seconds after bootout.
-            for delay in (0, 1, 2, 3):
-                time.sleep(delay)
-                if manager("launchctl", "bootstrap", DOMAIN, str(service), required=delay == 3) is not None:
-                    break
+        # launchd can return error 5 for several seconds after bootout.
+        for delay in (0, 1, 2, 3):
+            time.sleep(delay)
+            if manager("launchctl", "bootstrap", DOMAIN, str(service), required=delay == 3) is not None:
+                break
     if not mac and (start or not enabled):
         manager("systemctl", "--user", "daemon-reload", required=True)
         manager("systemctl", "--user", "enable", "--now", UNIT, required=True)
