@@ -1159,6 +1159,8 @@ class Ownership(Machine):
              {"standing": "ended", "reason": "retire", **final}),
             ("another continues it", lambda: (self.record(), self.joined(), self.retired("continued", to=S2)),
              {"standing": "ended", "reason": "continued", **final}),
+            ("an unreadable move destination", lambda: (self.record(), self.joined(), self.retired("moved", project=[])),
+             {"standing": "unknown", **final}),
             ("moved to no project", lambda: (self.record(), self.joined(), self.retired("moved", project="")),
              {"standing": "ended", "reason": "moved", **final}),
             ("a member with no process", lambda: (self.record(), self.joined()), {"standing": "member", **final}),

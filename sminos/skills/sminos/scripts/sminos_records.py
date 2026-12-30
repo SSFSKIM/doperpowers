@@ -1115,7 +1115,7 @@ def _membership_lines(path):
                     failed = True
                 elif b'"joined"' in text or b'"retired"' in text or b'"moved"' in text:
                     e = sminos.parse_event(text.decode("utf-8", "replace"))
-                    if not e:
+                    if not e or (e.get("reason") == "moved" and not isinstance(e.get("project"), str)):
                         failed = True
                     elif e["kind"] in ("joined", "retired", "moved"):
                         out.append(e)
