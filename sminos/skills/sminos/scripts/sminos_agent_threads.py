@@ -722,10 +722,9 @@ class Tee(io.StringIO):
 
 
 def dispatched(rec, identity):
-    # Older workers unpack peer_op as keyword arguments. Keep its three-field shape.
-    op = dict(identity)
-    source = op.pop("source_ref")
-    return dict(rec, source_ref=source, peer_op=op)
+    # The sender pin belongs inside peer_op. Older sweepers call recover_peer_op(**peer_op);
+    # the unknown keyword leaves the dispatch intact instead of querying as a new enrollment.
+    return dict(rec, peer_op=dict(identity))
 
 
 def direct_peer(name, args, project, session, identity, timeout):
@@ -785,10 +784,12 @@ def peer_outcome(rec, ok, code, value):
 
 
 def source_of(rec, local):
+    if "source_ref" in rec["peer_op"]:
+        return rec["peer_op"]["source_ref"]
+    if "source_ref" in rec:
+        return rec["source_ref"]
     # A pre-upgrade SpawnThread pinned only the target. If this machine enrolled since,
     # absence in the new sender's ledger could never prove that the old sender's op did not run.
-    if rec.get("source_ref"):
-        return rec["source_ref"]
     enrolled = sminos._ts_epoch(local.get("enrolled"))
     created = sminos._ts_epoch(rec["peer_op"].get("op_created"))
     return local.get("ref") if enrolled is not None and created is not None and enrolled <= created else None

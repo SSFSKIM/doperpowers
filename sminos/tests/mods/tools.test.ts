@@ -1061,6 +1061,13 @@ describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
     expect(denyOf(badScope)).toContain("no project or channel 'bogus'")
   })
 
+  test('a lost StopThread answer without an id reads as unknown to MAWS and points to recovery', async () => {
+    const { $ } = mockEngine({ proc: [{ exitCode: 1 }] })
+    const text = denyOf(await runStopThread($, { target: '@w1' }))
+    expect(text).toContain('outcome unknown for')
+    expect(text).toContain('sminos peer-result')
+  })
+
   test('StopThread rejects flags for the wrong mode even when set to false', async () => {
     const { $, runs } = mockEngine()
     expect(denyOf(await runStopThread($, { target: '@a', mode: 'halt', purge: false }))).toContain('purge')

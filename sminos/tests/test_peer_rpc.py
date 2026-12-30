@@ -5,6 +5,8 @@ recovery (peer-query + atomic peer-tombstone), and isolated peer.spawn / peer.st
 
 import os.path, runpy  # noqa: E401
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
+import contextlib
+import io
 import json
 from pathlib import Path
 import os
@@ -43,6 +45,7 @@ class FakePeerDoorServer:
         self.hello_within, self.turned_away, self.accepted = hello_within, turned_away, 0
         self.token = token
         self.handler = handler
+        self.capabilities = ["peer-caller"]
         self.requests = []
         self._stop = threading.Event()
         self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -94,6 +97,8 @@ class FakePeerDoorServer:
                         w = {"t": "peer-welcome", "protocol": {"major": 1, "minor": 0},
                              "ref": "ref_self_00000000000001", "name": "mac-a",
                              "hub_connected": True, "peers_supported": True}
+                        if self.capabilities is not None:
+                            w["capabilities"] = self.capabilities
                         conn.sendall((json.dumps(w) + "\n").encode("utf-8"))
                         continue
                     self.requests.append(frame)
@@ -509,7 +514,7 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
         finally:
             srv.close()
 
-        # Case 2: peer-rpc returns state='unknown', peer-query returns 'not-received', peer-tombstone ok=True -> NOT unknown!
+        # Case 2: the current ledger fenced the op, but cannot speak for an earlier ledger.
         sock_path2 = os.path.join(self.tmp, "door2.sock")
         _, token2 = self.write_rl10(sock_path2)
 
@@ -531,8 +536,8 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
             with self.assertRaises(SystemExit) as cm:
                 peer.spawn_on(a, track=track2)
             self.assertEqual(cm.exception.code, 1)
-            self.assertFalse(track2.get("unknown"))
-            self.assertIn("tombstone", track2["said"])
+            self.assertTrue(track2.get("unknown"))
+            self.assertIn("sminos peer-result " + track2["op_id"], track2["said"])
             self.assertEqual([r["t"] for r in srv2.requests], ["peer-rpc", "peer-query", "peer-tombstone"])
             self.assertEqual(srv2.requests[2]["targetRef"], "ref_macb_00000000000001")
         finally:
@@ -639,12 +644,46 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
             return {"t": "peer-result", "id": frame["id"], "opId": op, "targetRef": TARGET,
                     **({"state": "not-received"} if frame["t"] == "peer-query" else {"state": "tombstoned", "ok": True})}
         srv.handler = missing
-        self.assertEqual(self.results(op)[0]["outcome"], "refused")
-        self.assertEqual(self.results(op)[0]["outcome"], "refused")
+        self.assertEqual(self.results(op)[0]["outcome"], "unknown")
+        self.assertEqual(self.results()[0]["outcome"], "unknown")
         self.assertEqual([f["t"] for f in srv.requests], ["peer-rpc", "peer-query", "peer-tombstone"])
         for f in srv.requests[1:]:
             for k in ("targetRef", "opId", "opCreated", "caller"):
                 self.assertEqual(f[k], sent[k])
+
+    def test_old_door_can_act_but_not_recover_for_a_session(self):
+        srv = self.door("old.sock")
+        srv.capabilities = None
+        sid, tid = str(uuid.uuid4()), str(uuid.uuid4())
+        def done(f):
+            return dict(t="peer-result", id=f["id"], opId=f["opId"], targetRef=TARGET, state="done",
+                        outcome=rpc.done(dict(mode="halt", session=sid, thread=tid, purged=False)))
+        srv.handler = lambda f: "DROP" if f["t"] == "peer-rpc" else done(f)
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
+            peer.stop_remote("mac-b", "halt", sid, tid, "proj-alpha", caller_session=self.sid)
+        sent, = srv.requests
+        op = sent["opId"]
+        self.assertIn("outcome unknown for opId %s on targetRef %s" % (op, TARGET), err.getvalue())
+        self.assertIn("sminos peer-result " + op, err.getvalue())
+        self.assertEqual(self.results(op)[0]["outcome"], "unknown")
+        self.assertEqual(srv.requests, [sent])
+        # A caller-less CLI query still works. An upgrade lets the original session ask, too.
+        self.assertEqual(peer.recover_peer_op(TARGET, op, sent["opCreated"])[0], "done")
+        self.assertNotIn("caller", srv.requests[-1])
+        srv.capabilities = ["peer-caller"]
+        self.assertEqual(self.results(op)[0]["outcome"], "stopped")
+        self.assertEqual(srv.requests[-1]["caller"], {"session": self.sid})
+
+    def test_each_recovery_door_must_honor_the_caller(self):
+        srv = self.door("downgrade.sock")
+        def downgrade(f):
+            srv.capabilities = ["peer-rpc"]
+            return dict(t="peer-result", id=f["id"], opId=f["opId"], targetRef=TARGET, state="not-received")
+        srv.handler = downgrade
+        outcome = peer.recover_peer_op(TARGET, uuid.uuid4().hex, sminos.now(ms=True), caller=self.sid)
+        self.assertEqual(outcome[0], "unknown")
+        self.assertEqual([f["t"] for f in srv.requests], ["peer-query"])
 
     def test_only_an_own_spawn_outcome_can_mark_a_chat_frame(self):
         sid = str(uuid.uuid4())
@@ -696,9 +735,13 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
             return dict(t="peer-result", id=f["id"], opId=f["opId"], targetRef=TARGET, state="done",
                         outcome=rpc.done(dict(mode="halt", session=str(uuid.uuid4()), thread=tid, purged=False)))
         srv.handler = wrong
-        with self.assertRaises(SystemExit):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
             peer.stop_remote("mac-b", "halt", sid, tid, "proj-alpha", caller_session=self.sid)
-        self.assertEqual(self.results(srv.requests[0]["opId"])[0]["outcome"], "unknown")
+        op = srv.requests[0]["opId"]
+        self.assertIn("outcome unknown for opId " + op, err.getvalue())
+        self.assertIn("sminos peer-result " + op, err.getvalue())
+        self.assertEqual(self.results(op)[0]["outcome"], "unknown")
 
     def test_remote_halt_retire_and_stop_thread_dispatch_peer_stop(self):
         sock_path = os.path.join(self.tmp, "door-stop.sock")
@@ -721,6 +764,7 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
             return None
 
         srv = FakePeerDoorServer(sock_path, token, handle_stop)
+        srv.capabilities = None  # Direct actions need no recovery capability.
         try:
             # 1. StopThread door (`sminos stop-thread --mode halt @rworker`)
             sminos.main(["stop-thread", "--mode", "halt", "@rworker"])
@@ -1035,8 +1079,19 @@ class TwoHomes(PeerRpcBase):
         self.srv.handler = inspect
         outcome = sat.launch_on(rec)
         self.assertEqual(outcome["outcome"], sat.STARTED, outcome)
-        identity = {"op_id": "thread-" + rid, "op_created": self.srv.requests[0]["opCreated"], "target_ref": TARGET}
-        self.assertEqual(captured, [identity])
+        self.assertEqual(captured[0]["op_id"], "thread-" + rid)
+        self.assertEqual(captured[0]["op_created"], self.srv.requests[0]["opCreated"])
+        self.assertEqual(captured[0]["target_ref"], TARGET)
+        # 1.165.1 sweeps with recover_peer_op(**rec["peer_op"]) under its *current*
+        # enrollment. That call must fail closed before it can ask another sender's ledger.
+        def old_recover(target_ref, op_id, op_created, timeout=15):
+            return {"outcome": "refused", "reason": "not received by the new sender"}
+        self.write_identity("replacement")
+        with mock.patch.object(sat, "recover_launch", lambda r: old_recover(**r["peer_op"])):
+            sat.duty()
+        self.assertIsNone(sat.read(rid).get("outcome"))
+        self.assertEqual(self.results("thread-" + rid), [])
+        self.write_identity()
         sat.duty()
         self.assertEqual(sat.read(rid)["outcome"], outcome)
         self.assertEqual([f["t"] for f in self.srv.requests], ["peer-rpc", "peer-query"])
@@ -1167,7 +1222,26 @@ class TwoHomes(PeerRpcBase):
             self.assertEqual(result["not_carried"], sminos.NO_HUB)
             self.assertEqual(result["project"]["id"], "local-only")
 
-    def test_only_affirmative_matching_tombstones_prove_non_execution(self):
+    def test_recreated_ledger_fences_a_late_spawn_but_cannot_disprove_the_first(self):
+        def lose(frame):
+            if frame["t"] == "peer-rpc":
+                self.relay(frame)
+            return "DROP"
+        self.srv.handler = lose
+        with self.assertRaises(SystemExit):
+            peer.spawn_on(self.args)
+        sent = self.srv.requests[0]
+        self.assertEqual(self.seen[0]["outcome"]["state"], "done")
+        ledger = self.state / "daemon" / rpc.LEDGER_FILE
+        ledger.rename(ledger.with_suffix(".old"))
+        self.srv.handler = self.relay
+        row, = self.results(sent["opId"])
+        self.assertEqual(self.seen[-1]["state"], "tombstoned")
+        self.assertEqual(row["outcome"], "unknown")
+        self.assertEqual(self.relay(sent)["state"], "not-received")  # late copy stays fenced
+        self.assertEqual(self.results(sent["opId"])[0]["outcome"], "unknown")
+
+    def test_missing_op_stays_unknown_even_after_a_successful_fence(self):
         op, created = uuid.uuid4().hex, sminos.now(ms=True)
         for ok, state in ((True, "unavailable"), (False, "tombstoned")):
             def inconsistent(frame):
@@ -1181,7 +1255,7 @@ class TwoHomes(PeerRpcBase):
         identity = {"op_id": "thread-" + rid, "op_created": created, "target_ref": TARGET}
         sat.write({"id": rid, "peer_op": identity, "session": self.sid, "answer": "call", "alias": "lost"})
         sat.duty()
-        self.assertEqual(sat.read(rid)["outcome"]["outcome"], sat.REFUSED)
+        self.assertEqual(sat.read(rid)["outcome"]["outcome"], sat.UNKNOWN)
         self.assertEqual(self.seen[-1]["state"], "tombstoned")
         self.assertTrue(self.seen[-1]["ok"])
 

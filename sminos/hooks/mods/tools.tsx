@@ -1001,7 +1001,7 @@ export async function runStopThread($: EngineInterface, e: StopThreadInput) {
   if (r.exitCode === 0) {
     return { result: combinedOutput(r, `${mode} completed`) }
   }
-  return { deny: combinedOutput(r, `StopThread outcome unknown (exit ${r.exitCode}). ${PEER_RESULTS}`) }
+  return { deny: combinedOutput(r, `StopThread: outcome unknown for ${target} (exit ${r.exitCode}). ${PEER_RESULTS}`) }
 }
 
 // ------------------------------------------------------------------ registration

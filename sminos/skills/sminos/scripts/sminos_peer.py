@@ -341,7 +341,6 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S, *, s
     Returns:
       ("done", outcome)
       ("refused", code, message)
-      ("not-executed", reason)  — ONLY after atomic `peer-tombstone` succeeded (`ok: True`)
       ("unknown", reason)       — whenever status cannot be proven terminal
     """
     if not isinstance(target_ref, str) or not PEER_REF_RE.fullmatch(target_ref):
@@ -352,6 +351,11 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S, *, s
             # A different sender would be asking an empty ledger (peer:<sender>:<opId>).
             if source_ref and door.welcome.get("ref") != source_ref:
                 raise PeerDoorError("changed", "the sending machine changed")
+            # Older doors ignore caller on recovery, even though they honor it on peer-rpc.
+            # Each ask opens a new door: mawsd may restart between query and tombstone.
+            caps = door.welcome.get("capabilities")
+            if caller and not (isinstance(caps, list) and "peer-caller" in caps):
+                raise PeerDoorError("unsupported", "update this machine's mawsd to check the calling session")
             return door.request({"t": kind, "targetRef": target_ref, "opId": op_id, "opCreated": op_created,
                                  **({"caller": {"session": caller}} if caller else {}),
                                  "timeoutMs": int(timeout * 1000)}, timeout=timeout)
@@ -384,7 +388,8 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S, *, s
             time.sleep(1.5)
             continue
         if st == "not-received":
-            # Atomic tombstone required before treating the op as definitely unexecuted (Spec C4)!
+            # Fence a late arrival, but peer replies name the machine, not its ledger.
+            # A replacement ledger cannot disprove execution under the very same ref.
             try:
                 t = ask("peer-tombstone")
             except PeerDoorError as e:
@@ -394,7 +399,7 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S, *, s
             if t.get("t") not in ("peer-result", "peer-tombstoned"):
                 return ("unknown", "unexpected peer-tombstone reply")
             if t.get("ok") is True and t.get("state") in ("tombstoned", None):
-                return ("not-executed", "op %s confirmed not-received and tombstoned on %s" % (op_id, target_ref))
+                return ("unknown", "a late copy is blocked, but an earlier result may have been lost")
             if t.get("state") in ("done", "failed") and isinstance(t.get("outcome"), dict):
                 return ("done", t.get("outcome"))
             if t.get("state") == "refused" and isinstance(t.get("outcome"), dict):
@@ -453,8 +458,9 @@ def sending_ref():
 
 
 def unknown_words(op_id, target_ref, message):
-    return ("outcome unknown on targetRef %s: %s. Ask about this operation with `sminos peer-result %s`"
-            % (target_ref, message, op_id))
+    # MAWS recognizes a lost StopThread answer by "outcome unknown for".
+    return ("outcome unknown for opId %s on targetRef %s: %s. Ask about this operation with `sminos peer-result %s`"
+            % (op_id, target_ref, message, op_id))
 
 
 def recover_result(identity, session, *, wait=True):

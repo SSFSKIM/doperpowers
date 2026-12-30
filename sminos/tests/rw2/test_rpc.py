@@ -62,7 +62,7 @@ class Pair(unittest.TestCase):
         try:
             if hello["token"] != self.source.ep.token:
                 return
-            conn.write(dict(t="peer-welcome", ref=peer.CALLER, name="mac-a"))
+            conn.write(dict(t="peer-welcome", ref=peer.CALLER, name="mac-a", capabilities=["peer-caller"]))
             line = conn.read_line(10)
             if not line:  # recovery preflight may decline to send
                 return
