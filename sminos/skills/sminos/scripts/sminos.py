@@ -139,6 +139,17 @@ shared log, optional lead, and machine pool.
     sminos bridge   --session <id>                        # the bridge mod's child (not for a person to run)
     sminos project  init [--name N] [--remote URL] [--hub] | show [DIR] | attach [DIR]
                    # --hub: the project syncs through the desk hub of this machine's org, never git
+    sminos setup    [--yes]                              # enable function hooks and start this user's daemon
+                   Review the changes and confirm once; --yes accepts them without a terminal.
+                   Undo: in settings.json restore env.CLAUDE_CODE_ENABLE_FUNCTION_HOOKS and
+                   prependPlugins from the backup (or remove new entries); remove sminos-python
+                   beside it. On macOS run
+                   launchctl bootout gui/$(id -u)/com.doperpowers.sminos-daemon
+                   and remove ~/Library/LaunchAgents/com.doperpowers.sminos-daemon.plist.
+                   On Linux run systemctl --user disable --now sminos-daemon.service,
+                   remove the unit under ~/.config/systemd/user (or $XDG_CONFIG_HOME/systemd/user)
+                   and run systemctl --user daemon-reload. If setup enabled lingering and no
+                   other service needs it, run loginctl disable-linger.
     sminos daemon   run [--interval 5] | tick | install | status | owed | policy [--read-only on|off] [--ceiling M] [--peer-rpc on|off] [--auto-trust on|off] [--check-arrival on|off]
     sminos hub      show                                  # this machine's name, hub and org from its endpoint
     sminos rpc-query [--created T] -- <opId>              # diagnostic read of the daemon's RPC ledger
@@ -262,7 +273,7 @@ from fractions import Fraction
 from typing import NamedTuple, NoReturn, Optional
 
 # The oldest Python sminos runs on (its annotations are evaluated: `float |
-# None`). The launcher runs the first python3 on PATH, which on a Mac whose
+# None`). Before setup the launcher runs the first python3 on PATH; on a Mac whose
 # PATH leads to /usr/bin is macOS's own 3.9: say what fixes it rather than
 # fail mid-import. Everything above this line runs on 3.9.
 MIN_PYTHON = (3, 10)
@@ -27058,6 +27069,9 @@ def build_parser():
         po.add_argument("dir", nargs="?", default="")
         po.set_defaults(fn=cmd_project)
 
+    setup = sub.add_parser("setup", add_help=False, allow_abbrev=False)
+    setup.add_argument("--yes", action="store_true")
+
     dm = sub.add_parser("daemon", add_help=False)
     dsub = dm.add_subparsers(dest="op")
     dr = dsub.add_parser("run", add_help=False)
@@ -27489,6 +27503,10 @@ def main(argv=None):
         sys.exit(EXIT_USAGE)
     if a.cmd == "spawn":
         normalize_spawn_args(a)
+    if a.cmd == "setup":
+        # Not even the registry or its migration lock before consent.
+        sibling_module("sminos_setup").run(a.yes)
+        return
     if a.cmd == "migrate":
         did = migrate(quiet=True)
         if did and not a.quiet:

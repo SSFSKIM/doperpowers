@@ -5,9 +5,19 @@ place at the desk hub, the daemon, and the machine's policy. The CLI,
 `sminos`, is on every session's PATH through the sminos plugin's `bin/`
 (its program is `skills/sminos/scripts/sminos`); `sminos help` describes
 every verb, the operator's rare ones (`meta`, `sync`,
-`remove`, `migrate`, `chart`, `tui`) included. It runs on the first
-`python3` on PATH, which must be 3.10 or newer; an older one (macOS's
-own `/usr/bin/python3` is 3.9) stops, saying what fixes it.
+`remove`, `migrate`, `chart`, `tui`) included. After installing the plugin, run in a terminal:
+
+    ~/.claude/plugins/marketplaces/doperpowers/sminos/bin/sminos setup
+
+Use `$CLAUDE_CONFIG_DIR` instead of `~/.claude` where set. Review the changes
+and confirm once (`--yes` accepts them without a terminal). Setup finds
+Python 3.10+ and saves its path beside `settings.json` for later calls. It
+backs up settings it edits, enables function hooks for installed plugins
+(`env.CLAUDE_CODE_ENABLE_FUNCTION_HOOKS`), and places to-human, sminos and
+doperpowers first in `prependPlugins` so the bridge sees scrubbed calls.
+It starts the daemon and on Linux requests lingering so user services run
+after logout. Open a new Claude Code session. Rerun setup after an
+interruption or if Python moves. For undo steps, see `sminos setup --help`.
 
 ## The project
 
@@ -157,26 +167,11 @@ of the same process is already being asked for; a process on older
 code takes one tick at the request and nothing else, and the verb says it
 did not take it. It runs beside the daemon and never migrates.
 
-`daemon install` writes, on macOS,
-`~/Library/LaunchAgents/com.doperpowers.sminos-daemon.plist` and prints
-the `launchctl bootstrap` and `bootout` lines; on Linux,
-`~/.config/systemd/user/sminos-daemon.service` and prints the
-`systemctl --user` lines that enable and disable it, and `loginctl
-enable-linger`, without which the user's services stop at logout and do
-not start at boot. Nothing is loaded until those lines run. To install
-again over a loaded agent on macOS, run the `bootout` line, then the
-`bootstrap` one; a `bootstrap` right after the `bootout` can fail with
-error 5 ("Input/output error"), and a retry a few seconds later loads
-it. Either file
-is mode 0600 (the gateway route in it in plain text). The service runs
-the Python the install ran on, pinned; once that Python is removed,
-install again. From an installed plugin it points the service at the
-marketplace clone's `sminos/skills/sminos/scripts/sminos.py`, a stable
-path, not the versioned cache, and refuses when no clone is known. A
-service still naming the path before the carve-out,
-`skills/sminos/scripts/sminos.py`, no longer starts once its clone has
-moved past it: the Python's error is in `$SMINOS_HOME/daemon.out`, the
-service's stdout and stderr; install again. Once its own code changes and holds still, `run`
+For a manual installation, `daemon install` only writes the service and
+prints how to load and unload it. The file is private (0600): it can
+contain the gateway credentials. It runs the installing Python and the
+marketplace clone's `sminos/skills/sminos/scripts/sminos.py`, not the
+versioned cache. Output goes to `$SMINOS_HOME/daemon.out`. Once its own code changes and holds still, `run`
 stops its uplink and executes itself again in the same process on the
 new code, so the service manager sees no exit and its restart throttle
 does not hold the machine off the hub; `KeepAlive` or `Restart=always`

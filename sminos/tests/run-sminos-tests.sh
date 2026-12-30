@@ -524,6 +524,8 @@ run_suites_b() {
   else fail "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_frame_alias.py"; then pass "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; else
     fail "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_setup.py"; then pass "sminos setup: consent, settings, both service managers and recovery"; else
+    fail "sminos setup (test_setup.py)"; fi
   if python3 "$SCRIPT_DIR/test_owed.py"; then pass "what a machine still owes: daemon owed's kinds, its bound and exit, the uplink's taken (test_owed.py)"; else
     fail "what a machine still owes: daemon owed's kinds, its bound and exit, the uplink's taken (test_owed.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_reach.py"; then

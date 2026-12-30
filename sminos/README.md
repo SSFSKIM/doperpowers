@@ -43,24 +43,18 @@ It stands alone: nothing of doperpowers' is needed for it to run.
 
 ## Install
 
-From the doperpowers marketplace:
+In a terminal on each machine (macOS or Linux with systemd):
 
-```text
-/plugin marketplace add SSFSKIM/doperpowers
-/plugin install sminos@doperpowers
+```sh
+claude plugin marketplace add SSFSKIM/doperpowers && claude plugin install sminos@doperpowers && ~/.claude/plugins/marketplaces/doperpowers/sminos/bin/sminos setup
 ```
 
-Its hooks must sit outside every other plugin's but to-human's, so the bridge
-sees a call's input as the model wrote it and its result after any secrets
-guard scrubbed it. A dependency cannot place it there; the settings' order
-does. In `~/.claude/settings.json` (a host's managed settings carry the same
-list):
-
-```json
-"prependPlugins": ["to-human@doperpowers", "sminos@doperpowers", "doperpowers@doperpowers"]
-```
-
-The mods load only where `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` is set.
+If you use `CLAUDE_CONFIG_DIR`, substitute that folder for `~/.claude`.
+Setup finds Python 3.10+ or says how to install it. Review its changes and
+confirm once: it enables function hooks for installed plugins, puts the
+bridge outside secrets guards so it sees only scrubbed results, and starts
+your daemon. Open a new Claude Code session. Run just the last command
+again to finish an interrupted setup; `setup --help` explains how to undo it.
 
 ## Where things are
 
