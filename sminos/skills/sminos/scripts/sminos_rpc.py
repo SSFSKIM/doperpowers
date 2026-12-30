@@ -1337,7 +1337,8 @@ class Rpcs:
         last bridge command gets the words; no log or retry queue does."""
         op, args, seq = op_of(rpc), rpc["args"], facts["seq"]
         sid = args["session"]
-        with self.sends.turn(sid, seq):
+        with contextlib.ExitStack() as turn:
+            turn.enter_context(self.sends.turn(sid, seq))
             answer = start_terminal(rpc["project"], sid, args.get("resume", False))
             if answer.get("step") == "undelivered":
                 return done(answer)
@@ -1348,7 +1349,8 @@ class Rpcs:
                 self.note(op, {"posting": launch})
             except OSError:
                 return done({"step": "undelivered", "why": "busy"})
-            return send(bridge.endpoint(sid), sid, args["text"], op, seq, launch, contextlib.nullcontext())
+            # send releases the turn after posting, before it waits for entry.
+            return send(bridge.endpoint(sid), sid, args["text"], op, seq, launch, turn.pop_all())
 
     def exec_peer_spawn(self, op, args, project):
         return run_peer_exec("--exec-spawn", {"op": op, "project": project, "args": args}, SPAWN_TIMEOUT)

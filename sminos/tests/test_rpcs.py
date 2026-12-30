@@ -3247,6 +3247,31 @@ class ChecksOnRl10(unittest.TestCase):
             self.assertNotIn(args["text"], json.dumps(self.ledger()))
             self.assertEqual(self.started().query(pressed["opId"])["outcome"], o)
 
+    def test_waking_releases_the_next_send_at_handover_not_confirmation(self):
+        sid = self.bridged.sid
+        self.here.can_send = lambda press, launch: True
+        waiting, release = threading.Event(), threading.Event()
+        outcome = rpcs.DeliveryStream.outcome
+
+        def delayed(stream, seq, until):
+            if not waiting.is_set():
+                waiting.set()
+                release.wait(10)
+            return outcome(stream, seq, until)
+
+        with mock.patch.object(rpcs, "start_terminal", return_value={"launch": LAUNCH}), \
+                mock.patch.object(rpcs.DeliveryStream, "outcome", delayed):
+            first = self.remote("send.waking", {"session": sid, "text": "first"}, context=False)
+            try:
+                self.assertTrue(waiting.wait(5))
+                second = self.remote("send", {"session": sid, "text": "second"})
+                self.assertTrue(wait_for(lambda: len(self.mod.ops("deliver")) == 2, 2))
+            finally:
+                release.set()
+            for rpc in (first, second):
+                self.assertTrue(self.outcome(rpc)["result"]["entered"])
+            self.assertEqual([c["text"] for c in self.mod.ops("deliver")], ["first", "second"])
+
     def test_waking_refusals_never_deliver_or_launch_for_malformed_words(self):
         sid = self.bridged.sid
         args = {"session": sid, "text": "never in a log"}
