@@ -354,7 +354,7 @@ class Streams(tw.Machine):
         got = self.say("@other/private hi")
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertIn("delivered, but its copy could not be recorded in work", got.stderr)
-        self.assertIn("private: recorded (on %s)" % OTHER, got.stdout, "delivery went on")
+        self.assertIn("private: written here, on its way to %s" % OTHER, got.stdout, "delivery went on")
         self.assertEqual([e["text"] for e in self.says(stream(S, [A, C]), other)], ["@other/private hi"])
         self.assertEqual(self.says(stream(S, [A, C])), [], "no copy at home")
 

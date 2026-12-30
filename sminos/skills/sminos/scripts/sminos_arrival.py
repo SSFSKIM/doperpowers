@@ -272,7 +272,25 @@ def look(session, led):
     for line in block[:end].split(b"\n"):
         _take(led, line)
     led["at"] = [at[0], at[1], at[2] + end]
+    _tell_came(session, led)
     return True, at[2] + len(block) >= st.st_size
+
+
+def _tell_came(session, led):
+    """What entered the conversation, noted for its sender (sminos_fate), each once."""
+    for key, came in led["came"].items():
+        if len(came) > 3 and came[2] is not None:
+            _fate(session, key, came[2], "entered", at=came[3])
+            came[2] = None
+
+
+def _fate(session, key, n, step, why="", at=None):
+    """`n`: the session's place in the message's `to` (sminos_fate.place), None for one with no fate to tell."""
+    pid, writer, seq = key.split(" ")
+    p = S.known_project(pid) if n is not None else None
+    if p is not None:
+        fm = S.fate_module()
+        fm.note_at(p, session, writer, int(seq), n, step, why, at and fm.iso(at))
 
 
 def _take(led, line):
@@ -303,7 +321,7 @@ def _take(led, line):
         text = S._delivered_text(S._record(line) or {})
         head = head_of(text)
         if head:
-            _arrived(led, head, text)
+            _arrived(led, head, text, S._ts_epoch((S._record(line) or {}).get("timestamp")))
 
 
 def _operation(led, row, ts):
@@ -331,7 +349,7 @@ def _operation(led, row, ts):
             x["in"] = ts   # for older copies (_save)
 
 
-def _arrived(led, head, text):
+def _arrived(led, head, text, at=None):
     same = [x for x in led["sent"] if x["head"] == head]
     if not same:
         return
@@ -340,7 +358,7 @@ def _arrived(led, head, text):
     for x in [x for x in led["sent"] if x["t0"] == got["t0"]]:
         led["sent"].remove(x)
         led["again"].pop(x["key"], None)
-        led["came"][x["key"]] = [time.time(), x.get("thread")]
+        led["came"][x["key"]] = [time.time(), x.get("thread"), x.get("n"), at]
     if exact is None:
         return   # another stream's of the same head, or a text the engine changed: it proves nothing of the others
     for x in led["sent"]:
@@ -564,6 +582,7 @@ class Handover:
             led["sent"] = [x for x in led["sent"] if x["key"] != key]
             led["sent"].append({"key": key, "project": self.pid, "writer": e["writer"], "seq": e["seq"],
                                 "source": S.recipient(e, self.session), "thread": self.thread,
+                                "n": S.fate_module().place(e, self.session),
                                 "head": self.head, "print": self.print, "name": self.name,
                                 "t0": self.t0, "t1": now, "ack": bool(self.ack), "proc": proc_of(self.peer),
                                 "copy": (led["again"].get(key) or [0])[0] + 1, **({} if done else {"open": True})})
@@ -689,12 +708,14 @@ def owe_again(session, x):
             led["again"].pop(x["key"], None)
             S.daemon_log("arrival: %s (%s) to %s was lost %d times (%s): given up" % (
                 S.event_ref(e), p.name, session, x["copy"], now["lost"][1]))
+            _fate(session, x["key"], x.get("n"), "undelivered", "lost")
             _failed(p, session, x)
         elif settled:
             if S._delivery(record, slot)["pending"] is None:
                 record[slot] = S._entry(0, x["seq"])
                 S._delivered_write(p, key, record, durable=True)
             led["again"][x["key"]] = [x["copy"], time.time()]
+            _fate(session, x["key"], x.get("n"), "there")
             S.daemon_log("arrival: %s (%s) never reached %s (%s): sent again" % (
                 S.event_ref(e), p.name, session, now["lost"][1]))
         _save(session, led)
@@ -726,6 +747,22 @@ def _failed(p, session, x):
     if S.sibling_module("sminos_policy").outside_origin(e):
         S.sibling_module("sminos_outcomes").Outbox(p).record(
             e, x["source"], "failed", why)
+
+
+def _ended(session, led):
+    """What the last process of a session that ended had not taken in, its conversation read to its end: not delivered,
+    and not again if the session returns, as what was still owed to it is settled (sminos_outcomes.settle_ended)."""
+    ended = {}
+    for x in [x for x in led["sent"] if "open" not in x and not x.get("blind") and x.get("n") is not None]:
+        pid = x["project"]
+        if pid not in ended:
+            p = None if S.is_channel_id(pid) or S.moving_to(session) else S.known_project(pid)
+            unread = []
+            word = S.latest_membership(S._own_events(p, session, unread=unread)) if p is not None else "joined"
+            ended[pid] = word not in (None, "joined") and not unread and S.absent_now(session)
+        if ended[pid]:
+            _fate(session, x["key"], x["n"], "undelivered", "ended")
+            led["sent"].remove(x)
 
 
 def _still_owed(session, key):
@@ -771,6 +808,7 @@ def visit(session, now=None):
             # holds nothing else back.
             led["sent"].remove(x)
             _spend(led, x)
+            _fate(session, x["key"], x.get("n"), "unknown")
         led["came"] = {k: v for k, v in led["came"].items() if now - v[0] < KEPT and not _settled(session, k, v[1])}
         led["sent"] = [x for x in led["sent"] if now - x["t1"] < KEPT]
         led["again"] = {k: v for k, v in led["again"].items() if now - v[1] < KEPT or _still_owed(session, k)}
@@ -781,6 +819,8 @@ def visit(session, now=None):
                 if "open" not in x and _stands(x, now)] \
             if whole and peer is not None else []
         cut = {x["project"] for x in led["sent"] if "open" in x and _stands(x, now)} if whole else set()   # goes now
+        if peer is None and whole and led["sent"]:
+            _ended(session, led)
         waits, told = stuck(led, peer, now), led["told"]
         tells = bool(waits) and not told and held_up(led, waits, now)
         if tells:

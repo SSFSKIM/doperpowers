@@ -25,6 +25,11 @@ nothing in it.
   wake) is recorded and held, and the result says why. It is delivered when the
   thread runs again: resending adds a duplicate. Only MAWS ends a session
   it released; `retire` refuses it.
+- `written here, on its way to <machine>` says what is true at that moment.
+  `sminos fate [<project>/<ref>]` says how far a message is known to have
+  come; without a ref, those of the last day not in a conversation yet. You
+  are told unasked when one is known not to have arrived; hearing nothing
+  does not say that it did.
 - A remote spawn or stop refused, or a cross-machine message that never
   arrives: check the target machine's `sminos daemon policy` (`--read-only
   on`, `--peer-rpc off`, a `--ceiling` below `auto`). Those settings are

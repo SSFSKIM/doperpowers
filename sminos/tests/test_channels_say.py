@@ -757,7 +757,7 @@ class Lines(Say):
         code, out = self.as_session(ssid, "say", "--in", "desk", "@olden hello")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.says()[-1]["to"], [{"session": far_sid, "alias": "olden", "thread": far_tid}])
-        self.assertEqual(self.line_for(out, "olden"), ["recorded (on beta)"])
+        self.assertEqual(self.line_for(out, "olden"), ["written here, on its way to beta; not known yet whether it arrives"])
         torn_sid = str(uuidlib.uuid4())
         w = "beta/" + torn_sid
         sminos.log_append(self.app, w, "joined", session=torn_sid, alias="torn", name_source="user", machine="beta",

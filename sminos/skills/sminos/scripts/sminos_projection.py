@@ -125,7 +125,7 @@ def _rule(kind, name, is_dir):
         return ("dir", "project") if is_dir else None
     if kind == "project":
         if is_dir:
-            return ("dir", name) if name in ("log", "host") else None
+            return ("dir", name) if name in ("log", "host", "fates") else None
         if name == "project.json":
             return ("file", "project")
         if name == "outcomes.jsonl":
@@ -133,6 +133,8 @@ def _rule(kind, name, is_dir):
         return ("file", "uplink") if name == "uplink.json" else None   # the hub's answers: the archive's confirmation
     if kind in ("log", "host"):
         return ("file", kind) if not is_dir and name.endswith(".jsonl") else None
+    if kind == "fates":   # what became of messages here, owed to their senders' machines (the uplink's)
+        return ("file", "outcomes") if not is_dir and name.endswith(".json") else None
     if kind == "threads":
         if is_dir:
             return ("dir", "threads") if name == "ended" else None
