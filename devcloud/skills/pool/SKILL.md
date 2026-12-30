@@ -67,7 +67,7 @@ machine, there is none for you to use; run the work as you did before.
   continent, at a price by the gigabyte), and ask only for the cores and memory
   the GPU program itself takes. Give it a `--limit`: some machines with a card take
   only jobs that say they end soon.
-- **A job that needs a Mac** says `--os macos`. `--gpu` is Metal there, and the
+- **A job that needs a Mac** says `--os macos` and a `--limit`. `--gpu` is Metal there, and the
   card's memory is the machine's own: count it in `--gb`. A Mac that others use by
   hand too keeps its own line: the job stands in it with its `--limit`, `--cores` and
   `--gb`, which it needs true and small, and `devcloud top` says what is ahead of it.
