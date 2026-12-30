@@ -25,7 +25,7 @@ PLUGIN = Path(__file__).resolve().parents[2]
 CLI = PLUGIN / "skills/sminos/scripts/sminos_cli.py"
 CAPS = {"sminos": json.loads((PLUGIN / ".claude-plugin/plugin.json").read_text())["version"],
         "protocol": 2, "engine": "mod-standin", "ops": ["deliver", "steer", "interrupt", "ping", "read"],
-        "reads": ["status"], "routes": {}, "controls": {"decide": {"available": True}}}
+        "reads": ["status"], "routes": {}, "controls": {"decide": {"available": True}, "interrupt.turn": {"available": True}}}
 
 
 class Terminal:
@@ -346,6 +346,8 @@ class Terminal:
         elif op == "read" and cmd.get("what") == "status":
             data = {"model": "mod-standin", "cwd": self.cwd, "root": self.cwd, "repo": None,
                     "surfaces": ["terminal"], "override": None, "version": {"version": "mod-standin"}}
+        elif op == "interrupt" and "turn" in cmd and cmd["turn"] != self.turn:   # as bridge.tsx's, which offers `interrupt.turn`
+            return self._post({**reply, "ok": False, "code": "turn-ended", "error": "that turn is not running: nothing was interrupted"})
         elif op == "interrupt":
             data = {"turnId": self.turn, "stopped": [], "running": []}
             if self.turn:
