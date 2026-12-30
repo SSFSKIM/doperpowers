@@ -366,6 +366,19 @@ class Answers(Asks):
         self.answer(link, ask, "words")
         self.assertEqual((self.bridge, self.inbox(sid)), ([], []))
 
+    def test_a_failed_reply_settled_does_not_delay_the_next_reply_to_its_session(self):
+        sid, _ = self.live()
+        self.no_bridge.add(sid)
+        first, second = self.reply(sid, "first"), self.reply(sid, "second")
+        link = self.link()
+        [ask] = self.ask(link)
+        with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 1), mock.patch.object(sminos, "DELIVERY_WINDOW_S", 0):
+            self.answer(link, ask, "words")
+        self.assertEqual(self.outcome(first), "failed")
+        [next_ask] = self.ask(link)
+        self.assertEqual(next_ask["reply"]["key"], second["key"])
+        self.assertEqual(self.ask(link), [], "one ask out for the session")
+
     def test_the_second_reply_is_asked_once_the_first_is_settled(self):
         sid, _ = self.live()
         a, b = self.reply(sid, "first"), self.reply(sid, "second")
