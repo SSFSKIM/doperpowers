@@ -20,6 +20,7 @@ def stopped(record, sid):
 
     Claude Code 2.1.358, real jobs on Linux under systemd (manual stop
     also on macOS under launchd). jobs/<short>/state.json, not agents:
+      idle after 61m    done, detail holds the last answer; no process
       claude stop       stopped, detail stopped; halt uses it too
       terminal /exit    no job row or process record: ask without guessing
       worker killed     crashed; supervisor may already be respawning it
@@ -38,7 +39,7 @@ def stopped(record, sid):
     if isinstance(row, dict):
         if row.get("state") == "stopped" and row.get("detail") == "stopped":
             return "stopped"
-        if row.get("state") in ("working", "blocked", "failed", "crashed"):
+        if row.get("state") in ("working", "blocked", "failed", "crashed", "done"):
             return None
     return "ended-unexplained"
 

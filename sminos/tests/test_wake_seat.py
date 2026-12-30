@@ -222,6 +222,7 @@ class Press(Wakers):
         from sminos_press import start, bridge
         seat = self.seat()
         sid = seat["current"]
+        self.row(sid, {**wake.row_of(sid), "state": "done", "detail": "last turn's answer"})  # retired at idle
         live = {"ready": True, "session": sid, "launch": "this-job"}
         with mock.patch.object(bridge, "probe", side_effect=lambda path: live if self.record(sid) else None):
             self.assertEqual(start(self.p.id, sid, False), {"launch": "this-job"})
