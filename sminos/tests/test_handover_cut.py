@@ -224,6 +224,43 @@ class Cut(type("Rig", (test_arrival.Arrival,), OWN)):
         self.assertEqual(self.texts()[1], "three")
         self.assertEqual(self.owed_to(self.sid), [])
 
+    def test_a_frame_of_two_that_was_never_written_goes_again_whole(self):
+        for look in ("cut off", "watched"):
+            with self.subTest(look):
+                self.fresh()
+                self.busy("idle")
+                self.event("one")
+                two = self.event("two")
+                self.killed("marked", lambda: self.send(two))
+                self.assertEqual(len(S.json_at(A._path(self.sid))["open"]), 2)
+                self.event("three")
+                with self.later():
+                    if look == "watched":
+                        self.settle()
+                    else:
+                        A.visit(self.sid), self.deliver(), self.deliver()
+                        self.queue.take(), self.queue.read()
+                        self.settle(1)
+                self.assertOnce(["one", "two", "three"])
+
+    def test_a_registration_that_does_not_read_for_a_moment_loses_no_evidence(self):
+        self.event("m")
+        self.busy("idle")
+        self.killed("marked")
+        path = os.path.join(self.p.home, "project.json")
+        with open(path) as f:
+            kept = f.read()
+        with open(path, "w") as f:
+            f.write("{")
+        S.forget_caches()
+        A.visit(self.sid)
+        with open(path, "w") as f:
+            f.write(kept)
+        S.forget_caches()
+        with self.later():
+            self.settle()
+        self.assertOnce(["m"])
+
     def test_one_to_a_subagent_that_came_to_the_main_loop_is_not_sent_twice(self):
         S.log_append(self.p, self.writer, "say", **{"from": "peer", "text": "to the agent", "to": [
             {"session": self.sid, "alias": "alpha", "agent": "a0123456789abcdef"}]})

@@ -612,11 +612,20 @@ def _stands(x, now):
     return "lost" in x and (x["lost"][1] in ("restarted", "never") or now - x["lost"][0] >= GRACE)
 
 
+def _registered(pid):
+    """(the project, whether one may be registered under `pid`): one whose registration cannot be read may be."""
+    try:
+        p = S.known_project_strictly(pid)
+    except S.PositionsUnread:
+        return None, True
+    return p, p is not None
+
+
 def _owed(session, x):
     """Whether an entry's event is still owed at the place it was handed over from (read with no lock)."""
-    p = S.known_project(x["project"])
+    p, there = _registered(x["project"])
     if p is None:
-        return False
+        return there
     record = S.delivered_load(p, x.get("thread") or session)
     slot = S._delivery(record, S.carry_slot(x["source"], x))
     return slot["pending"] == x["seq"] or x["seq"] > max(slot["settled"], S._delivery(record, x["writer"])["settled"])
@@ -652,9 +661,12 @@ def cut_off(project, session, e, thread=None, noted=None):
             return "held:%s" % CUT_OFF
         if noted is not None:   # before its evidence goes: the mark alone would settle it as uncertain
             S.delivered_handoff_clear(project, thread or session, S.position(e), e["seq"])
-        led["sent"].remove(x)
-        _spend(led, x)
-        _LOOKED.pop((session, key), None)
+        # The other messages of the same frame never reached it either: owed as they were, and in the way of none.
+        for y in [y for y in led["sent"] if y is x or "open" in y and all(
+                y.get(k) == x.get(k) for k in ("t0", "project", "writer", "thread", "print"))]:
+            led["sent"].remove(y)
+            _spend(led, y)
+            _LOOKED.pop((session, y["key"]), None)
         _save(session, led)
     S.daemon_log("arrival: the hand-over of %s (%s) to %s was interrupted before it reached the session: handed over now" % (
         S.event_ref(e), project.name, session))
@@ -664,8 +676,10 @@ def cut_off(project, session, e, thread=None, noted=None):
 def _settled(session, key, thread):
     """Whether what came is settled in its delivery record (read with no lock: a settlement only grows)."""
     pid, writer, seq = key.split(" ")
-    p = S.known_project(pid)
-    return p is None or int(seq) <= S._delivery(S.delivered_load(p, thread or session), writer)["settled"]
+    p, there = _registered(pid)
+    if p is None:
+        return not there
+    return int(seq) <= S._delivery(S.delivered_load(p, thread or session), writer)["settled"]
 
 
 # ------------------------------------------------------------------ the watcher
@@ -768,9 +782,9 @@ def _ended(session, led):
 def _still_owed(session, key):
     """Whether a message owed again still is: its carried position open."""
     pid, writer, seq = key.split(" ")
-    p = S.known_project(pid)
+    p, there = _registered(pid)
     if p is None:
-        return False
+        return there
     t = S.threads_module().current_record(session) if S.is_channel_id(pid) else None
     record = S.delivered_load(p, t["thread"] if t else session)
     return any((w, n) == (writer, int(seq)) for w, n in S.carried_entries(record))

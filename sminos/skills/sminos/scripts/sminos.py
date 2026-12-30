@@ -11006,6 +11006,8 @@ def _reply_marked(project, member, session, r, word):
         return HOLDER_AWAITING
     _records_now()   # the pointer's peer (_reply_pointer) is read afresh too, as running_now would have it
     pid = holder.get("pid") if holder else None
+    if pid is not None:
+        hd.look(project.id, session, e, peer_for_session(session))   # one left open by a deliverer that died
     plan = hd.plan(project.id, session, e, event_hash(e), pid, existing_only=True, prepare=False)
     if plan is None:
         return "sent?"
