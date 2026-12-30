@@ -1421,7 +1421,9 @@ An answer also wakes a stopped thread (U11). The door nudges the daemon;
 at start, at that nudge and on the regular sweep the daemon checks the
 keeper's un-retracted queued answers and pending answers eligible for an
 envelope. It uses the ordinary thread or seat wake, never for MAWS or a
-released session. The record keeps a private wake mark by answer key:
+session still released to MAWS. A terminal takeover ends that release.
+A `/clear` witness that still describes the sheet or cannot yet be
+resolved holds the wake. The record keeps a private wake mark by answer key:
 one launch that starts or may have started, at most three attempts for
 definite failures on the normal wake schedule. New keys get a new wake.
 
@@ -2802,7 +2804,7 @@ rests on it fails, and names the probe.
 | `revise` | `show`, then has the agent revise `q2`; `answer q2 --pick 1` is refused and names `q2@2`; a line `put` with revision 1 prints `stale` with `current` 2; `answer q2@2 --pick 1` is applied to the new first option | Acceptance 3 |
 | `note` | answers with a pick and a text; the agent repeats both | Acceptance 4 |
 | `dismiss` | dismisses a question in an idle session: no turn starts within 20 s, and nothing given to the agent after, with another answer, names it; withdrawing it is refused, `not open (dismissed at …)` | Acceptance 5 |
-| `stopped` | ends the session; `show` lists its questions; `answer` prints `queued`; `retract` takes one back; resumes; the first prompt's context carries the other with its two times; the project log has one `question` and one `answered` for it | Acceptance 6 |
+| `stopped` | ends the session; `show` lists its questions; `answer` prints `queued`; `retract` takes one back; resumes; the plugin delivers the other with its two times before any prompt; a later prompt delivers neither; the project log has one `question` and one `answered` for it | Acceptance 6 |
 | `subagent` | a subagent asks; `show` names it as asker; answered while it runs, the subagent's own transcript holds the envelope under its opening line and the main one does not; answered after it ended, the main conversation's does, naming it, and the subagent was not resumed | Acceptance 8 |
 | `both` | one `put` answers the main agent's question and a running subagent's: each conversation holds an envelope with its own key only | G2 |
 | `no-surface` | three starts: the setting off; on with no registration; on under `SSH_CONNECTION` with a `local` one: each has today's schema (`questions` in the tool's input) and the engine's dialog | Acceptance 9 |

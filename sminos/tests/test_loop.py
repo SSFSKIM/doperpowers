@@ -631,6 +631,45 @@ class SheetAnswers(DaemonRun, test_wake_seat.Wakers):
         self.assertIsNone(sminos.wake_line_for(self.record(sid), sid),
                           "the next unrelated message must not claim it woke the session")
 
+    def test_a_clear_left_the_old_thread_joined_but_its_answers_are_for_removal(self):
+        _, sid = self.human_thread()
+        self.questions(sid)
+        rec = self.sheet.record_dir(sid)
+        identity = self.sheet.record_identity(rec, mint=True)
+        note = sminos.cleared_note_path(4242001)
+        witness = os.path.splitext(note)[0] + ".sheet"
+        os.makedirs(os.path.dirname(note), exist_ok=True)
+        with open(witness, "w") as f:
+            f.write(self.sheet.identity_text(identity))
+        sminos.write_json(note, {"session_id": sid, "reason": "clear"})
+        self.put(sid)
+        self.assertIs(self.daemon._cleared_sheet(sid, os.stat(note).st_mtime, identity), True)
+        self.daemon.sheet_pass()
+        self.assertEqual(self.resumes(sid), [])
+        with open(witness, "w") as f:
+            f.write("unreadable")
+        self.daemon.sheet_pass()
+        self.assertEqual(self.resumes(sid), [], "an unreadable witness defers the wake")
+        with open(witness, "w") as f:
+            f.write(self.sheet.identity_text((*identity[:2], "a" * 32)))
+        self.daemon.sheet_pass()
+        self.assertEqual(len(self.resumes(sid)), 1, "a different record is not the one cleared")
+
+    def test_a_terminal_took_over_a_release_and_stopped_before_its_inbox_answered(self):
+        _, sid = self.human_thread()
+        self.questions(sid)
+        self.put(sid)
+        records = sminos.records_module()
+        self.assertTrue(records.set_controller(sid, "B"))
+        self.assertTrue(records.set_released(sid, True))
+        self.daemon.sheet_pass()
+        self.assertEqual(self.resumes(sid), [])
+        self.assertTrue(records.set_controller(sid, "A"))
+        self.assertIsNotNone(sminos.release_module().holding(sid))
+        self.assertIsNone(sminos.release_module().mark_of(sid))
+        self.daemon.sheet_pass()
+        self.assertEqual(len(self.resumes(sid)), 1, self.daemon_log())
+
     def test_no_wake_for_a_dismissal_or_a_retracted_answer(self):
         _, sid = self.human_thread()
         self.questions(sid)

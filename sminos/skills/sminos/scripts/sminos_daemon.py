@@ -1506,7 +1506,9 @@ def _wake_sheet(sheet, storage, sid, owed):
     durably before launching; a crash cannot cause unlimited launches. The mark travels and dies with the record.
     The same key going from queued to pending, or one of several keys landing, never replenishes the allowance.
     True when all keys are spent: look again only if the record or queues change."""
-    if sminos.under_move(sid) or sminos.running_now(sid) or sminos.release_module().holding(sid):
+    if sminos.under_move(sid) or sminos.running_now(sid) or sminos.release_module().mark_of(sid):
+        return False
+    if _clear_holds_wake(sid):
         return False
     path = os.path.join(sheet.record_dir(storage), ".answer-wakes.json")
 
@@ -1539,7 +1541,7 @@ def _wake_sheet(sheet, storage, sid, owed):
 
     def check():
         nonlocal reservation
-        if sminos.under_move(sid) or sminos.release_module().holding(sid) or not sminos.threads_module().lane_a(sid) \
+        if sminos.under_move(sid) or sminos.release_module().mark_of(sid) or not sminos.threads_module().lane_a(sid) \
                 or sminos.latest_membership(sminos.own_membership(project, sid)) != "joined":
             raise sminos.PassLost()
         transcript = sminos.transcript_now(sid)
@@ -1553,7 +1555,7 @@ def _wake_sheet(sheet, storage, sid, owed):
             raise sminos.PassLost()
         with sheet.Lock(storage):
             keeper, keys = sheet.owed_answers(storage)
-            if keeper != sid or not keys or sheet.storage_of(sid) != storage:
+            if keeper != sid or not keys or sheet.storage_of(sid) != storage or _clear_holds_wake(sid):
                 raise sminos.PassLost()
             mark = last()
             if mark == reservation:
@@ -2823,12 +2825,28 @@ def _cleared_notes():
     `<pid>.sheet`, the `<st_dev>:<st_ino>:<nonce>` of the session's sheet record as the hook found it). The identity is None
     when a note witnessed no record, or the notes naming one session disagree on it: such a note authorizes no
     removal."""
+    seen = {}
+    for sid, at, witness in _clear_witnesses():
+        ats, ids = seen.setdefault(sid, ([], set()))
+        ats.append(at)
+        ids.add(witness)
+    return {sid: (max(ats), next(iter(ids)) if len(ids) == 1 and isinstance(next(iter(ids)), tuple) else None)
+            for sid, (ats, ids) in seen.items()}
+
+
+def _clear_holds_wake(session):
+    """A /clear drops the old answers, even while removal waits. Unlike removal, which needs agreement,
+    any witness that describes this record or cannot yet be resolved is reason to defer a launch."""
+    return any(sid == session and (witness == WITNESS_UNKNOWN or _cleared_sheet(sid, at, witness) is not False)
+               for sid, at, witness in _clear_witnesses())
+
+
+def _clear_witnesses():
     d = os.path.join(sminos.root(), sminos.CLEARED)
     try:
         names = os.listdir(d)
     except OSError:
-        return {}
-    seen = {}
+        return
     for name in names:
         if name.endswith(".json"):
             path = os.path.join(d, name)
@@ -2838,11 +2856,7 @@ def _cleared_notes():
                 continue
             sid = str(note.get("session_id") or "") if isinstance(note, dict) else ""
             if sminos.UUID_RE.fullmatch(sid):
-                ats, ids = seen.setdefault(sid, ([], set()))
-                ats.append(at)
-                ids.add(_witnessed(path))
-    return {sid: (max(ats), next(iter(ids)) if len(ids) == 1 and isinstance(next(iter(ids)), tuple) else None)
-            for sid, (ats, ids) in seen.items()}
+                yield sid, at, _witnessed(path)
 
 
 WITNESS_UNKNOWN = "unknown"   # a `/clear`'s witness that is there but could not be read: neither a record nor none
