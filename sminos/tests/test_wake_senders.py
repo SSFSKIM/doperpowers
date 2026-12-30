@@ -695,7 +695,7 @@ class NotPromised(Senders):
             return real(*a, **k)
         return mock.patch.object(module, name, once)
 
-    def test_a_deliverer_killed_between_the_inboxs_admission_and_the_settlement_leaves_it_owed_and_pushed_again(self):
+    def test_a_deliverer_killed_between_the_inboxs_admission_and_the_settlement_leaves_one_copy(self):
         for how in ("a sender's own call", "the daemon's pass"):
             with self.subTest(how=how):
                 target = self.human()
@@ -716,15 +716,15 @@ class NotPromised(Senders):
                 self.assertTrue(self.owes(target.sid, first.token), "owed: its settlement died")
                 self.tick()
                 frames = self.frames(target.sid)
-                self.assertEqual(sum(f.count(first.token) for f in frames), 2, "pushed again: T1's limit")
+                self.assertEqual(sum(f.count(first.token) for f in frames), 1, "marked before it was made: once")
                 self.assert_once(frames, held[1:])
                 if how == "a sender's own call":
                     self.assertEqual(sum(f.count("the third") for f in frames), 1, "the dying sender's own, once")
                 self.assertEqual(sum(f.count(wake.LINE_HEAD) for f in frames), 1, "the line once, with the first")
-                self.assertEqual(len(self.resumes(target.sid)), 3, "two failed, one woke it: no wake for the copy")
-                self.assert_only([first], self.box(target.sid), times=2)
-                self.assert_only(held[1:], self.box(target.sid))
-                self.assert_settled(target.sid, held, PUSHED)
+                self.assertEqual(len(self.resumes(target.sid)), 3, "two failed, one woke it")
+                self.assert_only(held, self.box(target.sid))
+                self.assert_settled(target.sid, held[:1], ("sent?",))   # no daemon runs to look whether it arrived
+                self.assert_settled(target.sid, held[1:], PUSHED)
 
     def test_a_deliverer_killed_after_the_wake_and_before_the_push_leaves_no_second_copy(self):
         target = self.human()

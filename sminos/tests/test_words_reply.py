@@ -345,7 +345,7 @@ class Words(Rig):
         sid, proc = self.maws()
         self.gate(proc, sid)
         r = self.reply(sid, "under the new word")
-        with mock.patch.object(control, "push_live", side_effect=Killed()):
+        with mock.patch.object(sminos.holder_module(), "opening", side_effect=Killed()):   # before anything was written
             with self.assertRaises(Killed):
                 self.deliver(r, "words")
         self.assertIs(self.receipt(r)["words"], True)
@@ -459,7 +459,7 @@ class NeverTwice(Rig):
         with mock.patch.object(hd, "pushed", side_effect=Killed()):
             with self.assertRaises(Killed):
                 self.deliver(r, "words")
-        self.assertEqual(self.receipt(r)["attempt"]["state"], "prepared", "the push never noted")
+        self.assertIn("open", self.receipt(r)["attempt"], "marked before the push, which was never noted")
         self.assertEqual(len(self.inbox(sid)), 1)
         for _ in range(3):
             self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING, "its process holds it: it waits")

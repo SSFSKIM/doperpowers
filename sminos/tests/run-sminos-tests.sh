@@ -650,6 +650,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_trust.py"; then
     pass "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"
   else fail "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_handover_cut.py"; then
+    pass "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"
+  else fail "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_arrival.py"; then
     pass "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"
   else fail "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"; fi
@@ -7354,7 +7357,7 @@ assert_contains "$OUT" "delivered 0" "and nothing more"
 assert_equals "$(bodies md-x | grep -c 'both of you$')" 1 "the first received it once"
 assert_equals "$(bodies md-y | grep -c 'both of you$')" 1 "the second once"
 
-# A daemon restarted between the push and the record delivers at most once more.
+# A daemon killed between the push and the record: the hand-over was marked before it was made, so it is not made again.
 rm -f "$MD/solo/.claude/sessions/y.json"
 STUB_FAIL_BG=1 run env "${SOLO[@]}" "$SMINOS" say "@y restart me"
 assert_contains "$OUT" "y: recorded and held: the session is stopped and is not woken: waking it failed" "an event to y is owed"
@@ -7370,10 +7373,10 @@ doomed_gone() { ! kill -0 "$DOOMED" 2>/dev/null; }
 wait_until doomed_gone || true
 rm -f "$TEST_ROOT/in-md-y.received.hold"
 run env "${SOLO[@]}" "$SMINOS" daemon tick
-assert_contains "$OUT" "delivered 1 to y" "killed before settling it, the restarted daemon pushes it again"
+assert_contains "$OUT" "delivered 1 to y" "killed before settling it, the restarted daemon settles it"
 run env "${SOLO[@]}" "$SMINOS" daemon tick
 assert_contains "$OUT" "delivered 0" "and then never again"
-assert_equals "$(bodies md-y | grep -c '^@y restart me$')" 2 "at most once more: two frames in all"
+assert_equals "$(bodies md-y | grep -c '^@y restart me$')" 1 "one frame in all"
 # A wake that keeps failing holds the message (T2's §4): no attempt is counted and it is never given up; the
 # daemon tries again on the wake's schedule, not every tick, and delivers it once a process of y takes it.
 rm -f "$MD/solo/.claude/sessions/y.json"

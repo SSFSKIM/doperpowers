@@ -282,6 +282,9 @@ def push_live(peer, session, text, event=None, project=None, words=None, marker=
         if marker is None and isinstance(project, S.Project):
             S.sibling_module("sminos_handoff").note(project, session, carried or [event], uncertain is not None)
         if S.moving_to(session):
+            if marker is None and isinstance(project, S.Project):
+                first = (carried or [event])[0]
+                S.delivered_handoff_clear(project, thread or session, S.position(first), first["seq"])   # the move's to tell
             raise S.PushHeld("session %s went on in a background job during delivery" % session[:8])
     if uncertain is not None:
         raise uncertain
@@ -375,7 +378,8 @@ def _routes(peer, session, text, event, project, words, marker, thread=None, car
     # Held back while the session reads nothing (its PushHeld), else noted until it is seen to arrive. A receipt's
     # delivery is settled by its own admission.
     handover = S.sibling_module("sminos_arrival").Handover(
-        session, peer, project, [] if marker is not None or event is None else carried or [event], text, thread, sender)
+        session, peer, project, [] if marker is not None or event is None else carried or [event], text, thread, sender,
+        home=log_project)
     if member_reply:
         # A channel's message from a member (CH2's M3): answered in the channel, to the sender's thread, whatever
         # session it holds by then; a subagent's message is answered into that subagent (writer UUID + from_agent).

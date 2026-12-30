@@ -756,8 +756,7 @@ def handed_to(project_id, session, e, pid, thread=None):
 
 def pushed(receipt_id, attempt):
     """The attempt's text reached the session's inbox (or may have: an
-    uncertain close-out). Best effort: an attempt left `prepared` is pushed
-    again by the next pass, at least once."""
+    uncertain close-out). Best effort: an attempt left open (`opening`) is looked for by the next pass (`look`)."""
     m = ID_RE.fullmatch(receipt_id or "")
     if not m:
         return
@@ -770,8 +769,97 @@ def pushed(receipt_id, attempt):
         if r is None or r.get("id") != receipt_id or (r.get("attempt") or {}).get("n") != attempt:
             return
         r["attempt"]["state"] = "pushed"
+        r["attempt"].pop("open", None)
         r["handed"] = True
         _write(path, r)
+
+
+def opening(receipt_id, attempt, session):
+    """The attempt is about to be written to the session's inbox: kept before the write, as `pushed` (what every copy
+    takes for one it must not push again) and `open`: when, and where the conversation ended then. A deliverer that dies
+    after this leaves it so, and `look` tells whether the write was made. Raises what the write of it raises: an attempt
+    not opened is not pushed."""
+    path = _receipt_path(ID_RE.fullmatch(receipt_id).group(1))
+    try:
+        st = os.stat(S.transcript_now(session) or "")
+        place = [st.st_dev, st.st_ino, st.st_size]
+    except OSError:
+        place = None
+    with _receipts_lock():
+        r = _read(path)
+        if r is None or r.get("id") != receipt_id or (r.get("attempt") or {}).get("n") != attempt:
+            raise Unreadable("the receipt changed before its push")
+        r["attempt"].update(state="pushed", open=[time.time(), place, bool(r.get("handed"))])
+        r["handed"] = True
+        _write(path, r)
+
+
+def _closed(receipt_id, attempt, reached):
+    """An open attempt told: it reached the session, or nothing was written and it is `prepared` as it was."""
+    path = _receipt_path(ID_RE.fullmatch(receipt_id).group(1))
+    with _receipts_lock():
+        r = _read(path)
+        a = r.get("attempt") if r else None
+        if not a or r.get("id") != receipt_id or a.get("n") != attempt or "open" not in a:
+            return
+        opened = a.pop("open")
+        if not reached:
+            a["state"] = "prepared"
+            r["handed"] = r.get("handed") if opened[2] else None
+            if not r["handed"]:
+                del r["handed"]
+        _write(path, r)
+
+
+def unopened(receipt_id, attempt):
+    """Nothing was written: the attempt is `prepared` again."""
+    try:
+        _closed(receipt_id, attempt, False)
+    except (OSError, Unreadable) as err:
+        S.daemon_log("delivery: the attempt %s of a receipt could not be taken back (%s): it is looked for" % (attempt, err))
+
+
+def look(project_id, session, e, peer, thread=None):
+    """An attempt a deliverer left open is looked for before anything is made of its receipt: found in the
+    conversation, it is one that was pushed; not found once the process sat idle long enough to hold nothing unread
+    (sminos_arrival.quiet, watched), it was never written and is pushed again. Else it stays as it is, awaited.
+    An admission, a release or another process settles one as any other."""
+    path = _receipt_path(key_hash(project_id, session, e["writer"], e["seq"], **_thread(thread)), create=False)
+    try:
+        r = _read(path)
+    except Unreadable:
+        return
+    a = r.get("attempt") if r else None
+    if not a or not isinstance(a.get("open"), list) or r.get("admitted") or peer is None:
+        return
+    at, place = a["open"][0], a["open"][1]
+    arrival = S.sibling_module("sminos_arrival")
+    found, whole = _held_since(session, marker(r["id"], a["n"], a.get("body")), place)
+    try:
+        if found:
+            _closed(r["id"], a["n"], True)
+        elif arrival.watched(session, r["id"]) and whole and arrival.quiet(peer, at, time.time()):
+            _closed(r["id"], a["n"], False)
+    except (OSError, Unreadable):
+        pass   # as it was: the next pass
+
+
+def _held_since(session, marked, place):
+    """(whether a push that opens with `marked` stands in the conversation past `place`, whether it was read whole)."""
+    path = S.transcript_now(session)
+    try:
+        with open(path or "", "rb") as f:
+            st = os.fstat(f.fileno())
+            if place and [st.st_dev, st.st_ino] == place[:2] and st.st_size >= place[2]:
+                f.seek(place[2])
+            for line in f:
+                if marked[:-1].encode() in line and b'"origin"' in line:
+                    row = S._record(line)
+                    if row and marked in json.dumps(row, ensure_ascii=False) and S._delivered_text(row):
+                        return True, True
+    except OSError:
+        return False, False
+    return False, True
 
 
 def settled(project_id, session, e, thread=None):
