@@ -425,8 +425,8 @@ def by_project(frames):
 
 # ------------------------------------------------------------- RL10's lane
 
-
 OWNERSHIP = threading.Lock()   # held while one `ownership?` is read (Link.on_ownership)
+
 
 class SocketLane(threading.Thread):
     """RL10's one lane: a thread that writes, in FIFO order, what the main
