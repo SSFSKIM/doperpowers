@@ -630,6 +630,18 @@ class Costs(Pair):
             self.turn(name)
         self.assertEqual({n: self.files(n) for n in self.env}, before)
 
+    def test_a_run_of_arrivals_is_a_report_every_few_seconds(self):
+        self.patch(F, "SOON", 5.0)
+        e, t = self.say(), time.time()
+        self.sync()
+        for n in range(40):
+            with self.on("mb"), mock.patch.object(time, "time", lambda n=n: t + n / 4):
+                F.note(self.p, self.sid, dict(e, seq=e["seq"] + n), "entered")
+                F.publish(self.p, t + n / 4)
+        with self.on("mb"):
+            fates = [e for e in S.log_read(self.p) if e["kind"] == "fate"]
+        self.assertLessEqual(len(fates), 2)
+
     def files(self, name):
         root = self.env[name][1]
         return {os.path.join(d, f): os.stat(os.path.join(d, f)).st_mtime_ns for d, _, fs in os.walk(root) for f in fs

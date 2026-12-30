@@ -231,10 +231,11 @@ def _publish(project, path, now):
     session, m = os.path.basename(path)[:-5], _load(path)
     outside, au = S.sibling_module("sminos_policy").outside_origin, S.audience_module()
     told, groups, nexts, local = {}, {}, [], set()
-    for key, x in m.items():
-        at = due_at(x)
-        if at is None:
-            continue
+    due = {key: at for key, x in m.items() if (at := due_at(x)) is not None}
+    if any(at <= now for at in due.values()):   # the arrivals since go along: one report for a run of messages
+        due.update({key: now for key in due if m[key]["step"] == "entered"})
+    for key, at in due.items():
+        x = m[key]
         writer, _, seq = key.rpartition(" ")
         sender, seq = S.writer_session(writer), int(seq)
         if at <= now and x["step"] == "undelivered" and seq > S._delivery(
