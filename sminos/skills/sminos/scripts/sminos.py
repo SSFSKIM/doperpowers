@@ -22400,26 +22400,23 @@ class SendDelivery:
         # before routing anything, even if the agent's bridge has since gone.
         noted = _delivery(record, writer).get("pushed")
         arrival = sibling_module("sminos_arrival")
-        if self.queue:
-            first = next((e for e in self.queue if noted and e["seq"] == noted[0]), self.queue[0])
-            cut = arrival.cut_off(project, session, first, noted=noted[1] if noted and noted[0] == first["seq"] else None)
-            if cut is not None and cut.startswith("held:"):
+        i = next((i for i, e in enumerate(self.queue) if noted and e["seq"] == noted[0]), 0)
+        while self.queue:   # one frame may have carried several: each is asked about, up to the first not handed over
+            e = self.queue[i]
+            cut = arrival.cut_off(project, session, e, noted=noted[1] if noted and noted[0] == e["seq"] else None)
+            if cut in (None, "again"):
+                break
+            if cut.startswith("held:"):
                 self.held = "an earlier hand-over to it was interrupted, and whether that arrived is being looked at"
                 return
-            noted = None if cut in (None, "again") else [first["seq"], cut]
-        if noted:
-            for i, pushed in enumerate(self.queue):
-                if pushed["seq"] != noted[0]:
-                    continue
-                # A send carries its own local writer: no outside outcome to publish.
-                _conclude(project, None, session, pushed, noted[1], outside=False)
-                # Older sends could fence a run before settling the broadcasts
-                # and stale holds it skipped. Its mark covers that prefix too.
-                for passed in self.queue[:i]:
-                    notice_receipt(project, session, passed, "recorded")
-                holder_module().settled(project.id, session, pushed)
-                self.queue = self.queue[i + 1:]
-                break
+            # A send carries its own local writer: no outside outcome to publish.
+            _conclude(project, None, session, e, cut, outside=False)
+            # Older sends could fence a run before settling the broadcasts
+            # and stale holds it skipped. Its mark covers that prefix too.
+            for passed in self.queue[:i]:
+                notice_receipt(project, session, passed, "recorded")
+            holder_module().settled(project.id, session, e)
+            self.queue, i = self.queue[i + 1:], 0
         self.stale = [e for e in self.queue if stale_hold(record, session, e)]
         unknown = next((e for e in self.queue if e not in self.stale and held_unreadable(record, e)), None)
         self.skipped = []

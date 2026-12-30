@@ -153,6 +153,7 @@ def load(session):
     out = _empty()
     if isinstance(d, dict) and d.get("v") == 1:
         out.update((k, d[k]) for k in out if k in d)
+        out["sent"] = sorted(out["sent"] + d.get("open", []), key=lambda x: x["t0"])
         if "queue" not in d:   # 1.143 to 1.144.2 kept a number, which could run short
             out["queue"] = "m" * len([x for x in out["sent"] if x.get("in")])
         if "notices" not in d:   # a copy of 1.143 to 1.145.0 kept it last, and may have read any entry's queue row
@@ -167,8 +168,11 @@ def _save(session, led, durable=False):
     led["pace"] = [_paced(led, now), now] if _paced(led, now) else None
     if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or led["came"] or _full(led):
         # `full`, and `in` in the entries: what a copy of 1.143 to 1.145.0, which a session keeps until it is restarted,
-        # holds its own pushes back by.
-        S.write_json(_path(session), dict(led, full=now if _full(led) else 0.0), durable=durable)
+        # holds its own pushes back by. `open`: the hand-overs not known to have been made, apart from the others,
+        # since a copy before 1.160.0 would send one again as lost; it drops them, and the mark alone then stands.
+        S.write_json(_path(session), dict(led, full=now if _full(led) else 0.0,
+                                          sent=[x for x in led["sent"] if "open" not in x],
+                                          open=[x for x in led["sent"] if "open" in x]), durable=durable)
     else:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(_path(session))
@@ -465,8 +469,9 @@ class Handover:
         self.pid = str(getattr(project, "id", project) or "")
         self.head, self.print, self.name = head_of(text), _print(text), S.envelope_name(sender)
         self.ack, self.led, self.locked = False, None, contextlib.ExitStack()
-        self.watched = bool(events and self.pid and self.head) and not any(
-            S.reply_event(e) or S.agent_of(e, session) for e in events)
+        self.markable = bool(events and self.pid and self.head) and not any(S.reply_event(e) for e in events)
+        # One to a subagent that comes here goes to the main loop in its place: marked, and not looked for.
+        self.watched = self.markable and not any(S.agent_of(e, session) for e in events)
 
     def __enter__(self):
         try:
@@ -514,7 +519,7 @@ class Handover:
         delivery record's mark (a batch's first event holds the rest of it back). In that order, since the mark with
         no entry reads as a push that nothing can look for. One that cannot be marked is not made: interrupted, it
         would be made twice."""
-        if not self.watched or self.home is None:
+        if not self.markable or self.home is None:
             return
         try:
             if self.led is not None:
