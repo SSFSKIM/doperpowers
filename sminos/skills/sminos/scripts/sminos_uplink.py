@@ -426,6 +426,8 @@ def by_project(frames):
 # ------------------------------------------------------------- RL10's lane
 
 
+OWNERSHIP = threading.Lock()   # held while one `ownership?` is read (Link.on_ownership)
+
 class SocketLane(threading.Thread):
     """RL10's one lane: a thread that writes, in FIFO order, what the main
     thread queues (`send`) on the endpoint's socket. The socket is one ordered
@@ -1514,13 +1516,25 @@ class Link:
         one engine session is (sminos_records.ownership), answered `ownership
         {id, session, ...}` as it is at that moment. The endpoint asks
         before it lets anyone read what an ended session left, and asks
-        again before it sends."""
+        again before it sends. Read on a thread of its own, one ask after
+        another: it opens a file for each thread this machine ever had. The
+        main thread sends it, on the connection that asked."""
         ask, sid = frame.get("id"), frame.get("session")
         if not (isinstance(ask, str) and isinstance(sid, str) and sminos.UUID_RE.fullmatch(sid)):
             log("an ownership? with no id or for no session (%r, %r): not answered" % (ask, sid))
             return
-        self.session_lane.send([{"t": "ownership", "id": ask, "session": sid,
-                                 **sminos.records_module().ownership(sid)}])
+        lane, items = self.session_lane, self.transport.items
+
+        def run():
+            try:
+                with OWNERSHIP:
+                    held = sminos.records_module().ownership(sid)
+            except (Exception, SystemExit) as e:  # noqa: BLE001 — one ask's failure, as a frame handler's
+                log("an ownership? for session %s could not be answered: %r" % (sid[:8], e))
+                return
+            items.put(("sent", [lambda: lane.send([{"t": "ownership", "id": ask, "session": sid, **held}])]))
+
+        threading.Thread(target=run, name="uplink-ownership", daemon=True).start()
 
     def on_legacy_key(self, _frame, _stream):
         """`legacy-key?`: hub.json's DX1 key handed to the endpoint, which

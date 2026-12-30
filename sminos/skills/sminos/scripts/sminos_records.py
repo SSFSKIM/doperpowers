@@ -890,52 +890,67 @@ def ownership(sid):
       `@machine` is a default, not a finding.
     - `named`: every member that anything held here names as an owner of the
       session or as who asked for it: its record, its `joined` events, the
-      owners the endpoint last resolved, and, for a session whose own record
-      names nobody, the records of its thread's other sessions. The
-      machine's own owners can be among them, as the endpoint once resolved
-      the token.
-    - `machines`: the other machines a session of which asked for it.
-    - `bound`: true where it was bound to a launch (MAWS's for a remote
-      member, or one still pending here) and its record names nobody."""
+      owners the endpoint last resolved. Where the session's own record
+      names nobody, the same of its thread's other sessions, which it may
+      have continued. The machine's own owners can be among them, as the
+      endpoint once resolved the token.
+    - `machines`: the other machines a session of which asked for it, or
+      under whose name it wrote.
+    - `bound`: true where its record names nobody and it, or another session
+      of its thread, was bound to a launch: MAWS's for a remote member, or
+      one still pending here."""
     before, unread, out = _home_of(sid), [], {}
     try:
-        rec = read_strictly(sid)
-        if rec is not None and not (rec.get("session") == sid and all(isinstance(o, str) and o for o in rec["owners"])):
-            raise sminos.PositionsUnread("session %s's record is another's" % sid[:8])
+        rec = _own_record(sid)
         kind = "none" if rec is None else "final" if is_final(rec) else "provisional"
     except sminos.PositionsUnread:
         rec, kind = None, "unread"
-    named, machines = _names(rec)
     if rec is not None:
         out.update(lane=lane_of(rec), owners=list(rec["owners"]))
-    thread = sminos.threads_module().thread_of(sid, fresh=True)
-    if not any(m != MACHINE for m in named if isinstance(m, str)):
-        if _bound(sid, unread):
-            out["bound"] = True
-        for other in (thread or {}).get("sessions") or []:
-            named += _names(read(other))[0]
+    threads = sminos.threads_module()
     try:
-        named += (sminos_audience.entry_of(sid) or {}).get("owners") or []
-    except sminos_audience.StreamUnknown:
-        unread.append(sminos_audience.AUDIENCES)
-    lasts = {}
-    for pid, events in _memberships(sid, unread):
-        last = sminos.threads_module().in_effect(events)
-        if last is not None:
-            lasts[pid] = last
+        thread = threads.thread_of_strictly(sid)
+    except sminos.PositionsUnread as e:
+        thread = None
+        unread.append(str(e))
+    named, machines = _names(rec)
+    whose = {sid}
+    if not any(m != MACHINE for m in named if isinstance(m, str)):
+        whose.update(s for s in (thread or {}).get("sessions") or [] if sminos.UUID_RE.fullmatch(str(s)))
+        if _bound(whose, unread):
+            out["bound"] = True
+    for other in whose - {sid}:
+        try:
+            names, asked = _names(_own_record(other))
+        except sminos.PositionsUnread as e:
+            unread.append(str(e))
+            continue
+        named += names
+        machines += asked
+    try:
+        for s in whose:
+            named += (sminos_audience.entry_of(s) or {}).get("owners") or []
+    except sminos_audience.StreamUnknown as e:
+        unread.append(str(e))
+    mine, lasts = _own_hosts(unread), {}
+    for pid, session, host, events in _memberships(whose, unread):
+        machines.append(host)
         for e in events:
             if e["kind"] == "joined":
                 named += e["owners"] if isinstance(e.get("owners"), list) else []
                 named.append((e["origin"] if isinstance(e.get("origin"), dict) else {}).get("requester"))
                 machines.append(e.get("by_machine"))
+        if session == sid:
+            lasts.setdefault(pid, []).append(events)
+    lasts = {pid: threads.in_effect(list(heapq.merge(*files, key=lambda e: e["ts"]))) for pid, files in lasts.items()}
     absence = sminos.absence_now(sid)
     # The home is read around the rest: a move takes and puts back the record and the log between its markers.
     homes = {before, _home_of(sid)}
     # The number of its home before the clock, and a `joined` before a retirement of the same moment.
-    latest = max(lasts.values(), key=lambda e: (sminos.threads_module().home_of(e), str(e.get("ts") or ""),
-                                                e["kind"] == "joined"), default=None)
+    latest = max(filter(None, lasts.values()), default=None,
+                 key=lambda e: (threads.home_of(e), str(e.get("ts") or ""), e["kind"] == "joined"))
     into = lasts.get(latest.get("project")) if latest is not None and latest.get("reason") == "moved" else None
-    held = thread is not None and thread["current"] == sid and not sminos.threads_module().record_ended(thread)
+    held = thread is not None and thread["current"] == sid and not threads.record_ended(thread)
     if "elsewhere" in homes or (latest is not None and latest["kind"] == "moved"):
         standing = "elsewhere"
     elif absence == "running":
@@ -953,7 +968,15 @@ def ownership(sid):
         out["reason"] = str(latest.get("reason") or "")
     texts = lambda found: sorted({x for x in found if isinstance(x, str) and x})   # noqa: E731
     return {"standing": standing, "record": kind, **out, "named": [m for m in texts(named) if m != MACHINE],
-            "machines": [m for m in texts(machines) if not sminos.is_self(m)]}
+            "machines": [m for m in texts(machines) if m not in mine]}
+
+
+def _own_record(sid):
+    """read_strictly, and PositionsUnread for one that is another session's."""
+    rec = read_strictly(sid)
+    if rec is not None and not (rec.get("session") == sid and all(isinstance(o, str) and o for o in rec["owners"])):
+        raise sminos.PositionsUnread("session %s's record is another's" % sid[:8])
+    return rec
 
 
 def _names(rec):
@@ -964,51 +987,70 @@ def _names(rec):
             [(remote_spawner(rec).get("remoteSpawner") or {}).get("machine")])
 
 
-def _bound(sid, unread):
-    """Whether `sid` is bound to a launch MAWS made for a remote member
-    (bind_launched), or to one of this sminos not claimed yet (bind). By the
-    text: a file torn elsewhere still says so of this session."""
-    where = records_dir()
-    for path in glob.glob(os.path.join(glob.escape(where), "launched", "*.jsonl")) \
-            + glob.glob(os.path.join(glob.escape(where), "pending", "*.session")):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                if sid in f.read() and (path.endswith(".jsonl") or os.path.lexists(path[:-len(".session")] + ".json")):
-                    return True
-        except FileNotFoundError:
-            continue   # claimed or swept as they were read
-        except OSError:
-            unread.append(path)
+def _own_hosts(unread):
+    """This machine's name and those it wrote under before, as its file says now."""
+    rl10 = sminos.sibling_module("sminos_rl10")
+    if rl10.cut_over() and rl10.cutover() is None:
+        unread.append(rl10.IDENTITY_FILE)
+    name, former = sminos.machine_identity_now()
+    return {name, *former}
+
+
+def _listing(path, unread):
+    """The names in a directory now, none where it isn't there."""
+    try:
+        return os.listdir(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        unread.append(path)
+        return []
+
+
+def _bound(sids, unread):
+    """Whether one of the sessions is bound to a launch MAWS made for a
+    remote member (bind_launched), or to one of this sminos not claimed yet
+    (bind). By the text: a file torn elsewhere still says so of them."""
+    for kind, ext in (("launched", ".jsonl"), ("pending", ".session")):
+        where = os.path.join(records_dir(), kind)
+        names = _listing(where, unread)
+        for name in names:
+            if not name.endswith(ext) or (kind == "pending" and name[:-len(ext)] + ".json" not in names):
+                continue
+            try:
+                with open(os.path.join(where, name), encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except FileNotFoundError:
+                continue   # claimed or swept as they were read
+            except OSError:
+                unread.append(name)
+                continue
+            if any(sid in text for sid in sids):
+                return True
     return False
 
 
-def _memberships(sid, unread):
-    """(project id, the membership events of the session's own files there)
-    for each project of this machine, its name and its files read from disk
-    now. A line that names no membership is not parsed: a session's log is
-    mostly its messages. What could hide one is added to `unread`: a file, a
-    registration, the machine's name, or a line torn or malformed."""
-    if sminos.sibling_module("sminos_rl10").cut_over() and sminos.sibling_module("sminos_rl10").cutover() is None:
-        unread.append("identity.json")
-    name, former = sminos.machine_identity_now()
-    hosts = [host for host, held in former.items() if sid in held] + [name]
+def _memberships(sids, unread):
+    """(project id, session, the machine it wrote as, its membership events)
+    for each writer file of the sessions in any project's log here, its
+    audience streams' too, read from disk now. Found by the files' names and
+    by nothing that would have to be whole first: not a registration, a
+    catalog of streams, or the names this machine had."""
     for pid in sminos._project_dirs(unread):
         if sminos.is_channel_id(pid):
             continue
-        project = sminos._registered_here(pid, unread)
-        if project is None:
-            unread += [p for host in hosts for p in [os.path.join(sminos.projects_root(), pid, "log",
-                                                                  "%s.%s.jsonl" % (host, sid))] if os.path.lexists(p)]
-            continue
-        events = []
-        for host in hosts:
-            files = [_membership_lines(path, unread)
-                     for path in sminos._writer_paths(project, host, sid, unread=unread)]
-            events += heapq.merge(*files, key=lambda e: e["ts"])
-        yield pid, events
+        where = os.path.join(sminos.projects_root(), pid, "log")
+        for name in _listing(where, unread):
+            for sid in sids:
+                host, found, rest = name.partition("." + sid)
+                if found and rest.endswith(".jsonl") and rest[0] in ".~":
+                    yield pid, sid, host, _membership_lines(os.path.join(where, name), unread)
 
 
 def _membership_lines(path, unread):
+    """The membership events of a writer file, in its order. A line that names
+    none is not parsed: a session's log is mostly its messages. A line torn
+    or malformed, which could hide one, adds the file to `unread`."""
     out = []
     try:
         with open(path, "rb") as f:
@@ -1022,9 +1064,8 @@ def _membership_lines(path, unread):
                         unread.append(path)
                     elif e["kind"] in ("joined", "retired", "moved"):
                         out.append(e)
-    except OSError as e:
-        if not isinstance(e, FileNotFoundError) or os.path.lexists(path):
-            unread.append(path)
+    except OSError:
+        unread.append(path)
     return out
 
 

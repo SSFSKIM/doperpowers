@@ -1098,9 +1098,9 @@ class Ownership(Machine):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         sminos.write_json(path, {"v": 1, "session": S1, "state": state, "home": 2, "machine": {"name": "other"}})
 
-    def at_home(self, home, ts):
-        """A `joined` of a later stay, as a clock gone back would date it."""
-        path = os.path.join(self.own.home, "log", "testhost.%s.jsonl" % S1)
+    def at_home(self, home, ts, path=None):
+        """A `joined` of a later stay, dated as given."""
+        path = path or os.path.join(self.own.home, "log", "testhost.%s.jsonl" % S1)
         self.append(path, json.dumps({"writer": "testhost/" + S1, "seq": 9, "ts": ts, "kind": "joined", "session": S1,
                                       "home": home}) + "\n")
 
@@ -1185,6 +1185,16 @@ class Ownership(Machine):
              {"standing": "unknown", **final}),
             ("a log of a project no longer registered",
              lambda: (self.record(), self.ended(), os.unlink(os.path.join(self.own.home, "project.json"))),
+             {"standing": "ended", "reason": "ended", **final}),
+            ("a log written under a name this machine doesn't know",
+             lambda: (self.ended(), os.rename(log(), log().replace("testhost", "older"))),
+             {"standing": "ended", "reason": "ended", **none, "machines": ["older"]}),
+            ("a private stream no catalog names",
+             lambda: (self.record(), self.ended(),
+                      self.at_home(1, "2030-01-01T00:00:00.000Z", log().replace(".jsonl", "~0123.jsonl"))),
+             {"standing": "member", **final}),
+            ("a thread that does not read",
+             lambda: (self.record(), self.ended(), self.broken(os.path.join(threads.aside_dir(), S3 + ".json"))),
              {"standing": "unknown", **final}),
             ("a machine whose name does not read",
              lambda: (self.record(), self.ended(), self.broken(rl10.identity_path())), {"standing": "unknown", **final}),
@@ -1237,6 +1247,15 @@ class Ownership(Machine):
             ("no record, and its thread's earlier session was a member's",
              lambda: (self.threaded(S2, S1), self.record(["mem-bob"], sid=S2), self.ended()),
              {**ended, "record": "none", "named": ["mem-bob"], "machines": []}),
+            ("no record, and its thread's earlier session, which has none either, was bound to a member's launch",
+             lambda: (self.threaded(S2, S1), records.bind_launched("app-1", S2), self.ended()),
+             {**ended, "record": "none", "named": [], "machines": [], "bound": True}),
+            ("no record, and its thread's earlier session has one that does not read",
+             lambda: (self.threaded(S2, S1), self.broken(records.record_path(S2)), self.ended()),
+             {"standing": "unknown", "record": "none", "named": [], "machines": []}),
+            ("launches that cannot be listed",
+             lambda: (self.ended(), os.makedirs(os.path.join(records.records_dir(), "launched"), 0o000)),
+             {"standing": "unknown", "record": "none", "named": [], "machines": []}),
             ("a record that does not read", lambda: (self.ended(), self.broken(records.record_path(S1))),
              {**ended, "record": "unread", "named": [], "machines": []}),
         ])
