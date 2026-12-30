@@ -3320,7 +3320,7 @@ class ChecksOnRl10(unittest.TestCase):
         import sminos_hublog as hublog
         self.assertEqual(hublog.desk()["rpcs"], ["steer", "interrupt", "answer", "decide", "model", "compact", "spawn",
                                                  "retire", "resume", "stop", "command", "btw", "stop-agent", "tell",
-                                                 "media", "send", "record.access", "record.shares", "record.owners"])
+                                                 "media", "send", "dismiss", "record.access", "record.shares", "record.owners"])
 
     def test_s_a_send_needs_the_sessions_bridge_its_launch_and_the_project(self):
         """Fenced as every bridge command (O12 M7): a session with no bridge is
