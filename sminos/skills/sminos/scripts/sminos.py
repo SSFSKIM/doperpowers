@@ -18028,8 +18028,11 @@ def peer_notes():
 
 def pid_alive(pid):
     try:
-        os.kill(int(pid), 0)
-    except (ProcessLookupError, ValueError, TypeError):
+        pid = int(pid)
+        if pid <= 0:   # kill would check a process group, not a process
+            return False
+        os.kill(pid, 0)
+    except (ProcessLookupError, ValueError, TypeError, OverflowError):
         return False
     except PermissionError:
         return True
@@ -18323,7 +18326,7 @@ def running_elsewhere(session_id, besides, whole=False):
     there), every record read; OSError where a listing, a registration or
     a record fails for any reason but absence. `whole` (FV3's keyed retire,
     K10): a record that names the session and no process it could be (its
-    `pid` no positive integer) is OSError too, never passed over, and a
+    `pid` no positive pid_t) is OSError too, never passed over, and a
     matching record's process start is read afresh (same_process's
     `fresh`)."""
     found = [(name, r) for name, r in _checked_engine_records() if session_id and r.get("sessionId") == session_id]
@@ -18358,7 +18361,7 @@ def _checked_running(found, session_id, besides, whole):
     if whole:
         for name, rec in found:
             pid = rec.get("pid")
-            if not (type(pid) is int and pid > 0):
+            if not (type(pid) is int and 0 < pid < 1 << 31):   # signed pid_t on both macOS and Linux
                 raise OSError("the engine session record %s names session %s and no process"
                               % (name, session_id[:8]))
     # `whole` (absent_now's authority): each matching record's process start read afresh, never this generation's

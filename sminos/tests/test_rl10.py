@@ -1290,6 +1290,46 @@ class Ownership(Machine):
         self.assertEqual([v["standing"] for v in records.ownerships(sessions).values()],
                          ["running", "unknown", "unknown"])
 
+    def test_out_of_range_pid_only_clouds_its_own_session(self):
+        self.runs()
+        path = os.path.join(os.environ["HOME"], ".claude", "sessions", "9.json")
+        for pid in (4294967296, 1 << 31, 0, -1):
+            with self.subTest(pid=pid):
+                sminos.write_json(path, {"sessionId": S2, "kind": "interactive", "pid": pid})
+                batch = records.ownerships([S1, S2, S3])
+                self.assertEqual([v["standing"] for v in batch.values()], ["running", "unknown", "never"])
+                self.assertEqual(records.ownership(S2), batch[S2])
+
+    def test_one_read_of_each_continuations_evidence_per_ask(self):
+        self.threaded(S1, S2, S3)
+        self.ended(owners=["from-log"])
+        self.record(sid=S2)
+        audience.keep_audience(endpoint_standin.audience_frame(S3, ["from-audience"]))
+        sminos.log_append(self.own, "testhost/" + S2, "joined", session=S2,
+                          **sminos.joined_fields("b", "user", os.environ["HOME"]))
+        paths = [os.path.join(self.own.home, "log", "testhost.%s.jsonl" % sid) for sid in (S1, S2)]
+        whole = Path(paths[0]).read_bytes()
+        self.append(paths[0], '{"kind": "joi')
+        sessions = [S1, S2, S3, S0]
+        with mock.patch.object(records, "_membership_lines", wraps=records._membership_lines) as logs, \
+                mock.patch.object(records, "_own_record", wraps=records._own_record) as own, \
+                mock.patch.object(audience, "_read_audiences", wraps=audience._read_audiences) as audiences:
+            batch = records.ownerships(sessions)
+            self.assertEqual([v["standing"] for v in batch.values()], ["unknown", "unknown", "unknown", "never"])
+            for sid in (S1, S2, S3):
+                self.assertEqual(batch[sid]["named"], ["from-audience", "from-log"])
+            self.assertCountEqual([call.args[0] for call in logs.call_args_list], paths)
+            self.assertCountEqual([call.args[0] for call in own.call_args_list], sessions)
+            self.assertEqual(audiences.call_count, 1)
+
+        Path(paths[0]).write_bytes(whole)
+        self.record(["new-owner"], sid=S2)
+        audience.keep_audience(endpoint_standin.audience_frame(S3, ["new-audience"]))
+        batch = records.ownerships(sessions)
+        self.assertEqual([v["standing"] for v in batch.values()], ["ended", "member", "never", "never"])
+        self.assertEqual(batch[S1]["named"], ["from-log", "new-audience", "new-owner"])
+        self.assertEqual(batch[S2]["named"], ["new-owner"])
+
     def test_many_at_once(self):
         self.record(("someone",), sid=S1)
         self.ended()

@@ -91,6 +91,7 @@ continuation of the latest before it.
 """
 import contextlib
 import fcntl
+import functools
 import glob
 import hashlib
 import heapq
@@ -913,21 +914,32 @@ def ownerships(sessions):
     except sminos.PositionsUnread as e:
         threads = {}
         unread.append(str(e))
-    identity = _identity(unread)
-    files = _membership_files(unread)
-    bindings = {}
+    read = _OwnershipRead(unread)
     states = sminos.absences_now(before) if len(before) > 1 else {}
-    return {sid: _ownership(sid, home, threads.get(sid), identity, files, bindings, list(unread), states.get(sid))
+    return {sid: _ownership(sid, home, threads.get(sid), read, list(unread), states.get(sid))
             for sid, home in before.items()}
 
 
-def _ownership(sid, before, thread, identity, files, bindings, unread, absence):
+class _OwnershipRead:
+    """One ask only. Continuations may each need every writer of their
+    thread: share the reads, including which of them failed."""
+
+    def __init__(self, unread):
+        self.identity = _identity(unread)
+        self.files = _membership_files(unread)
+        self.bindings = functools.cache(_bindings)
+        self.record = functools.cache(_own_record)
+        self.lines = functools.cache(_membership_lines)
+        try:
+            self.audiences = sminos_audience._read_audiences()
+        except sminos_audience.StreamUnknown as e:
+            unread.append(str(e))
+            self.audiences = {}
+
+
+def _ownership(sid, before, thread, read, unread, absence):
     out = {}
-    try:
-        rec = _own_record(sid)
-        kind = "none" if rec is None else "final" if is_final(rec) else "provisional"
-    except sminos.PositionsUnread:
-        rec, kind = None, "unread"
+    rec, kind = read.record(sid)
     if rec is not None:
         out.update(lane=lane_of(rec), owners=list(rec["owners"]))
     threads = sminos.threads_module()
@@ -935,26 +947,21 @@ def _ownership(sid, before, thread, identity, files, bindings, unread, absence):
     whose = {sid}
     if not any(m != MACHINE for m in named if isinstance(m, str)):
         whose.update(s for s in (thread or {}).get("sessions") or [] if sminos.UUID_RE.fullmatch(str(s)))
-        if not bindings:
-            bindings["sessions"], bindings["unread"] = _bindings()
-        unread.extend(bindings["unread"])
-        if not whose.isdisjoint(bindings["sessions"]):
+        bound, failed = read.bindings()
+        unread.extend(failed)
+        if not whose.isdisjoint(bound):
             out["bound"] = True
     for other in whose - {sid}:
-        try:
-            names, asked = _names(_own_record(other))
-        except sminos.PositionsUnread as e:
-            unread.append(str(e))
-            continue
+        earlier, status = read.record(other)
+        if status == "unread":
+            unread.append(other)
+        names, asked = _names(earlier)
         named += names
         machines += asked
-    try:
-        for s in whose:
-            named += (sminos_audience.entry_of(s) or {}).get("owners") or []
-    except sminos_audience.StreamUnknown as e:
-        unread.append(str(e))
-    (me, former), lasts = identity, {}
-    for pid, session, host, events in _memberships(whose, files, unread):
+    for s in whose:
+        named += (sminos_audience.entry_of(s, read.audiences) or {}).get("owners") or []
+    (me, former), lasts = read.identity, {}
+    for pid, session, host, events in _memberships(whose, read, unread):
         # A name this machine had is still its own for the sessions it held under it, and may be another's since.
         if session not in former.get(host, ()):
             machines.append(host)
@@ -996,11 +1003,16 @@ def _ownership(sid, before, thread, identity, files, bindings, unread, absence):
 
 
 def _own_record(sid):
-    """read_strictly, and PositionsUnread for one that is another session's."""
-    rec = read_strictly(sid)
-    if rec is not None and not (rec.get("session") == sid and all(isinstance(o, str) and o for o in rec["owners"])):
-        raise sminos.PositionsUnread("session %s's record is another's" % sid[:8])
-    return rec
+    """The record and its standing; another session's counts as unread."""
+    try:
+        rec = read_strictly(sid)
+    except sminos.PositionsUnread:
+        return None, "unread"
+    if rec is None:
+        return None, "none"
+    if rec.get("session") != sid or not all(isinstance(o, str) and o for o in rec["owners"]):
+        return None, "unread"
+    return rec, "final" if is_final(rec) else "provisional"
 
 
 def _names(rec):
@@ -1079,34 +1091,37 @@ def _membership_files(unread):
     return files
 
 
-def _memberships(sids, files, unread):
+def _memberships(sids, read, unread):
     # Files for one writer keep directory order. A thread's other writers
     # only contribute names; their order never chooses a membership.
     for sid in sids:
-        for pid, host, path in files.get(sid, ()):
-            yield pid, sid, host, _membership_lines(path, unread)
+        for pid, host, path in read.files.get(sid, ()):
+            events, failed = read.lines(path)
+            if failed:
+                unread.append(path)
+            yield pid, sid, host, events
 
 
-def _membership_lines(path, unread):
-    """The membership events of a writer file, in its order. A line that names
-    none is not parsed: a session's log is mostly its messages. A line torn
-    or malformed, which could hide one, adds the file to `unread`."""
-    out = []
+def _membership_lines(path):
+    """The membership events of a writer file in order, and whether any
+    part was unreadable (a torn line could hide one). A line that names none
+    is not parsed: a session's log is mostly its messages."""
+    out, failed = [], False
     try:
         with open(path, "rb") as f:
             for line in f:
                 text = line.strip()
                 if text and not text.endswith(b"}"):
-                    unread.append(path)
+                    failed = True
                 elif b'"joined"' in text or b'"retired"' in text or b'"moved"' in text:
                     e = sminos.parse_event(text.decode("utf-8", "replace"))
                     if not e:
-                        unread.append(path)
+                        failed = True
                     elif e["kind"] in ("joined", "retired", "moved"):
                         out.append(e)
     except OSError:
-        unread.append(path)
-    return out
+        failed = True
+    return out, failed
 
 
 def _home_of(sid):
