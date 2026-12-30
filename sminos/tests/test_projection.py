@@ -333,6 +333,73 @@ class Engine(Home):
 class SessionsTest(Engine):
     sweep = 30.0   # every fact here comes from a hint: no pass within a test
 
+    def test_first_session_after_setup_needs_no_coverage_pass(self):
+        os.rmdir(self.sessions)
+        self.start()
+        os.makedirs(self.sessions, exist_ok=True)
+        pid = self.holder()
+        self.record(pid, status="waiting")
+        self.assertEqual(self.agree()[SID][1]["status"], "waiting")
+        self.record(pid)
+        self.assertEqual(self.agree()[SID][1]["status"], "idle")
+        self.assertFalse(self.p.w.watching(os.path.dirname(self.sessions)), "parent watch released")
+        shutil.rmtree(self.sessions)
+        self.assertTrue(wait_for(lambda: SID not in self.p.sessions.live()))
+        os.mkdir(self.sessions)
+        self.record(pid, sid=SID2)
+        self.assertIn(SID2, self.agree())
+
+    def test_registered_root_created_after_its_registration(self):
+        other = Path(self.home, "alt")
+        registrations = Path(self.sh, sminos.CONFIG_DIRS)
+        registrations.mkdir()
+        (registrations / (SID + ".json")).write_text(json.dumps({"configDir": str(other)}))
+        self.start()
+        self.sessions = str(other / "sessions")
+        os.makedirs(self.sessions, exist_ok=True)
+        self.record(self.holder())
+        self.assertIn(SID, self.agree())
+
+    def test_the_target_of_a_registered_profile_link_arrives_later(self):
+        alias = Path(self.home, "link")
+        dest = Path(self.home, "profiles", "alt")
+        dest.parent.mkdir()
+        alias.symlink_to(dest)
+        registrations = Path(self.sh, sminos.CONFIG_DIRS)
+        registrations.mkdir()
+        (registrations / (SID + ".json")).write_text(json.dumps({"configDir": str(alias)}))
+        self.start()
+        self.sessions = str(dest / "sessions")
+        os.makedirs(self.sessions)
+        self.record(self.holder())
+        self.assertIn(SID, self.agree())
+
+    def test_two_absent_profiles_below_one_directory_by_two_names(self):
+        base = Path(self.home, "profiles")
+        alias = Path(self.home, "link")
+        base.mkdir()
+        alias.symlink_to(base)
+        registrations = Path(self.sh, sminos.CONFIG_DIRS)
+        registrations.mkdir()
+        profiles = [(alias / "a", SID), (base / "b", SID2)]
+        for profile, sid in profiles:
+            (registrations / (sid + ".json")).write_text(json.dumps({"configDir": str(profile)}))
+        self.start()
+        for profile, sid in profiles:
+            self.sessions = str(profile / "sessions")
+            os.makedirs(self.sessions)
+            self.record(self.holder(), sid=sid)
+            self.assertIn(sid, self.agree())
+
+    def test_project_and_ledger_created_after_start_need_no_coverage_pass(self):
+        shutil.rmtree(Path(self.sh, "projects"))
+        self.start()
+        for relative in ("projects/atlas/log/studio.jsonl", "doors/words/replies/receipt"):
+            path = Path(self.sh, relative)
+            path.parent.mkdir(parents=True)
+            path.write_text("{}\n")
+            self.assertTrue(self.found(str(path), 0, 5), relative)
+
     def test_a_a_session_starts_and_changes_status(self):
         self.start()
         pid = self.holder()
@@ -802,6 +869,20 @@ class QuietPassTest(unittest.TestCase):
 
     def log(self, i):
         return os.path.join(self.sh, "projects", "p%02d" % i, "log")
+
+    def test_unrelated_unnamed_hint_keeps_the_parent_watch(self):
+        parent = os.path.dirname(self.sh)
+        self.cov.set_engine([os.path.join(parent, "alt", "sessions")])
+        dropped = []
+        unwatch = self.w.unwatch
+
+        def count(path):
+            dropped.append(path)
+            unwatch(path)
+        self.w.unwatch = count
+        self.cov.dir_hint(parent, None)   # macOS: no entry name
+        self.assertEqual(dropped, [])
+        self.assertEqual(self.listed, [])
 
     def test_a_a_quiet_pass_lists_its_rolling_slice_alone_and_stats_every_file(self):
         seen = set()

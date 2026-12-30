@@ -225,6 +225,7 @@ class Coverage:
         self.dirs = {}          # path → Dir
         self.files = {}         # path → [class, key]
         self.wanted = {}        # root path → kind: armed whenever it is there
+        self.waiting = {}       # absent root → (watched ancestor, next directory to appear)
         self.hot = collections.OrderedDict()   # macOS: watched writer files, least recent first
         self.fd_budget = fd_budget
         self.problems = {}      # reason → text: coverage is degraded while any stands
@@ -282,8 +283,45 @@ class Coverage:
         except OSError as e:
             self._unreadable(path, e)
             return
+        if not d.armed:   # created between the watch and stat
+            d.armed = self._watch(path)
+        self._forget_parent(path)
         d.ident = (st.st_dev, st.st_ino)
         self.scan(path, source, st)
+
+    def _forget_parent(self, root):
+        parent, _ = self.waiting.pop(root, (None, None))
+        if parent is not None and parent not in self.dirs and not any(p == parent for p, _ in self.waiting.values()):
+            self.w.unwatch(parent)
+
+    def _await_root(self, root, source):
+        """The first session can create sessions/ after daemon start. Watch
+        only until its root arrives, without creating any directories in a
+        registered profile or listing anything else in its ancestors. Check
+        the next component *after* arming: even mkdir -p followed immediately
+        by the first record must either be seen here or give a hint."""
+        self._forget_parent(root)
+        # A profile link may predate its target. Follow the target's creation, sharing a single
+        # parent watch for aliases (inotify gives one per inode); keep the registered name for reads.
+        target = child = os.path.realpath(root)
+        while (parent := os.path.dirname(child)) != child:
+            if os.path.isdir(parent):
+                if self._watch(parent):
+                    self.waiting[root] = (parent, child)
+                    if os.path.isdir(root if child == target else child):
+                        self.arm(root, self.wanted[root], source)
+                    return
+                if os.path.isdir(parent):   # no watch available; coverage pass as usual
+                    return
+            child = parent
+
+    def _parent_hint(self, path, name, source, gone=False):
+        for root, (parent, child) in list(self.waiting.items()):
+            if parent != path or (name is not None and os.path.basename(child) != name):
+                continue
+            # kqueue names no entry. Leave the watch in place on unrelated writes.
+            if gone or os.path.isdir(child):
+                self.arm(root, self.wanted[root], source)
 
     def _unreadable(self, path, e):
         """A directory that is there and cannot be read now: what it held
@@ -302,6 +340,7 @@ class Coverage:
         want = set(sessions_dirs)
         for path in [p for p, k in self.wanted.items() if k == "sessions" and p not in want]:
             del self.wanted[path]
+            self._forget_parent(path)
             self._drop_dir(path, "sweep")
         for path in sorted(want):
             if path not in self.wanted:
@@ -472,7 +511,8 @@ class Coverage:
         for p in [p for p in self.dirs if p == path or p.startswith(prefix)]:
             self.w.unwatch(p)
             if p in self.wanted:
-                self.dirs[p] = Dir(self.wanted[p])   # a root stays wanted, to be armed when it is there
+                self.dirs[p] = Dir(self.wanted[p])
+                self._await_root(p, source)
             else:
                 del self.dirs[p]
 
@@ -545,6 +585,8 @@ class Coverage:
     # ------------------------------------------------ hints
 
     def dir_hint(self, path, name, source="os"):
+        if self.waiting:
+            self._parent_hint(path, name, source)
         d = self.dirs.get(path)
         if d is None:
             return
@@ -573,6 +615,7 @@ class Coverage:
             self.dir_hint(parent, name, source)
 
     def gone_hint(self, path):
+        self._parent_hint(path, None, "os", gone=True)
         if path in self.dirs:
             kind = self.dirs[path].kind
             self.dirs[path].armed = False
