@@ -193,6 +193,7 @@ class TerminalTest(unittest.TestCase):
         last = json.loads(Path(t.path).read_text().splitlines()[-1])
         self.assertEqual(last["uuid"], answer["result"]["row"])
         self.assertEqual(last["message"]["content"][0]["text"], "[sminos steer from human]\n" + steer["text"])
+        self.assertEqual(self.command(t, op="interrupt", turn="another")["code"], "turn-ended")
         stop = self.command(t, op="interrupt")
         self.event("admitted")
         self.event("interrupted")
