@@ -72,6 +72,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -3663,7 +3664,7 @@ def installed_cli():
     refused rather than pointed at a path the next update deletes. Anything
     else — a development checkout — is stable as it is, and runs itself."""
     here = os.path.join(sminos.SCRIPT_DIR, "sminos.py")
-    plugins = os.path.join(sminos.home_dir(), ".claude", "plugins")
+    plugins = os.path.join(sminos.config_dir(), "plugins")
     if not here.startswith(os.path.realpath(os.path.join(plugins, "cache")) + os.sep):
         return here
     known = os.path.join(plugins, "known_marketplaces.json")
@@ -3681,7 +3682,7 @@ def marketplace_clone():
     """The doperpowers marketplace clone's directory, "" for none: its
     `installLocation` in ~/.claude/plugins/known_marketplaces.json, which
     the harness keeps up to date."""
-    known = os.path.join(sminos.home_dir(), ".claude", "plugins", "known_marketplaces.json")
+    known = os.path.join(sminos.config_dir(), "plugins", "known_marketplaces.json")
     try:
         with open(known) as f:
             return str(((json.load(f) or {}).get("doperpowers") or {}).get("installLocation") or "")
@@ -3700,30 +3701,36 @@ def interpreter():
     return sys.executable
 
 
-def cmd_install(_a):
-    """Write the machine's service: the launchd agent, or the systemd user
-    unit. Loading it is the operator's step: nothing here calls launchctl or
-    systemctl."""
+def cmd_install(_a, *, quiet=False, environment=None):
+    """Write the machine's service. Only setup loads it; on repair it
+    carries forward the service's route, PATH and other settings."""
+    env = environment or service_env()
     if service() == "systemd":
-        install_systemd()
+        install_systemd(quiet, env)
     else:
-        install_launchd()
+        install_launchd(quiet, env)
 
 
-def write_private(path, text):
-    """The service's file, readable only by its owner from its first byte:
-    it may carry the gateway route's token."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.write(text)
+def install_file(path, data, mode=0o600):
+    """Atomic and private from its first byte: the service and settings can carry credentials."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
 
 
-def install_launchd():
+def install_launchd(quiet, env):
     with open(PLIST_TEMPLATE) as f:
         text = f.read()
     entries = "\n".join("    <key>%s</key><string>%s</string>" % (escape(k), escape(v))
-                        for k, v in sorted(service_env().items()))
+                        for k, v in sorted(env.items()))
     python, cli = interpreter(), installed_cli()
     for key, value in (("LABEL", escape(LABEL)), ("PYTHON", escape(python)), ("SMINOS_CLI", escape(cli)),
                        ("ENV", entries), ("LOG", escape(os.path.join(sminos.root(), "daemon.out")))):
@@ -3732,7 +3739,9 @@ def install_launchd():
     # first install nothing has made the registry yet.
     os.makedirs(sminos.root(), mode=0o700, exist_ok=True)
     path = plist_path()
-    write_private(path, text)
+    install_file(path, text.encode())
+    if quiet:
+        return
     print("wrote %s: it runs %s on %s (Python %d.%d)\nload it:   launchctl bootstrap gui/$(id -u) %s\n"
           "unload it: launchctl bootout gui/$(id -u)/%s"
           % ((path, cli, python) + tuple(sys.version_info[:2]) + (path, LABEL)))
@@ -3750,7 +3759,7 @@ def unit_word(value, argument=False):
     return '"%s"' % value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("%", "%%")
 
 
-def install_systemd():
+def install_systemd(quiet, env):
     """The systemd user unit, under the launchd agent's contract: the stable
     CLI, the same environment, a 0600 file, the output in daemon.out."""
     if "\n" in sminos.root() or "\r" in sminos.root():
@@ -3759,7 +3768,7 @@ def install_systemd():
     with open(UNIT_TEMPLATE) as f:
         text = f.read()
     log = os.path.abspath(os.path.join(sminos.root(), "daemon.out"))
-    entries = "\n".join("Environment=%s" % unit_word("%s=%s" % (k, v)) for k, v in sorted(service_env().items()))
+    entries = "\n".join("Environment=%s" % unit_word("%s=%s" % (k, v)) for k, v in sorted(env.items()))
     python, cli = interpreter(), installed_cli()
     for key, value in (("PYTHON", unit_word(python)), ("SMINOS_CLI", unit_word(cli, argument=True)),
                        ("ENV", entries), ("LOG", log.replace("%", "%%"))):
@@ -3768,7 +3777,9 @@ def install_systemd():
     # nothing has made the registry yet.
     os.makedirs(sminos.root(), mode=0o700, exist_ok=True)
     path = unit_path()
-    write_private(path, text)
+    install_file(path, text.encode())
+    if quiet:
+        return
     print("wrote %s: it runs %s on %s (Python %d.%d)\n"
           "load it:   systemctl --user daemon-reload && systemctl --user enable --now %s\n"
           "unload it: systemctl --user disable --now %s\n"
