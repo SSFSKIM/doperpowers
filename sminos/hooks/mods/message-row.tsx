@@ -118,7 +118,7 @@ export function localOutcome(text: string): Pick<Recipient, 'status' | 'isFailed
 }
 
 /** What sminos writes beside its per-recipient lines: where it recorded, and its diagnostics; never a recipient's line. */
-const isDiagnostic = (line: string) => /^(?:recorded \S+ in |copy \S+ in |nothing was sent$|sminos: |warning: |Error: )/.test(line)
+const isDiagnostic = (line: string) => /^(?:recorded \S+ in |copy \S+ in |nothing was sent$|sminos: |note: |warning: |Error: )/.test(line)
 
 /** Why sminos refused, in one line: past `Error: `, `nothing was sent` (its stdout, ahead of the reason) and `sminos: `. */
 export function refusalOf(text: string): string {

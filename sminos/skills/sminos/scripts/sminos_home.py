@@ -156,6 +156,9 @@ def _records(session, thread):
         out += ["threads/%s.json" % tid, "threads/ended/%s.json" % tid]
         out += ["%s.json" % tid, "%s.reply.txt" % tid]
     out += ["%s/%s.json" % (d, session) for d in ("session-records", "names", "sessions", "bridge")]
+    own = S.last_project(session)
+    if own is not None:   # what became of messages to it, which its new machine tells on (sminos_fate)
+        out.append("projects/%s/fates/%s.json" % (own.id, session))
     return out + _sheet(session)
 
 
@@ -355,8 +358,12 @@ def _compared(session, thread, m, transcripts):
             return when is not None and when >= since and not e.get("wake") \
                 and not (read_only and S.sibling_module("sminos_policy").outside_origin(e))
 
-        new, owed = landing.compare(record, session, events, lambda i, at=at: at + i in held,
-                                    lambda e, noted=noted: (e["writer"], e["seq"]) in noted, lost)
+        # One given up on stays so: its sender may have been told to send another (sminos_fate).
+        ended = S.fate_module().given_up(log.p, session)
+        new, owed = landing.compare(
+            record, session, events, lambda i, at=at: at + i in held,
+            lambda e, noted=noted, ended=ended: (e["writer"], e["seq"]) in noted - ended,
+            lambda e, lost=lost, ended=ended: (e["writer"], e["seq"]) not in ended and lost(e))
         out.append((log, new, owed))
     return out
 

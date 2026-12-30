@@ -167,6 +167,8 @@ shared log, optional lead, and machine pool.
                    budget check); best five first with why, summary, and reach; exit 4 when none fits
     sminos who      [<commit|PR>] [--session S] | @<short|project/alias|alias> | --thread <name>
                    # identify the session behind a commit, PR, tag, or thread name
+    sminos fate     [<project>/<ref>] [--json]            # how far a message of this session is known to have
+                   come, for each recipient; with no ref, those of the last day not in a conversation yet
     sminos projects [--all]                               # every project known here
     sminos machines                                       # every machine enrolled in the org
     sminos chart    [project] [--stopped] [--all] [--width N]
@@ -9387,12 +9389,17 @@ def woken_line(machine):
     return "recorded (on %s): the session is stopped, and its machine wakes it with this" % machine
 
 
-def remote_line(member):
+def away_line(machine):
+    """What a sender is told at once of a message to another machine: what is true then, and no more (X11's `kept`)."""
+    return "written here, on its way to %s; not known yet whether it arrives" % machine
+
+
+def remote_line(member, sender=""):
     """The sender's line for a member of another machine by what that
     machine published of it (X3, T2's §5): held, and why (`read-only`: it
     refuses there what comes from elsewhere; a `held` with no `why`, or one
     this code does not know, 1.51's); woken; or None for nothing published
-    (today's line, the caller's)."""
+    (away_line, the caller's). Why it is held is its owner's to read: another's `sender` is told that it is."""
     wake = wake_of(member) if member.state in HELD_STATES else None
     if wake == "woken" and member.state == "stopped":
         return woken_line(member.machine)
@@ -9401,6 +9408,8 @@ def remote_line(member):
     why = why_of(member)
     if why == "read-only":
         return "recorded: %s admits nothing from another machine, and refuses it there" % member.machine
+    if audience_module().reach_capable() and not owners_meet(sender, member.session):
+        return "recorded and held on %s: the session is stopped; it gets this once it runs again" % member.machine
     return held_line(why, member.machine) if why in HOLD_WORDS else held_line_151(member.machine)
 
 
@@ -9796,6 +9805,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
                         result.setdefault("agent_paths", {})["%s\t%s\t%s" % (e["writer"], e["seq"], session)] = apath
                     if not concluded:
                         result["pending"] += len(queue) - i
+                        fate_module().note_behind(project, session, queue[i + 1:], outcome)
                         break
                     holder_module().settled(project.id, session, e, **_th(o))
                     if outcome in PUSHED:
@@ -9832,7 +9842,9 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
     thread's)."""
     outcomes = sibling_module("sminos_outcomes")
     key = session if owing is None else owing.thread
+    fates = fate_module()
     if holder_waiting(outcome):
+        fates.note_outcome(project, session, e, outcome, owing=owing)
         return False
     if outcome.startswith("failed"):
         if owing is not None and not channels_module().still_owed(owing, e):
@@ -9840,6 +9852,7 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
             # hand-off, a removal or an end: the thread's no more, so no attempt of its is counted.
             raise PassLost()
         if delivered_fail(project, key, position(e), e["seq"]) < DELIVERY_ATTEMPTS:
+            fates.note(project, session, e, "there")
             return False
         daemon_log("gave up delivering %s (%s) to %s after %d attempts: %s" % (
             event_ref(e), project.name, session, DELIVERY_ATTEMPTS, outcome))
@@ -9850,6 +9863,7 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
         return False
     evidence = notice_evidence(project, key, e, outcome, owing)   # before the settlement removes what it reads (T12)
     sibling_module("sminos_undelivered").note_event(project, e, session, outcome, _failure(outcome))
+    fates.note_outcome(project, session, e, outcome, owing=owing)
     delivered_settle(project, key, position(e), e["seq"])
     if evidence is not None:
         notice_receipt(project, key, e, evidence[0], at=evidence[1])
@@ -9867,6 +9881,10 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
 
 def holder_module():
     return sibling_module("sminos_holder_deliveries")
+
+
+def fate_module():
+    return sibling_module("sminos_fate")
 
 
 def holder_waiting(outcome):
@@ -12849,7 +12867,7 @@ def record_copy(home, delivered):
 # `say --to`'s recipients while one call runs (cmd_say_to; empty outside it), each by its delivery (say_key): the
 # input tags that name a recipient otherwise than its alias, put before its line ({key: [tag]}), and under `--json`
 # each delivery's words kept for the call's report instead of printed ({key: [(status, failed, held)]}).
-SAY_TO = {"tags": {}, "report": None, "bound": None}
+SAY_TO = {"tags": {}, "report": None, "bound": None, "away": None}
 
 # When a `say --to --json` answers by, whatever it is still doing (SayBound): seconds since the epoch, from
 # MessageAgent, which stops the call some seconds later. In the environment because a session and the copy that serves
@@ -12993,7 +13011,7 @@ def recipient_name(r, label=None):
     return "%s.%s" % (label, r["agent"]) if r.get("agent") else label
 
 
-def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=None, failures_out=None):
+def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=None, failures_out=None, away=None):
     """Deliver a recorded say (`e`, in `dest`'s log) to its recipients, a
     line each, the recipient as `name` gives it: one of this machine's now
     (deliver_next); another machine's by that machine's daemon, which this
@@ -13010,7 +13028,8 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
     deliver_next given it, the daemon's own operation, and what is read to
     word its line (a held mark, a settlement another deliverer made) is the
     thread's delivery record. One whose record here does not hold the
-    channel is told so, and nothing is delivered to it."""
+    channel is told so, and nothing is delivered to it. `away`, a list, gains the event where what becomes of it is
+    another machine's to say (`sminos fate`)."""
     chans = channels_module() if is_channel_id(dest.id) else None
     served = SERVED[0] if SERVED and chans is None else None
     resolved = [served.row(dest, r["session"]) for r in recipients] if served is not None else [None]
@@ -13031,11 +13050,14 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             # Owed to it in the log; its own machine's daemon delivers it,
             # once this machine's daemon has pushed it: ask for that now. A
             # stopped session its machine says it holds (X3) is said so.
-            rline = remote_line(member)
+            rline = remote_line(member, writer_session(writer))
             read_only = remote_held(member) and why_of(member) == "read-only"
-            say_line(dest, r, label, rline or "recorded (on %s)" % member.machine, failed=read_only,
+            say_line(dest, r, label, rline or away_line(member.machine), failed=read_only,
                      held=remote_held(member))
+            if away is not None and e not in away and fate_module().place(e, r["session"]) is not None:
+                away.append(e)
             if remote_held(member):
+                fate_module().told_held(dest, e, r["session"], read_only)
                 held_for.append(r)
                 if failures_out is not None and read_only:
                     failures_out.append((label, rline or "read-only"))
@@ -13085,6 +13107,9 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
             said = woken.get(mine[0], mine[0])
+            if mine[0] == HOLDER_AWAITING and holder_module().written(
+                    dest.id, session, e, *([] if o is None else [o.thread])):
+                said = "sent"   # as for a session with no receipt: written to its inbox
             if r.get("agent"):
                 said = agent_line(e, session, r["agent"], mine[0], said, paths=result.get("agent_paths"))
             failed = mine[0] not in ("sent", "woken", "recorded", "delivered", HOLDER_AWAITING) \
@@ -13657,17 +13682,19 @@ def cmd_say_to(a, sid):
     `--json`."""
     as_json = bool(getattr(a, "json", False))
     track = _SayTrack()
-    SAY_TO["tags"], SAY_TO["report"] = {}, ({} if as_json else None)
+    SAY_TO["tags"], SAY_TO["report"], SAY_TO["away"] = {}, ({} if as_json else None), []
     printed = io.StringIO()
     try:
         SAY_TO["bound"] = say_bound(parse_to_tags(a.to), track) if as_json else None
         with contextlib.redirect_stdout(printed) if as_json else contextlib.nullcontext():
             code, nothing, held = _say_to(a, sid, track)
+            if SAY_TO["away"]:
+                print(fate_module().hint(SAY_TO["away"]))
         said = SAY_TO["report"]
         if SAY_TO["bound"] is not None:
             SAY_TO["bound"].end()
     finally:
-        SAY_TO["tags"], SAY_TO["report"], SAY_TO["bound"] = {}, None, None
+        SAY_TO["tags"], SAY_TO["report"], SAY_TO["bound"], SAY_TO["away"] = {}, None, None, None
     if as_json:
         print(json.dumps(say_report(track, said, printed.getvalue(), nothing), ensure_ascii=False), flush=True)
     elif nothing:
@@ -14019,14 +14046,19 @@ def say_into(a, dest, home, sid, sender, writer, kind, recipients, wake, raws, s
         print(said.after)
     if recorded and copied and said is None:
         record_copy(home, [(dest, e) for e, _ in recorded])
-    held_for = []
+    held_for, away = [], []
     for e, rs in recorded:
         held_for += deliver_say(dest, e, e["writer"], rs, rows=said.rows if said is not None else None,
-                                failures_out=failures_out)
+                                failures_out=failures_out, away=away)
     if recorded and copied and said is not None:
         # A channel's copy after the delivery pass (CH2's M4): its warning, when it cannot be written, follows
         # what was delivered, and changes none of it.
         record_copy(home, [(dest, e) for e, _ in recorded])
+    away = ["%s/%s" % (dest.name, event_ref(e)) for e in away]
+    if SAY_TO["away"] is not None:
+        SAY_TO["away"] += away   # one line for the call (cmd_say_to)
+    elif away:
+        print(fate_module().hint(away))
     if held_out is not None:
         held_out.extend(held_for)
     elif a.exit_held and held_for:
@@ -22538,6 +22570,7 @@ class SendDelivery:
         `word`, or a function giving it, asked of such a notice alone, or of
         the person's own message (sminos_undelivered)."""
         sibling_module("sminos_undelivered").note_event(self.project, e, self.session, word)
+        fate_module().note_outcome(self.project, self.session, e, word)
         delivered_settle(self.project, self.session, self.writer, e["seq"])
         notice_receipt(self.project, self.session, e, word)
 
@@ -26108,11 +26141,13 @@ def cmd_guide(_a):
     session, cwd = str(payload.get("session_id") or ""), str(payload.get("cwd") or "")
     if not UUID_RE.fullmatch(session):
         return
-    text = ""
+    text, said = "", {}
     try:
         launch = launch_cwd(session, str(payload.get("transcript_path") or ""), fallback=cwd)
         text = guide_text(session, launch, str(payload.get("source") or ""), str(payload.get("session_title") or ""),
                           tools=bool(payload.get(TOOLS_MARK)))
+        late, said = fate_module().start_lines(session)
+        text += "\n" + late if text and late else ""
         roster = roster_text(session, launch) if text and payload.get("source") in ROSTER_SOURCES else ""
         text += "\n" + roster if roster else ""
     except Exception as e:  # noqa: BLE001 — guidance is a courtesy; a failure must never fail the session's start
@@ -26121,7 +26156,10 @@ def cmd_guide(_a):
         except OSError:
             pass
     if text:   # a roster that failed leaves the guidance whole
-        print(text)
+        print(text, flush=True)
+        if said:
+            with contextlib.suppress(OSError, LockBusy):
+                fate_module().tell(session, said)
 
 
 # ------------------------------------------- a session's address in what it writes
@@ -27276,6 +27314,12 @@ def build_parser():
     wh.add_argument("--thread", default=None)   # None: not given; "" is a name refused as usage
     wh.set_defaults(fn=cmd_who)
 
+    ft = sub.add_parser("fate", add_help=False)
+    ft.add_argument("ref", nargs="?", default="")
+    ft.add_argument("--session", default="")
+    ft.add_argument("--json", action="store_true")
+    ft.set_defaults(fn=lambda a: fate_module().cmd_fate(a))
+
     pjs = sub.add_parser("projects", add_help=False)
     pjs.add_argument("--all", action="store_true")
     pjs.set_defaults(fn=cmd_projects)
@@ -27485,6 +27529,10 @@ def main(argv=None):
         # A diagnostic: it reads the RPC ledger's file and changes nothing,
         # so no migration rewrites a record or takes the registry's lock.
         cmd_rpc_query(a)
+        return
+    if a.cmd == "fate":
+        # What became of a message: the log and what is kept beside it, read as they are.
+        a.fn(a)
         return
     if a.cmd == "owed":
         # MAWS's read of what is held for the sessions it released (sminos_release): it reads, never migrates.

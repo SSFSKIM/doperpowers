@@ -132,6 +132,8 @@ def classify(rel):
         return "log", {"project": parts[1], "store": parts[2], "writer": name[:-6]}
     if parts[0] == "projects" and len(parts) == 3 and name == "outcomes.jsonl":
         return "outcomes", {"project": parts[1]}
+    if parts[0] == "projects" and len(parts) == 4 and parts[2] == "fates" and name.endswith(".json"):
+        return "outcomes", {"project": parts[1]}   # what became of messages here (sminos_fate), the uplink's to tell
     if parts[0] == "projects" and len(parts) == 4 and parts[2] == "delivered" and name.endswith(".json") \
             and not name.endswith(".notices.json"):
         return "delivered", {"project": parts[1]}

@@ -754,6 +754,18 @@ def handed_to(project_id, session, e, pid, thread=None):
     return (r["attempt"].get("pid"), r["attempt"].get("start")) == (proc["pid"], proc["start"])
 
 
+def written(project_id, session, e, thread=None):
+    """Whether the event's receipt says that its text was written to a process's inbox (`pushed`): what `sent` says of
+    one with no receipt."""
+    path = _receipt_path(key_hash(project_id, session, e["writer"], e["seq"], **_thread(thread)), create=False)
+    try:
+        r = _read(path) if os.path.exists(path) else None
+    except Unreadable:
+        return False
+    a = (r.get("attempt") or {}) if r is not None and r.get("hash") == S.event_hash(e) else {}
+    return a.get("state") == "pushed" and "open" not in a
+
+
 def pushed(receipt_id, attempt):
     """The attempt's text reached the session's inbox (or may have: an
     uncertain close-out). Best effort: an attempt left open (`opening`) is looked for by the next pass (`look`)."""

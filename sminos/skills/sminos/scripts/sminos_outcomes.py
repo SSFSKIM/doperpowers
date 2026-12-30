@@ -244,6 +244,8 @@ def report_one(project, box, sid, events, refuse=True, reason=CLOSED):
             break
         reported[w] = e["seq"]
         n += 1
+        if reason == CLOSED:   # a held member's is noted by its delivery pass
+            sminos.fate_module().note(project, sid, e, "held")
     if reported != before:
         sminos.write_json(path, reported)
     return n
@@ -302,6 +304,7 @@ def refuse_owed(project, sid, events, settled):
             stopped.add(e["writer"])
             sminos.deferred("the read-only refusal of %s for %s" % (sminos.event_ref(e), sid[:8]))
             continue
+        sminos.fate_module().note_outcome(project, sid, e, READ_ONLY)
         sminos.delivered_settle(project, sid, sminos.position(e), e["seq"])
         sminos.notice_receipt(project, sid, e, READ_ONLY)
         n += 1
@@ -445,6 +448,10 @@ def settle_ended(project, sid, lock_until=None, until=None, end=None, absent=Fal
                 if not sminos.holder_module().exists(project.id, sid, e):   # a receipt: handed over, it may have arrived
                     sminos.sibling_module("sminos_undelivered").note_event(project, e, sid, lambda e=e, outside=outside: (
                         ended_word(project, sid, record, e, outside, policy)))
+                    sminos.fate_module().note_outcome(project, sid, e, lambda e=e, outside=outside: (
+                        ended_word(project, sid, record, e, outside, policy)))
+                elif sminos.holder_module().admitted(project.id, sid, e):
+                    sminos.fate_module().note_outcome(project, sid, e, "sent")
                 sminos.delivered_settle(project, sid, sminos.position(e), e["seq"])
                 if evidence is not None:
                     sminos.notice_receipt(project, sid, e, evidence[0], at=evidence[1])
