@@ -165,6 +165,8 @@ def note_outcome(project, session, e, outcome, owing=None):
         admitted = word in ("sent", "woken") and hd.admitted(*of)
         if admitted:
             at = hd.admitted_at(*of)
+        if word == S.HOLDER_AWAITING and hd.unsure(*of):
+            word = "sent?"
         got = of_outcome(word, admitted, word == S.HOLDER_AWAITING and hd.written(*of))
     except Exception as err:  # noqa: BLE001
         S.daemon_log("fate: %s for %s could not be told: %r" % (S.event_ref(e), session, err))
@@ -194,6 +196,11 @@ def given_up(project, session):
 
 
 # ------------------------------------------------------------------ telling the sender's machine
+
+
+def _settled(project, session, writer, seq, x):
+    """Whether the delivery of an entry's message is settled: until then what is `undelivered` may be tried again."""
+    return seq <= S._delivery(S.delivered_load(project, session), x.get("slot") or writer)["settled"]
 
 
 def due_at(x):
@@ -238,8 +245,7 @@ def _publish(project, path, now):
         x = m[key]
         writer, _, seq = key.rpartition(" ")
         sender, seq = S.writer_session(writer), int(seq)
-        if at <= now and x["step"] == "undelivered" and seq > S._delivery(
-                S.delivered_load(project, session), x.get("slot") or writer)["settled"]:
+        if at <= now and x["step"] == "undelivered" and not _settled(project, session, writer, seq, x):
             at = now + LATER   # noted, and its settlement not made yet
         if at > now:
             nexts.append(at)
@@ -318,9 +324,9 @@ class Recipient:
                        if e["kind"] == "retired" and e.get("reason") == "continued"), "")
             session = to if isinstance(to, str) and S.UUID_RE.fullmatch(to) else ""
 
-    def spoken(self, project, sender):
-        """Those whose word may be told to the sender now; none where the one it wrote to is not among them."""
-        got = [p for p in self.parts if tellable(project, sender, p)]
+    def spoken(self, project, reader):
+        """Those whose word may be told to `reader` now; none where the one the message went to is not among them."""
+        got = [p for p in self.parts if tellable(project, reader, p)]
         return got if got and got[0] is self.parts[0] else []
 
 
@@ -385,22 +391,22 @@ def _answer(parts, sender, after):
     return None
 
 
-def tellable(project, sender, r):
-    """Whether what a session of the recipient's side said may be told to the sender now: it could write to it
+def tellable(project, reader, r):
+    """Whether what a session of the recipient's side said may be told to `reader` now: it could write to it
     (sminos_audience.stream_for, the choice each message goes by), and sees it."""
     if not r.present or r.unlisted:
         return False
     try:
-        S.streams_for(project, sender, [{"session": r.session, "alias": ""}])
+        S.streams_for(project, reader, [{"session": r.session, "alias": ""}])
         return True
     except (S.audience_module().Unreachable, S.audience_module().StreamUnknown):
         return False
 
 
-def _one_owner(sender, r):
+def _one_owner(reader, r):
     """Whether both sessions are one owner's: who may read why the other one is held. Where nothing decides reach the
     log is one person's."""
-    return not S.audience_module().reach_capable() or S.owners_meet(sender, r.session)
+    return not S.audience_module().reach_capable() or S.owners_meet(reader, r.session)
 
 
 class Hub:
@@ -436,20 +442,31 @@ class Hub:
         return {"step": "left" if took or "verified" in e else "kept", "at": e["ts"]}
 
 
-def fate(project, e, n, r, hub, now):
-    """What is known of one message for one recipient: {"step", "why"?, "at"?, "ref"?, "machine"?}, `ref` the
-    answer's. The machine is named only beside what it said: with the rest it would tell a session that was closed
+def _latest(project, parts, e):
+    """(what this machine kept of a message for a session of its own, by which part of it): that it entered one
+    conversation stands, else the last thing that happened."""
+    got, by = None, None
+    for p in parts:
+        x = noted(project, p.session, e["writer"], e["seq"])
+        if x is None or got is not None and (got["step"] == "entered" or x["step"] != "entered" and x["t"] < got["t"]):
+            continue
+        if x["step"] == "undelivered" and not _settled(project, p.session, e["writer"], e["seq"], x):
+            x = dict(x, step="there", why="")
+        got, by = x, p
+    return got, by
+
+
+def fate(project, e, n, r, hub, now, reader):
+    """What is known of one message for one recipient, as `reader` may be told it: {"step", "why"?, "at"?, "ref"?,
+    "machine"?}, `ref` the answer's. The machine is named only beside what it said: with the rest it would tell a session that was closed
     from one that is gone."""
     base = {"step": "there", "at": e["ts"]} if r.local else hub.step(e)
     if base["step"] == "undelivered":
         return base
     sender = S.writer_session(e["writer"])
-    parts, got, by = r.spoken(project, sender), None, None
+    parts, got, by = r.spoken(project, reader), None, None
     if r.local:
-        for p in parts:
-            got, by = noted(project, p.session, e["writer"], e["seq"]), p
-            if got:
-                break
+        got, by = _latest(project, parts, e)
         if not parts:
             base = {"step": "kept", "at": e["ts"]}
     else:
@@ -462,7 +479,7 @@ def fate(project, e, n, r, hub, now):
     out = {"step": got["step"], "at": got["at"], "machine": by.machine}
     if got.get("why") in WHYS:
         out["why"] = got["why"]
-    if out["step"] == "held" and _one_owner(sender, parts[-1]) and parts[-1].why_held():
+    if out["step"] == "held" and _one_owner(reader, parts[-1]) and parts[-1].why_held():
         out["why"] = parts[-1].why_held()
     if out["step"] == "entered":
         answer = _answer(parts, sender, out["at"])
@@ -471,10 +488,11 @@ def fate(project, e, n, r, hub, now):
     return out
 
 
-def fates(session, projects=None, since=0.0, ref="", remote=False):
+def fates(session, projects=None, since=0.0, ref="", remote=False, reader=""):
     """What became of the session's messages, oldest first: [{"id", "project", "ref", "at", "text", "from_agent",
     "to": [{"n", "session", "alias", "agent"?, "local", "chain", …fate}]}]. `projects`: those logs alone, else every one here.
-    `ref`: those it names alone. `remote`: only those with a recipient on another machine."""
+    `ref`: those it names alone. `remote`: only those with a recipient on another machine. `reader`: who is to be told,
+    where that is not the session (one that continues it): by its reach and its owner."""
     now, out, seen = time.time(), [], {}
     for p in S.known_logs() if projects is None else projects:
         hub = None
@@ -493,7 +511,7 @@ def fates(session, projects=None, since=0.0, ref="", remote=False):
                 rows.append(dict({"n": n, "session": sid, "alias": str(t.get("alias") or sid[:8]), "local": r.local,
                                   "chain": [p.session for p in r.parts]},
                                  **({"agent": t["agent"]} if isinstance(t.get("agent"), str) else {}),
-                                 **fate(p, e, n, r, hub, now)))
+                                 **fate(p, e, n, r, hub, now, reader or session)))
             if rows and not (remote and all(x["local"] for x in rows)):
                 out.append({"id": "%s/%s:%d" % (p.id, e["writer"], e["seq"]), "project": p.name, "ref": S.event_ref(e),
                             "at": e["ts"], "text": str(e.get("text") or ""), "from_agent": S.from_agent_of(e) or "",
@@ -828,7 +846,8 @@ class Book:
 
     def meet(self, project):
         """A project open for the first time in this process: what may have moved while none looked. The listings that
-        are not at their end or whose recipients wrote since the last look (`.seen`), and the senders that did."""
+        name a machine (what it said may be another's to read by now), are not at their end or whose recipients wrote
+        since the last look (`.seen`), and the senders that did."""
         self.met.add(project.id)
         os.makedirs(home(), mode=0o700, exist_ok=True)
         since = os.path.join(home(), ".since")
@@ -845,7 +864,7 @@ class Book:
         for session in {s for s in wrote if S.audience_module().is_local(s)} | set(listed()):
             mine = [m for m in listing(session) if m["id"].startswith(project.id + "/")]
             self._index(project, session, mine)
-            if session in wrote or any(r.get("step") not in ("answered", "undelivered") or r.get("session") in wrote
+            if session in wrote or any(r.get("machine") or r.get("step") != "undelivered" or r.get("session") in wrote
                                        for m in mine for r in m["to"]):
                 self.stir(project.id, session, 0.0)
 

@@ -766,9 +766,21 @@ def written(project_id, session, e, thread=None):
     return a.get("state") == "pushed" and "open" not in a
 
 
-def pushed(receipt_id, attempt):
+def unsure(project_id, session, e, thread=None):
+    """Whether the event's receipt says that its text may have reached the inbox or not: an attempt cut off (`open`),
+    or one whose write failed past its start."""
+    path = _receipt_path(key_hash(project_id, session, e["writer"], e["seq"], **_thread(thread)), create=False)
+    try:
+        r = _read(path) if os.path.exists(path) else None
+    except Unreadable:
+        return True
+    a = (r.get("attempt") or {}) if r is not None and r.get("hash") == S.event_hash(e) else {}
+    return a.get("state") == "pushed" and ("open" in a or bool(a.get("unsure")))
+
+
+def pushed(receipt_id, attempt, unsure=False):
     """The attempt's text reached the session's inbox (or may have: an
-    uncertain close-out). Best effort: an attempt left open (`opening`) is looked for by the next pass (`look`)."""
+    uncertain close-out, `unsure`). Best effort: an attempt left open (`opening`) is looked for by the next pass (`look`)."""
     m = ID_RE.fullmatch(receipt_id or "")
     if not m:
         return
@@ -782,6 +794,8 @@ def pushed(receipt_id, attempt):
             return
         r["attempt"]["state"] = "pushed"
         r["attempt"].pop("open", None)
+        if unsure:
+            r["attempt"]["unsure"] = True
         r["handed"] = True
         _write(path, r)
 

@@ -9408,9 +9408,17 @@ def remote_line(member, sender=""):
     why = why_of(member)
     if why == "read-only":
         return "recorded: %s admits nothing from another machine, and refuses it there" % member.machine
-    if audience_module().reach_capable() and not owners_meet(sender, member.session):
-        return "recorded and held on %s: the session is stopped; it gets this once it runs again" % member.machine
+    if hold_hidden(sender, member.session):
+        return HELD_ALONE % (" on %s" % member.machine)
     return held_line(why, member.machine) if why in HOLD_WORDS else held_line_151(member.machine)
+
+
+HELD_ALONE = "recorded and held%s: the session is stopped; it gets this once it runs again"
+
+
+def hold_hidden(sender, session):
+    """Whether why the session is held is not the `sender`'s to read: another owner's, where owners decide reach."""
+    return audience_module().reach_capable() and not owners_meet(sender, session)
 
 
 def remote_held(member):
@@ -10177,6 +10185,8 @@ def holder_carry(plan, project, member, session, e, peer, owing=None):
         if err.phase == "before":
             hd.unopened(plan.receipt, plan.attempt)
             return "failed:%s" % err
+        hd.pushed(plan.receipt, plan.attempt, unsure=True)
+        return HandedOff()
     hd.pushed(plan.receipt, plan.attempt)
     return HandedOff()
 
@@ -13098,7 +13108,8 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
                 and (not mine or mine[0].startswith("held:")):
             # This very event decided held, and still owed: why, as its writer's pass found it (T2's §5).
             why = hold_why(mine[0] if mine else first) or hold_now(session) or "starting"
-            say_line(dest, r, label, held_line(why, session=session), held=why in HOLD_WORDS)
+            say_line(dest, r, label, HELD_ALONE % "" if why in HOLD_WORDS and why != "lane" and hold_hidden(
+                writer_session(writer), session) else held_line(why, session=session), held=why in HOLD_WORDS)
             if why in HOLD_WORDS:
                 held_for.append(r)
                 if why != "lane":
@@ -13117,7 +13128,9 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             failed = mine[0] not in ("sent", "woken", "recorded", "delivered", HOLDER_AWAITING) \
                 and not str(mine[0]).startswith("held:")
             say_line(dest, r, label, said, failed=failed)
-            fate_module().told_now(dest, e, r["session"], (fate_module().of_outcome(str(mine[0])) or ("",))[0])
+            step = (fate_module().of_outcome(str(mine[0])) or ("",))[0]
+            if step != "undelivered" or e["seq"] <= _delivery(record(), writer)["settled"]:   # else it is tried again
+                fate_module().told_now(dest, e, r["session"], step)
             if failures_out is not None and failed:
                 failures_out.append((label, str(mine[0])))
             return

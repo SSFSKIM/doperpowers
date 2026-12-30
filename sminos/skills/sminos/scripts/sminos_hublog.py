@@ -1314,7 +1314,8 @@ class HubLog:
         session while that session is live, as a frame no log holds (no
         peer log event, so no reach is asked for it), and dropped once
         pushed, once a push may have reached it, or NOTICE_KEPT past its
-        message's ts (said in daemon.log); a session not live keeps its
+        message's ts, one of `fates` its evidence's keeping
+        (sminos_fate.KEPT) past its own (said in daemon.log); a session not live keeps its
         notice. A channel's notice (CH2) is its sending thread's: pushed to
         that thread's current session only while that session's own fresh
         record (current_record) is the thread's, kept while the thread's
@@ -1332,9 +1333,10 @@ class HubLog:
         left, frames = [], {}   # frames: (the live session, its sender) → [(queue, notice)]
         for key, n in queued:
             at = sminos._ts_epoch(n["ts"])
-            if at is None or time.time() - at > NOTICE_KEPT:
+            kept = fates.KEPT if key == "fates" else NOTICE_KEPT
+            if at is None or time.time() - at > kept:
                 log("the notice of %s:%d of %s was not shown: its session %s was not live within %d h of the "
-                    "message" % (n["writer"], n["seq"], self.project.name, n["session"][:8], NOTICE_KEPT // 3600))
+                    "message" % (n["writer"], n["seq"], self.project.name, n["session"][:8], kept // 3600))
                 continue
             session = n["session"]
             if sminos.is_channel_id(self.project.id):
@@ -1382,7 +1384,7 @@ class HubLog:
             pairs, texts, names = [], [], {}
             for key, n in told:
                 got = [] if sminos.is_channel_id(self.project.id) else [
-                    m for m in fates.fates(sender, [self.project], ref=sminos.event_ref(n))
+                    m for m in fates.fates(sender, [self.project], ref=sminos.event_ref(n), reader=session)
                     if m["id"] == "%s/%s:%d" % (self.project.id, n["writer"], n["seq"])]
                 if got:
                     pairs += fates.owed(sender, got, 0.0)   # none: told since, or it arrived after all
