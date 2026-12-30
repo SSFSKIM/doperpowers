@@ -1086,7 +1086,7 @@ class Link:
                          "tombstone": self.on_tombstone, "words": self.on_words, "reach": self.on_reach,
                          "press": self.on_press,
                          "spent": self.on_spent, "audience": self.on_audience,
-                         "snapshots?": self.on_snapshots}
+                         "snapshots?": self.on_snapshots, "ownership?": self.on_ownership}
 
     def post_session(self, messages):
         if messages:
@@ -1508,6 +1508,19 @@ class Link:
             events, after = snapshot_page(hl, frame.get("after"), self.takes_moved)
         self.session_lane.send([{"t": "snapshots", "id": ask, "project": pid, "events": events, "next": after,
                                  "done": after is None}])
+
+    def on_ownership(self, frame, _stream):
+        """RL10's `ownership? {id, session}`: what this machine holds of whose
+        one engine session is (sminos_records.ownership), answered `ownership
+        {id, session, ...}` as it is at that moment. The endpoint asks
+        before it lets anyone read what an ended session left, and asks
+        again before it sends."""
+        ask, sid = frame.get("id"), frame.get("session")
+        if not (isinstance(ask, str) and isinstance(sid, str) and sminos.UUID_RE.fullmatch(sid)):
+            log("an ownership? with no id or for no session (%r, %r): not answered" % (ask, sid))
+            return
+        self.session_lane.send([{"t": "ownership", "id": ask, "session": sid,
+                                 **sminos.records_module().ownership(sid)}])
 
     def on_legacy_key(self, _frame, _stream):
         """`legacy-key?`: hub.json's DX1 key handed to the endpoint, which

@@ -108,6 +108,7 @@ if SCRIPT_DIR not in sys.path:
 
 import sminos  # noqa: E402
 import sminos_audience  # noqa: E402
+import sminos_marker as marker  # noqa: E402
 
 LAUNCH_ENV = "SMINOS_LAUNCH"
 LAUNCH_RE = re.compile(r"[0-9a-f]{32}")
@@ -717,6 +718,23 @@ def _launched_sessions(text):
     return out
 
 
+def _bound(sid):
+    """Whether `sid` is bound to a launch MAWS made for a remote member
+    (bind_launched), or that cannot be told."""
+    where = os.path.join(records_dir(), "launched")
+    try:
+        for name in os.listdir(where):
+            if name.endswith(".jsonl"):
+                with open(os.path.join(where, name)) as f:
+                    if sid in _launched_sessions(f.read()):
+                        return True
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return False
+
+
 def bind_launched(app, sid, deadline=None):
     """The sessions bound to `app` before `sid`, newest first, binding `sid`
     when it is not yet: [] for its first session, which takes the variable.
@@ -861,3 +879,85 @@ def from_joined(event, former=()):
             "principal": requester if isinstance(requester, str) and requester else MACHINE,
             **({"access": "private", "shares": []} if sminos.is_stream(event.get("writer")) else {}),
             "former": list(former)}
+
+
+# ------------------------------------------------------------- whose a session is, asked after it ended
+
+
+def ownership(sid):
+    """What is held here of whose the session is, as the endpoint asks it
+    (RL10's `ownership?`), above all for one that has ended, which no member
+    frame names. Read from disk now, and only read: no record is made,
+    renewed or repaired. It states and never judges: whom `@machine` stands
+    for, and who may read what the session left, is the endpoint's.
+
+    {standing, reason?, record, lane?, owners?, named, machines, bound?}
+
+    - `standing`: `running` (a process holds it), `member` (one with no
+      process), `ended` (its latest membership is a retirement, whose
+      `reason` is beside it), `never` (no membership of it is held here),
+      `elsewhere` (its home is another machine, or it is on its way), or
+      `unknown`: a file that could change the answer does not read.
+    - `record`: `final`, `provisional`, `none` or `unread`; with one of the
+      first two its `lane` and its `owners` as they stand, the token
+      included. A provisional record rests on no evidence, and that a
+      session was started for someone else may be what was missing: its
+      `@machine` is a default, not a finding.
+    - `named`: every member the record or a `joined` of the session names,
+      as an owner or as who asked for it. The machine's own owners can be
+      among them, as the endpoint once resolved the token (mixed_owners).
+    - `machines`: the other machines a session of which asked for it.
+    - `bound`: true where no final record says whose it is and MAWS had
+      bound it to a launch made for a remote member, or that is not known."""
+    before, out = _home_of(sid), {}
+    try:
+        rec = read_strictly(sid)
+        kind = "none" if rec is None else "final" if is_final(rec) else "provisional"
+    except sminos.PositionsUnread:
+        rec, kind = None, "unread"
+    named, machines = [], []
+    if rec is not None:
+        out.update(lane=lane_of(rec), owners=list(rec["owners"]))
+        named += [*rec["owners"], rec.get("principal"), rec["origin"].get("requester")]
+        machines.append((remote_spawner(rec).get("remoteSpawner") or {}).get("machine"))
+    if kind != "final" and _bound(sid):
+        out["bound"] = True
+    lasts, unread = {}, []
+    for pid in sminos._project_dirs(unread):
+        project = None if sminos.is_channel_id(pid) else sminos._registered_here(pid, unread)
+        events = sminos._own_events(project, sid, unread=unread) if project is not None else []
+        last = sminos.threads_module().in_effect(events)
+        if last is not None:
+            lasts[pid] = last
+        for e in events:
+            if e["kind"] == "joined":
+                named += e["owners"] if isinstance(e.get("owners"), list) else []
+                named.append((e["origin"] if isinstance(e.get("origin"), dict) else {}).get("requester"))
+                machines.append(e.get("by_machine"))
+    absence = sminos.absence_now(sid)
+    # The home is read around the rest: a move takes and puts back the record and the log between its markers.
+    homes = {before, _home_of(sid)}
+    latest = max(lasts.values(), key=lambda e: str(e.get("ts") or ""), default=None)
+    into = lasts.get(latest.get("project")) if latest is not None and latest.get("reason") == "moved" else None
+    if "elsewhere" in homes or (latest is not None and latest["kind"] == "moved"):
+        standing = "elsewhere"
+    elif absence == "running":
+        standing = "running"
+    elif "unknown" in homes or unread or absence == "uncertain":
+        standing = "unknown"
+    elif latest is None:
+        standing = "never"
+    elif "joined" in (latest["kind"], (into or latest)["kind"]):
+        standing = "member"
+    else:
+        standing = "ended"
+        out["reason"] = str(latest.get("reason") or "")
+    texts = lambda found: sorted({x for x in found if isinstance(x, str) and x})   # noqa: E731
+    return {"standing": standing, "record": kind, **out, "named": [m for m in texts(named) if m != MACHINE],
+            "machines": [m for m in texts(machines) if not sminos.is_self(m)]}
+
+
+def _home_of(sid):
+    """"elsewhere", "unknown" or "" (here), as the session's marker says."""
+    state = marker.moving(sid)
+    return state if state in ("", "unknown") else "elsewhere"

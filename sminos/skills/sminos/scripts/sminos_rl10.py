@@ -301,7 +301,10 @@ class Connection:
 # when it becomes known only after the hello. An sminos without it also uses `failed` for an RPC that may have run.
 # `sends-entered`: a `query` of a `send` answered `{submitted: true}` answers what became of it since (sminos_rpc.
 # send_since), so asking again is worth it; its session's bridge child has to be as new.
-CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "moved", "sends-entered")
+# `ownership`: an `ownership? {id, session}` is answered with what is held here of whose that session is, one that has
+# ended included (sminos_records.ownership); an sminos without it passes the ask by, unanswered.
+CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "moved", "sends-entered",
+                "ownership")
 
 
 def hello_frame(token, version, policy, ledger=None):

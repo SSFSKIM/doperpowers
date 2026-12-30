@@ -46,8 +46,10 @@ import endpoint_standin  # noqa: E402
 import sminos  # noqa: E402
 import sminos_daemon as daemon  # noqa: E402
 import sminos_hublog as hublog  # noqa: E402
+import sminos_marker as marker  # noqa: E402
 import sminos_outcomes as outcomes  # noqa: E402
 import sminos_policy as policy  # noqa: E402
+import sminos_records as records  # noqa: E402
 import sminos_requests as requests  # noqa: E402
 import sminos_rl10 as rl10  # noqa: E402
 import sminos_rpc as rpc  # noqa: E402
@@ -284,11 +286,12 @@ class Welcome(Machine):
         self.assertEqual(hello["token"], ep.token)
         self.assertEqual(hello["protocol"], {"major": 1, "minor": 0})
         self.assertEqual(hello["capabilities"], ["audience", "record", "locations", "channels", "peer-rpc", "ledger-name",
-                                                 "moved", "sends-entered"],
+                                                 "moved", "sends-entered", "ownership"],
                          "its archive copies only the admitted projection (O18 D9); it executes record.* (MAWS O8 M6b); "
                          "it keeps and acknowledges the org frame's locations (the project registry's §D); "
                          "it sends a thread's declared channels on its member frame (CH1, X5); its RPC ledger has a name; "
-                         "a query of a send left `submitted` answers what became of it since")
+                         "a query of a send left `submitted` answers what became of it since; "
+                         "it answers what it holds of whose a session is, an ended one's too")
         self.assertEqual(hello["ledger"], read(os.path.join(os.environ["SMINOS_HOME"], "daemon", rpc.LEDGER_FILE))["ledger"],
                          "told once it is on disk")
         self.assertIsInstance(hello["sminos"]["version"], str)
@@ -1052,6 +1055,155 @@ class HostStore(Machine):
             self.assertEqual(len(hosted), 1)
             self.assertIsInstance(hosted[0]["n"], int)
         self.assertEqual(len([m for m in self.hosts(ep) if m["sub"] is None]), 4, "sub-less, each once")
+
+
+# ------------------------------------------------------------- whose an ended session is
+
+
+class Ownership(Machine):
+    """RL10's `ownership? {id, session}`: what sminos holds of whose one
+    engine session is, an ended one's above all, which no member frame names."""
+
+    def setUp(self):
+        super().setUp()
+        self.hub_json()
+        self.own = sminos.machine_project("org-1", "testhost")
+
+    def record(self, owners=("@machine",), source="hook", **fields):
+        path = records.record_path(S1)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        sminos.write_json(path, {"session": S1, "source": source, "origin": {"kind": "terminal"},
+                                 "owners": list(owners), "ownersProof": [], "principal": "@machine", **fields})
+
+    def joined(self, project=None, **fields):
+        sminos.log_append(project or self.own, "testhost/" + S1, "joined", session=S1,
+                          **{**sminos.joined_fields("a", "user", os.environ["HOME"]), **fields})
+
+    def retired(self, reason="ended", **fields):
+        sminos.lifecycle(self.own, S1, "retired", by="", reason=reason, **fields)
+
+    def ended(self, **fields):
+        self.joined(**fields)
+        self.retired()
+
+    def runs(self):
+        """This test's own process, as the engine's record of the session."""
+        with open(os.path.join(os.environ["HOME"], ".claude", "sessions", "%d.json" % os.getpid()), "w") as f:
+            json.dump({"pid": os.getpid(), "sessionId": S1, "cwd": os.environ["HOME"], "kind": "interactive"}, f)
+
+    def marker(self, state):
+        path = marker.path_of(S1)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        sminos.write_json(path, {"v": 1, "session": S1, "state": state, "home": 2, "machine": {"name": "other"}})
+
+    @staticmethod
+    def broken(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Path(path).write_text("{half")
+
+    def on_disk(self):
+        return {str(p): (p.stat().st_ino, p.stat().st_size, p.stat().st_mtime_ns)
+                for p in Path(os.environ["SMINOS_HOME"]).rglob("*") if p.is_file()}
+
+    def check(self, cases):
+        for label, make, want in cases:
+            with self.subTest(label):
+                self.setUp()
+                make()
+                before = self.on_disk()
+                self.assertEqual(records.ownership(S1), want)
+                self.assertEqual(self.on_disk(), before, "nothing is made, renewed or repaired")
+
+    def test_whether_it_has_ended(self):
+        final = {"record": "final", "lane": "A", "owners": ["@machine"], "named": [], "machines": []}
+        none = {"record": "none", "named": [], "machines": []}
+        log = lambda: os.path.join(self.own.home, "log", "testhost.%s.jsonl" % S1)   # noqa: E731
+        other = lambda: sminos.machine_project("org-2", "testhost")   # noqa: E731
+        self.check([
+            ("ended", lambda: (self.record(), self.ended()), {"standing": "ended", "reason": "ended", **final}),
+            ("retired", lambda: (self.record(), self.joined(), self.retired("retire")),
+             {"standing": "ended", "reason": "retire", **final}),
+            ("another continues it", lambda: (self.record(), self.joined(), self.retired("continued", to=S2)),
+             {"standing": "ended", "reason": "continued", **final}),
+            ("moved to no project", lambda: (self.record(), self.joined(), self.retired("moved", project="")),
+             {"standing": "ended", "reason": "moved", **final}),
+            ("a member with no process", lambda: (self.record(), self.joined()), {"standing": "member", **final}),
+            ("a member of the project it moved to, joined there first",
+             lambda: (self.record(), self.joined(), self.joined(other()), self.retired("moved", project=other().id)),
+             {"standing": "member", **final}),
+            ("a member again", lambda: (self.record(), self.ended(), self.joined()), {"standing": "member", **final}),
+            ("ended by its log, and its process runs", lambda: (self.record(), self.ended(), self.runs()),
+             {"standing": "running", **final}),
+            ("never a member", lambda: None, {"standing": "never", **none}),
+            ("a log that does not read", lambda: (self.record(), self.ended(), os.chmod(log(), 0)),
+             {"standing": "unknown", **final}),
+            ("an engine record that does not read",
+             lambda: (self.record(), self.ended(),
+                      self.broken(os.path.join(os.environ["HOME"], ".claude", "sessions", "9.json"))),
+             {"standing": "unknown", **final}),
+            ("at another machine", lambda: (self.ended(), self.marker("away")), {"standing": "elsewhere", **none}),
+            ("on its way there", lambda: (self.record(), self.ended(), self.marker("moving")),
+             {"standing": "elsewhere", **final}),
+            ("back from there", lambda: (self.record(), self.ended(), self.marker("here")),
+             {"standing": "ended", "reason": "ended", **final}),
+            ("a marker that does not read",
+             lambda: (self.record(), self.ended(), self.broken(marker.path_of(S1))), {"standing": "unknown", **final}),
+        ])
+
+    def test_whom_it_names(self):
+        bob = {"origin": {"kind": "maws", "requester": "mem-bob"}, "principal": "mem-bob"}
+        ended = {"standing": "ended", "reason": "ended"}
+        bind = lambda: records.bind_launched("app-1", S1)   # noqa: E731
+        self.check([
+            ("another member's", lambda: (self.record(["mem-bob"], "launch", **bob), self.ended()),
+             {**ended, "record": "final", "lane": "B", "owners": ["mem-bob"], "named": ["mem-bob"], "machines": []}),
+            ("the machine's, and a member an owner added",
+             lambda: (self.record(["@machine", "mem-bob"]), self.ended()),
+             {**ended, "record": "final", "lane": "A", "owners": ["@machine", "mem-bob"], "named": ["mem-bob"],
+              "machines": []}),
+            ("the machine's, asked for by a member", lambda: (self.record(**bob), self.ended()),
+             {**ended, "record": "final", "lane": "B", "owners": ["@machine"], "named": ["mem-bob"], "machines": []}),
+            ("the machine's, asked for from another machine",
+             lambda: (self.record(remoteSpawner={"session": S2, "machine": "far"}), self.ended()),
+             {**ended, "record": "final", "lane": "A", "owners": ["@machine"], "named": [], "machines": ["far"]}),
+            ("provisional", lambda: (self.record(source="default"), self.ended()),
+             {**ended, "record": "provisional", "lane": "A", "owners": ["@machine"], "named": [], "machines": []}),
+            ("provisional, bound to a member's launch",
+             lambda: (self.record(source="default"), bind(), self.ended()),
+             {**ended, "record": "provisional", "lane": "A", "owners": ["@machine"], "named": [], "machines": [],
+              "bound": True}),
+            ("no record, bound to a member's launch", lambda: (bind(), self.ended()),
+             {**ended, "record": "none", "named": [], "machines": [], "bound": True}),
+            ("final, bound to a member's launch: its record says whose",
+             lambda: (self.record(["mem-bob"], **bob), bind(), self.ended()),
+             {**ended, "record": "final", "lane": "B", "owners": ["mem-bob"], "named": ["mem-bob"], "machines": []}),
+            ("no record, and an earlier joined that names a member",
+             lambda: (self.ended(owners=["mem-bob"]), self.ended()),
+             {**ended, "record": "none", "named": ["mem-bob"], "machines": []}),
+            ("no record, and a joined that says who asked, and from where",
+             lambda: self.ended(origin=bob["origin"], by_machine="far"),
+             {**ended, "record": "none", "named": ["mem-bob"], "machines": ["far"]}),
+            ("a record that does not read", lambda: (self.ended(), self.broken(records.record_path(S1))),
+             {**ended, "record": "unread", "named": [], "machines": []}),
+        ])
+
+    def test_over_the_link(self):
+        self.record()
+        self.ended()
+        ep = self.endpoint()
+        self.uplink()
+        ep.wait(lambda f: f["t"] == "hello" and f.get("project") == self.own.id)
+        ep.send({"t": "ownership?", "id": 7, "session": S1}, {"t": "ownership?", "id": "bad", "session": "../" + S1},
+                {"t": "ownership?", "id": "q1", "session": S1}, {"t": "ownership?", "id": "q2", "session": S2})
+        ep.wait(lambda f: f["t"] == "ownership" and f["id"] == "q2")
+        self.assertEqual(ep.frames("ownership"), [
+            {"t": "ownership", "id": "q1", "session": S1, "standing": "ended", "reason": "ended", "record": "final",
+             "lane": "A", "owners": ["@machine"], "named": [], "machines": []},
+            {"t": "ownership", "id": "q2", "session": S2, "standing": "never", "record": "none", "named": [],
+             "machines": []}], "one answer an ask, and none to an ask with no id or of no session")
+        self.assertEqual(daemon_log().count("an ownership? "), 2, "each of those said")
+        self.assertFalse(os.path.exists(records.record_path(S2)), "asking makes no record")
+        self.assertNotIn(S1, [f["session"] for f in ep.frames("member")], "nor a member")
 
 
 # ------------------------------------------------------------- the session lane's drafts
