@@ -127,6 +127,8 @@ class ShowTest(ClientBase):
         self.assertEqual((blue["state"], blue["projects"], blue["permissions"]),
                          ("draining", ["a/b", "c/d"], {"start": True, "stop": True, "delete": False}))
         self.assertIn("draining", self.client("machines", "blue")[1])
+        self.client("machines", "green", "--state", "out")          # nobody misses its reports
+        self.assertRegex(self.client("machines", "green")[1], r"green +out of the pool for now +8 cores +30 GB")
         code, _, err = self.client("machines", "red")
         self.assertEqual(code, 240)
         self.assertIn("there are: blue, green, new", err)

@@ -98,8 +98,8 @@ def _machine(machine, now):
     """One machine's row: size and load, in use of all there is."""
     facts, at = machine.get("facts") or {}, machine.get("now") or {}
     power, state = machine.get("power") or {}, machine.get("state") or "open"
-    if power.get("is", "on") != "on":
-        state = POWER.get(power["is"], power["is"]) + f" since {clock(power['since'], now)}"
+    if (gone := state in ("out", "gone")) or power.get("is", "on") != "on":     # one that is taken out is seldom on, and nobody misses its reports
+        state = "out of the pool for now" if state == "out" else "gone" if gone else POWER.get(power["is"], power["is"]) + f" since {clock(power['since'], now)}"
         return (machine["name"], state, *([f"{number(facts.get('cores'))} cores", f"{number(round(facts.get('gb') or 0))} GB"] if facts else ["", ""]), "", "")
     if not facts:
         return (machine["name"], "never reported", "", "", "", "")
