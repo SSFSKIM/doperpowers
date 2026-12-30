@@ -13148,7 +13148,9 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             if e["seq"] > _delivery(record(), writer)["settled"]:
                 say_line(dest, r, label, "recorded: it could not be pushed just now, and the daemon delivers it when it can")
                 return
-            if (fate_module().noted(dest, session, writer, e["seq"]) or {}).get("step") in ("handed", "entered"):
+            # A person's message has no fate; the push note or conversation can still prove delivery.
+            step = (fate_module().noted(dest, session, writer, e["seq"]) or {}).get("step")
+            if step in ("handed", "entered") or (result.get("pending") and settled_words(dest, session, e, label)[0]):
                 say_line(dest, r, label, "sent (%s)" % DELIVERED_ELSEWHERE)
                 return
         if mine:
