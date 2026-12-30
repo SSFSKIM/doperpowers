@@ -189,8 +189,8 @@ class Fleet:
             may = m["config"]["permissions"].get("start")
             text = " and starts when work needs it" if may else ""
             if may and power.get("fails") and (error := power.get("error")):
-                text = (", and nobody pays its cloud account just now, so it can't be started" if error.startswith("unpaid:") else
-                        f", and could not be started: {error[:120]}") + ". The pool keeps trying"
+                text = ", and can't be started until its cloud account is paid again, which may take days" if error.startswith("unpaid:") else (
+                    f", and could not be started: {error[:120]}. The pool keeps trying")
             return facts, None, ("it is switched off" + text, bool(may))
         if what in ("leaving", "stopping", "deleting", "gone"):
             return facts, None, ("it is being switched off", what == "leaving")
@@ -224,7 +224,7 @@ class Fleet:
                 place = Machine(k["name"], facts, {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"], goes=True,
                                 ready=now + self._up_time("create", kind=k["name"]))
                 price = k.get("price") or min(self.rates.get(k["name"], {}).values(), default=facts["cores"] * .01)
-                found.append(Option("create", k["name"], place, price * (k.get("slow") or 1), (k.get("most") or 1 << 30) - there))
+                found.append(Option("create", k["name"], place, price * (k.get("slow") or 1), (k.get("most") or 1 << 30) - there, k.get("make_after") or 0))
         for m in self._run("SELECT * FROM machines WHERE json_extract(power,'$.is') IN ('off','leaving')"):
             cfg, power = m["config"], m["power"]
             change = self._change(m["name"])
