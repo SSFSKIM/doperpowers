@@ -292,7 +292,7 @@ DECISION_TIMEOUT = 15     # an async question's answer is relayed to the mod, wh
 SPAWN_TASK = "Begin with your brief."
 RECORD = ("record.access", "record.shares", "record.owners")   # a session's reach and owners (MAWS O8 M6b, M5b)
 RL10_RPC_NAMES = ("steer", "interrupt", "answer", "decide", "model", "compact", "spawn", "retire", "resume", "stop",
-                  "command", "btw", "stop-agent", "tell", "media", "send") + RECORD
+                  "command", "btw", "stop-agent", "tell", "media", "send", "dismiss") + RECORD
 SEND_TEXT_MAX = 65536     # O9 §E `send`: a person's message, in characters (MAWS bounds a typed prompt at 65,536)
 SEND_WAIT_S = 10          # how long a send waits for its key's `delivered` outcome before it answers `submitted`
 SEND_WRITER = bridge.SEND_WRITER   # a send's delivery key, whose fate the bridge's child keeps
@@ -1260,11 +1260,16 @@ class Rpcs:
                                      "it was sealed for")
         if name == "answer":
             decision = {"behavior": "allow", "updatedInput": {"answers": args["answers"]}, "by": rpc["member"]}
+        elif name == "dismiss":
+            controls = (status.get("capabilities") or {}).get("controls") or {}
+            if (controls.get("decide.dismiss") or {}).get("available") is not True:
+                raise Refused("unsupported", "the session's bridge cannot dismiss a question")
+            decision = {"behavior": "dismiss", "by": rpc["member"]}
         elif name == "decide":
             decision = {"behavior": args["decision"], "by": rpc["member"]}
             if "message" in args:
                 decision["message"] = args["message"]
-        if name in ("answer", "decide"):
+        if name in ("answer", "decide", "dismiss"):
             check_digest(path, sid, args["digest"], decision, args.get("scope") if name == "decide" else None,
                          args.get("appearance"))
             if "appearance" in args:
@@ -1292,7 +1297,7 @@ class Rpcs:
             return lambda: self.side_question(path, rpc, sid, launch)
         if name == "media":
             return lambda: self.media(path, rpc, sid, launch)
-        if name in ("answer", "decide"):
+        if name in ("answer", "decide", "dismiss"):
             return lambda: decide(path, args["digest"]["request"], {**decision, **fence(launch)})
         if name in ("stop-agent", "tell"):
             agent = resolve_agent(path, args["agentId"])
@@ -2021,7 +2026,7 @@ def shape(name, args, member):
         need(is_text(t), "text is the message's text")
         need(len(t) <= SEND_TEXT_MAX, "text is at most %d characters" % SEND_TEXT_MAX)
         need(not SLASH_RE.match(t), "text starting with / is a slash command: it goes as a command, not a send")
-    elif name in ("answer", "decide"):
+    elif name in ("answer", "decide", "dismiss"):
         need(isinstance(member, str) and codes.MEMBER_RE.fullmatch(member), "the member is a member's id")
         need(is_digest(args.get("digest")), "digest is {session, request, tool, input_sha256}")
         need(args["digest"]["session"] == args["session"], "the digest names another session")
@@ -2030,6 +2035,9 @@ def shape(name, args, member):
             a = args.get("answers")
             need(isinstance(a, dict) and a and all(isinstance(k, str) and isinstance(v, str) for k, v in a.items()),
                  "answers maps each question to its answer")
+        elif name == "dismiss":
+            need(set(args) == {"session", "digest", "appearance"},
+                 "a dismissal names only the session, the question and its appearance")
         else:
             need(args.get("decision") in ("allow", "deny"), "decision is allow or deny")
             need(isinstance(args.get("message", ""), str), "message is text")
@@ -2237,7 +2245,7 @@ def check_digest(path, sid, digest, decision, scope=None, appearance=None):
     it by the bridge's own rule (composite dd908dfa). A request asked again is
     the same call under the same id: `appearance`, when the browser names the
     raise it drew, tells them apart. An async question is
-    answered, never denied; a permission is allowed or denied, never
+    answered or dismissed, never denied; a permission is allowed or denied, never
     answered; a question's allow carries answers keyed by its questions. A
     scoped allow's rule is resolved from that request (scoped_rule) into the
     decision. The bridge's 400 stays behind it, after the claim."""

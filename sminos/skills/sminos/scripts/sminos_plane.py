@@ -3098,6 +3098,12 @@ class Plane:
         body = {"record": record_body(self.live.get(sid)), "bridge": self.bridges.answers(sid, now, socks)}
         caps = self.bridges.capabilities(sid) if body["bridge"] else None
         if caps is not None:
+            # A bridge may already take dismissals locally while its uplink
+            # cannot carry one. Offer the RPC separately, on the plane only.
+            controls = caps.get("controls")
+            dismiss = controls.get("decide.dismiss") if isinstance(controls, dict) else None
+            if isinstance(dismiss, dict) and dismiss.get("available") is True:
+                caps = {**caps, "controls": {**controls, "rpc.dismiss": {"available": True}}}
             body["capabilities"] = caps
         # A sibling of `bridge`, never under it: the hub refuses a `bridge`
         # that is not a boolean (desk-hub's SessionPresence).

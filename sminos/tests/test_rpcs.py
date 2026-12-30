@@ -261,6 +261,8 @@ class Mod(tpr.Bridge):
                                               **({"noteError": self.note_error} if self.note_error else {})}}
         elif op == "read" and cmd.get("what") == "status":
             res = {"ok": True, "result": {"cwd": self.cwd, "root": self.cwd, "model": None}}
+        elif op == "dismiss":
+            res = {"ok": True, "result": {}}
         elif op == "media":
             upload = cmd["upload"]
             missing = [f["name"] for f in cmd["files"] if not os.path.isfile(f["path"])]
@@ -2355,6 +2357,35 @@ class ChecksOnRl10(unittest.TestCase):
                 self.assertEqual(code("op-kept-000000001"), "failed", "this daemon's own word stands")
 
     # ------------------------------------------------ bound to what was on screen
+
+    def test_remote_dismiss_only_for_the_shown_async_question(self):
+        sid, rid = self.bridged.sid, "toolu_dismiss"
+        q = {"questions": [{"question": "Which?"}]}
+        shown, next_one = "A" * 22, "B" * 22
+        args = {"session": sid, "digest": digest_of(sid, rid, "AskUserQuestion", q)}
+        self.refused(self.send("dismiss", dict(args, appearance=shown)), "unsupported")
+        self.mod.can({"decide.dismiss": {"available": True}})
+
+        def ask(appearance, asynchronous):
+            self.mod.raise_(rid, tool="AskUserQuestion", input_=q, appearance=appearance,
+                            **{"async": asynchronous})
+            self.assertTrue(wait_for(lambda: self.request_info(rid)[1].get("appearance") == appearance))
+
+        ask(shown, False)
+        self.refused(self.send("dismiss", dict(args, appearance=shown)), "bad-shape")
+        ask(next_one, True)
+        self.refused(self.send("dismiss", args), "bad-shape")
+        self.refused(self.send("dismiss", dict(args, appearance=shown)), "digest-mismatch")
+        with mock.patch.object(rpcs, "check_digest"):   # raised again after admission
+            self.refused(self.send("dismiss", dict(args, appearance=shown)), "digest-mismatch")
+        args["appearance"] = next_one
+        self.refused(self.send("dismiss", args, launch=STALE), "launch")
+        self.refused(self.send("dismiss", dict(args, message="no")), "bad-shape")
+        self.assertEqual(self.mod.ops("dismiss"), [])
+        self.assertEqual(self.outcome(self.send("dismiss", args)), {"state": "done", "result": {}})
+        self.assertEqual([(c["request"], c["by"], c["appearance"]) for c in self.mod.ops("dismiss")],
+                         [(rid, MEMBER, next_one)])
+        self.mod.settle(rid, outcome="dismissed", winner="web", by=MEMBER)
 
     def test_r_a_decision_on_a_request_raised_again_is_refused(self):
         """The same call asked again shows the same words: only the raise's
