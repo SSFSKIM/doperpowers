@@ -1098,6 +1098,13 @@ class Ownership(Machine):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         sminos.write_json(path, {"v": 1, "session": S1, "state": state, "home": 2, "machine": {"name": "other"}})
 
+    @staticmethod
+    def renamed(former, held):
+        """This machine enrolled as testhost, having held `held` under `former`."""
+        sminos.write_json(rl10.identity_path(), {"org": "org-1", "hub": "h", "name": "testhost",
+                                                 "former": {former: held}})
+        sminos.forget_caches()
+
     def at_home(self, home, ts, path=None):
         """A `joined` of a later stay, dated as given."""
         path = path or os.path.join(self.own.home, "log", "testhost.%s.jsonl" % S1)
@@ -1189,6 +1196,9 @@ class Ownership(Machine):
             ("a log written under a name this machine doesn't know",
              lambda: (self.ended(), os.rename(log(), log().replace("testhost", "older"))),
              {"standing": "ended", "reason": "ended", **none, "machines": ["older"]}),
+            ("a log written under a name this machine had while it held it",
+             lambda: (self.renamed("older", [S1]), self.ended(), os.rename(log(), log().replace("testhost", "older"))),
+             {"standing": "ended", "reason": "ended", **none}),
             ("a private stream no catalog names",
              lambda: (self.record(), self.ended(),
                       self.at_home(1, "2030-01-01T00:00:00.000Z", log().replace(".jsonl", "~0123.jsonl"))),
@@ -1218,6 +1228,10 @@ class Ownership(Machine):
             ("the machine's, asked for from another machine",
              lambda: (self.record(remoteSpawner={"session": S2, "machine": "far"}), self.ended()),
              {**ended, "record": "final", "lane": "A", "owners": ["@machine"], "named": [], "machines": ["far"]}),
+            ("the machine's, asked for from one that has this one's former name now",
+             lambda: (self.renamed("older", [S1]), self.record(remoteSpawner={"session": S2, "machine": "older"}),
+                      self.ended()),
+             {**ended, "record": "final", "lane": "A", "owners": ["@machine"], "named": [], "machines": ["older"]}),
             ("provisional", lambda: (self.record(source="default"), self.ended()),
              {**ended, "record": "provisional", "lane": "A", "owners": ["@machine"], "named": [], "machines": []}),
             ("provisional, bound to a member's launch",

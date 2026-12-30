@@ -932,9 +932,11 @@ def ownership(sid):
             named += (sminos_audience.entry_of(s) or {}).get("owners") or []
     except sminos_audience.StreamUnknown as e:
         unread.append(str(e))
-    mine, lasts = _own_hosts(unread), {}
+    (me, former), lasts = _identity(unread), {}
     for pid, session, host, events in _memberships(whose, unread):
-        machines.append(host)
+        # A name this machine had is still its own for the sessions it held under it, and may be another's since.
+        if session not in former.get(host, ()):
+            machines.append(host)
         for e in events:
             if e["kind"] == "joined":
                 named += e["owners"] if isinstance(e.get("owners"), list) else []
@@ -968,7 +970,7 @@ def ownership(sid):
         out["reason"] = str(latest.get("reason") or "")
     texts = lambda found: sorted({x for x in found if isinstance(x, str) and x})   # noqa: E731
     return {"standing": standing, "record": kind, **out, "named": [m for m in texts(named) if m != MACHINE],
-            "machines": [m for m in texts(machines) if m not in mine]}
+            "machines": [m for m in texts(machines) if m != me]}
 
 
 def _own_record(sid):
@@ -987,13 +989,12 @@ def _names(rec):
             [(remote_spawner(rec).get("remoteSpawner") or {}).get("machine")])
 
 
-def _own_hosts(unread):
-    """This machine's name and those it wrote under before, as its file says now."""
+def _identity(unread):
+    """machine_identity_now, a file of it that is there and does not read added to `unread`."""
     rl10 = sminos.sibling_module("sminos_rl10")
     if rl10.cut_over() and rl10.cutover() is None:
         unread.append(rl10.IDENTITY_FILE)
-    name, former = sminos.machine_identity_now()
-    return {name, *former}
+    return sminos.machine_identity_now()
 
 
 def _listing(path, unread):
