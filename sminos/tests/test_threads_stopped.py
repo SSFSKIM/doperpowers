@@ -823,7 +823,7 @@ class Wake(Rig):
                                     "its human opened is not woken"),
                            ("woken", "far: recorded (on elsewhere): the session is stopped, and its machine wakes "
                                      "it with this"),
-                           (None, "far: recorded (on elsewhere)\n")):
+                           (None, "far: written here, on its way to elsewhere; not known yet whether it arrives\n")):
             with self.subTest(wake=wake):
                 sid = self.remote(wake)
                 self.assertEqual(sminos.wake_of(self.member(sid)), wake)

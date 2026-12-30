@@ -128,7 +128,8 @@ class Two(Rig):
                 have = len(S._log_file_events(path))
                 with open(path, "a") as f:
                     for e in held[have:][:most]:
-                        f.write(json.dumps(dict(e, verified={"signer": {"kind": "machine", "keyId": "k"}})) + "\n")
+                        f.write(json.dumps(dict(e, verified={"signer": {
+                            "kind": "machine", "ref": "ref-" + w.partition("/")[0], "keyId": "k"}})) + "\n")
             for sid, m in H.awaiting():   # as the uplink does (Link.hear_moves)
                 if H.heard(S.known_project(m["project"]), sid, m["awaits"]):
                     H.moved_seen(sid, m["op"])

@@ -1055,6 +1055,7 @@ class Link:
         self.words_index = words_index   # a member layer the words and reach passes read owed events from (E3)
         self.watch = watch               # the uplink's Watch: its subscriptions' transcripts
         self.want = Wants()              # what the next react runs (take_feed, the frames, the deadlines)
+        self.fates = sminos.fate_module().Book(log, self.ask_have)   # what became of messages (sminos_fate)
         self.owed = {}            # scope → {"tries", "at" (monotonic)}: dirty until a run of it is clean (E5)
         self.deferred_now = set()   # the scopes this react left undone (defer)
         self.credit = False       # a write of the lane was taken since the last react: what waited for room runs
@@ -1426,6 +1427,8 @@ class Link:
         except (Exception, SystemExit) as e:  # noqa: BLE001 — the next react's completion tries again
             log("the unlisted notice of session %r could not be written (%r): tried again"
                 % (str(frame.get("session"))[:40], e))
+        sid = frame.get("session")
+        before = audience.entry_of(sid)
         try:
             taken = audience.keep_audience(frame)
         except OSError as e:
@@ -1435,7 +1438,9 @@ class Link:
             log("an audience frame from the endpoint that is none (session %r): passed by"
                 % (str(frame.get("session"))[:40],))
             return
-        self.complete_transitions({frame.get("session")})
+        if audience.entry_of(sid) != before:
+            self.fates.moved(sid)
+        self.complete_transitions({sid})
         if any(held[2] is not None for held in self.frames.values()):
             # A member whose record names a spawner publishes what the spawner's audience lets it name
             # (fresh_frame reads it again at each publish): the member set looked at now, not at a later fact.
@@ -1594,6 +1599,7 @@ class Link:
         hl = self.logs.get(frame.get("project"))
         if hl is not None and hl.project.id in self.opened:
             hl.on_have(frame)
+            self.fates.answered(hl.project.id)
             if self.move_asks:
                 self.want.members = True   # the hub may have taken a session's move: it is no member here then
             self.upload(hl)
@@ -1609,11 +1615,12 @@ class Link:
             log("events for project %r, which is no hub project of org %s known here: ignored"
                 % (frame.get("project"), self.cred["org"]))
             return
-        stored = [] if self.channels else None
+        stored = []
         appended, rejections = hl.take(frame.get("events"), kept=stored)
         if appended:
             self.imported[hl.project.id] = hl
-            if stored:
+            self.fates.heard(hl.project, stored)
+            if stored and self.channels:
                 self.hear_answers(hl.project, stored)
         if rejections and hl.project.id in self.opened:
             self.report(hl, rejections)
@@ -2027,6 +2034,7 @@ class Link:
         # (quick): what goes up is asked whole at its boundary (upload's and host_send's own looks), and a
         # registration that leaves the hub leaves the scan's set.
         held = self.held_back(hl, quick=True)
+        self.fates.turn(hl, telling=not held)
         if not held:
             self.upload(hl, state, checked=True)
         self.deliveries(hl)
@@ -2213,6 +2221,7 @@ class Link:
             # Once written, taken (`taken`, what `daemon owed` reads) for each writer the upstream
             # neither refused nor asked again for since it was sent (HubLog.keep_taken's epochs).
             self.log_lane.send([frame], then=lambda reach=reach, epochs=epochs: hl.keep_taken(reach, epochs=epochs))
+            self.fates.heard(hl.project, frame["events"])
             hl.took(reach)
         # Stopped at the window: whether anything waits behind it, told by the writers' last seqs, never by a
         # draw (the draw left where it stopped goes on at the next pass), so the window's figures say a deferral
@@ -2524,6 +2533,10 @@ class Link:
         self.members_unsent = unsent
         if not unsent:
             self.members_whole = True
+
+    def ask_have(self, pid):
+        """The hub's `have` of a project asked for: it is sent in answer to nothing but its `hello` (X1)."""
+        self.log_lane.send([self.logs[pid].hello(self.follows.get(pid, False))])
 
     def confirm_moves(self, mono):
         """The hub's `have` asked for (a project's `hello`), which is sent in answer to nothing else (X1): where a
@@ -3687,6 +3700,7 @@ class Link:
         self.followups = 0
         cands = [self.next_backstop]
         cands += [held["at"] for held in self.owed.values()]
+        cands += [at for pid, at in self.fates.next.items() if pid in self.opened]
         if self.asks:
             cands.append(min(held["deadline"] for held in self.asks.values()))
         # A channel request held back until its interval is over, a kept word until it goes stale: each is asked
@@ -3799,6 +3813,7 @@ class Link:
                 self.rerun(scope)
                 rerun.append(scope)
         self.credit = False
+        self.want.projects |= self.fates.ripe(self.opened)
         w, self.want = self.want, Wants()
         if w.whole:
             w.everything()

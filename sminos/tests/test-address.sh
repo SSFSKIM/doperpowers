@@ -235,7 +235,7 @@ assert_equals "$(events_with "$RBID" "are you there")$(events_with "$RAID" "are 
 echo "RL10: @<project>/<alias> and the copy:"
 in_session "$RSA" "$RRA" "$SMINOS" say "@projB/rb hello B"
 assert_rc 0 "$RC" "RL10: @projB/rb is accepted"
-assert_contains "$OUT" "rb: recorded (on beta)" "RL10: for beta's daemon to deliver"
+assert_contains "$OUT" "rb: written here, on its way to beta" "RL10: for beta's daemon to deliver"
 DEST="$(events_with "$RBID" "hello B")"
 COPY="$(events_with "$RAID" "hello B")"
 assert_equals "$(field_of "$DEST" from_project)" "\"$RAID\"" "RL10: the delivering event is in projB's log, from projA"

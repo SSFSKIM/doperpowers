@@ -156,7 +156,10 @@ def _records(session, thread):
         out += ["threads/%s.json" % tid, "threads/ended/%s.json" % tid]
         out += ["%s.json" % tid, "%s.reply.txt" % tid]
     out += ["%s/%s.json" % (d, session) for d in ("session-records", "names", "sessions", "bridge")]
-    return out + _sheet(session)
+    own = S.last_project(session)
+    if own is not None:   # what became of messages to it, which its new machine tells on (sminos_fate)
+        out.append("projects/%s/fates/%s.json" % (own.id, session))
+    return out + ["fates/told/%s.json" % session] + _sheet(session)
 
 
 def _sheet(session):
@@ -171,8 +174,8 @@ def _sheet(session):
 
 def _here_only(session, thread):
     """What is of this machine alone, and goes aside with the session: hand-over notes, the arrival ledger, a launch
-    looked up, what was reported of it to the hub. No bundle names them."""
-    out = ["arrivals/%s.json" % session, "launch/%s.json" % session]
+    looked up, what was reported of it to the hub, the listing of its messages (made afresh where it goes). No bundle names them."""
+    out = ["arrivals/%s.json" % session, "launch/%s.json" % session, "fates/%s.json" % session]
     for pid in _logs_here():
         out += ["projects/%s/pushes/%s%s" % (pid, session, ext) for ext in (".jsonl", ".agents.jsonl")]
         out.append("projects/%s/recorded/%s.json" % (pid, session))
@@ -355,8 +358,12 @@ def _compared(session, thread, m, transcripts):
             return when is not None and when >= since and not e.get("wake") \
                 and not (read_only and S.sibling_module("sminos_policy").outside_origin(e))
 
-        new, owed = landing.compare(record, session, events, lambda i, at=at: at + i in held,
-                                    lambda e, noted=noted: (e["writer"], e["seq"]) in noted, lost)
+        # One given up on stays so: its sender may have been told to send another (sminos_fate).
+        ended = S.fate_module().given_up(log.p, session)
+        new, owed = landing.compare(
+            record, session, events, lambda i, at=at: at + i in held,
+            lambda e, noted=noted, ended=ended: (e["writer"], e["seq"]) in noted - ended,
+            lambda e, lost=lost, ended=ended: (e["writer"], e["seq"]) not in ended and lost(e))
         out.append((log, new, owed))
     return out
 

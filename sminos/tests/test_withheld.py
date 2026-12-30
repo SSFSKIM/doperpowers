@@ -5,7 +5,7 @@ own-refused settlement"): an own event the hub withheld `not-reachable` is
 settled withheld here (`HubLog.withhold_own`) — recorded in uplink.json,
 kept in its writer file, counted as uploaded so the writer's next events go
 up — and its sending session, while live, is shown
-`[sminos: your message to <alias> was not delivered: not-reachable]`, once,
+`[sminos: your message <ref> to <alias> was not delivered: …]` (sminos_fate), once,
 whichever way the hub's word arrives: its refusal, its tombstone on resync
 (DX2's tombstone, RL10's `spent withheld`) or a `have`'s withheld list.
 
@@ -32,6 +32,7 @@ import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from 
 runpy.run_path(os.path.join(os.path.dirname(os.path.realpath(__file__)), "devcloud_isolation.py"))
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -53,12 +54,13 @@ import sminos_hublog as hublog  # noqa: E402
 S1 = tw.S1
 GHOST = "6e0000ee-0000-4000-8000-0000000000ee"   # a session nobody exposed: the hub withholds what names it
 W = "testhost/" + S1
-NOTICE = "[sminos: your message to ghost was not delivered: not-reachable]"
+NOTICE = "[sminos: your message to ghost was not delivered: no session you can reach there goes by that name]"
 
 
 def notices(inbox):
-    """The notice lines the inbox took, out of their peer envelopes."""
-    return [line for t in inbox for line in t.splitlines() if "was not delivered" in line]
+    """The notice lines the inbox took, out of their peer envelopes, without the message's own ref."""
+    return [re.sub(r"message \S+/\S+:\d+ to", "message to", line) for t in inbox for line in t.splitlines()
+            if "was not delivered" in line]
 
 
 class Sender(tw.Machine):

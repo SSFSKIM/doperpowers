@@ -17,6 +17,7 @@ Paths below are named from `sminos/`; `docs/` paths are the repository's.
 | `types/sheet/` | The question sheet's published contract, which MAWS pins; see below |
 | `types/released/` | What MAWS reads of a session it released to save memory: the `release` verbs and the held listing (`sminos_release.py`) |
 | `types/undelivered/` | What MAWS reads of the person's messages this machine gave up on (`sminos_undelivered.py`) |
+| `types/fates/` | What MAWS reads of what became of a session's messages to other machines (`sminos_fate.py`) |
 | `types/tasks/` | The Task Board's published set, which MAWS pins; written by `tests/tasks-contract.gen.py` (design `docs/doperpowers/specs/2026-11-27-task-board-design.md`) |
 | `types/channel-act/` | `sminos channel act`'s published set, which FV2 builds against; written by `tests/channel-act-contract.gen.py` from `docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md`, never from the door's output |
 | `types/words/` | `sminos words act`'s published set and the `press?` frames, which MAWS's H5 builds against; written by `tests/words-contract.gen.py` from `docs/doperpowers/plans/2026-12-04-hosted-store-h6-words-gate.md`, never from the door's output |

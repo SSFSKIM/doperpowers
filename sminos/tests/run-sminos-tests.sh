@@ -653,6 +653,9 @@ run_suites_c() {
   if python3 -B "$SCRIPT_DIR/test_handover_cut.py"; then
     pass "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"
   else fail "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"; fi
+  if python3 -B "$SCRIPT_DIR/test_fate.py"; then
+    pass "a sender learns how far its message is known to have come, and nothing of a session it may not reach (test_fate.py)"
+  else fail "a sender learns how far its message is known to have come, and nothing of a session it may not reach (test_fate.py)"; fi
   if python3 -B "$SCRIPT_DIR/test_arrival.py"; then
     pass "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"
   else fail "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"; fi
@@ -7039,7 +7042,7 @@ assert_contains "$(printf '%s\n' "$OUT" | grep '^  a ' || true)" "idle" "and a, 
 CLAUDE_CODE_SESSION_ID="$A" run env "${H1[@]}" "$SMINOS" say "@b hello"
 tscript "env \$H1 CLAUDE_CODE_SESSION_ID=<a> sminos say \"@b hello\"" "$OUT"
 assert_rc 0 "$RC" "a says @b from h1"
-assert_contains "$OUT" "b: recorded (on h2)" "recorded for b's machine to deliver"
+assert_contains "$OUT" "b: written here, on its way to h2" "recorded for b's machine to deliver"
 run env "${H1[@]}" "$SMINOS" daemon tick
 tscript "env \$H1 sminos daemon tick" "$OUT"
 assert_contains "$OUT" "pushed" "one h1 tick pushes it"

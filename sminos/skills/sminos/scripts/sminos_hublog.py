@@ -231,8 +231,8 @@ def tombstone(writer, seq):
 
 
 def notice_text(to):
-    """What the sending session is shown of its message the hub withheld
-    (P5 O18 D5): one word of why, and whom it was to — never its text."""
+    """What the sending session is shown of its broadcast or channel message the hub withheld
+    (P5 O18 D5): one word of why, and whom it was to — never its text. A project's message has sminos_fate's words."""
     return "[sminos: your message to %s was not delivered: not-reachable]" % to
 
 
@@ -250,10 +250,10 @@ def addressed_to(e):
     return ", ".join(" ".join(a.split())[:64] for a in dict.fromkeys(aliases)) or "all"
 
 
-def notices_in(d):
-    """The notices an uplink.json holds (HubLog.withhold_own), each
+def notices_in(d, key="notices"):
+    """The notices an uplink.json holds (HubLog.withhold_own; `fates`: HubLog.owe_notices), each
     {writer, seq, session, to, ts}; any other entry left out."""
-    raw = d.get("notices")
+    raw = d.get(key)
     return [n for n in raw if isinstance(n, dict) and isinstance(n.get("writer"), str) and type(n.get("seq")) is int
             and isinstance(n.get("session"), str) and isinstance(n.get("to"), str) and isinstance(n.get("ts"), str)] \
         if isinstance(raw, list) else []
@@ -598,6 +598,7 @@ class HubLog:
         self.listing = None  # (log dir mtime_ns, prefixes, paths): the own writers' files as last listed (own_paths)
         self.epochs = {}     # own writer → how many bounds were set on it (bound), across streams: an upload's mark
         self.taken_failing = None   # TAKEN_FILE's write failure as last said (keep)
+        self.refused_now = set()    # own writers with a position withheld since sminos_fate's Book last looked
         self.notices_owed = None    # whether uplink.json holds notices to show (show_notices); None: not yet read
         self.host_files = {}  # host file → (its _log_file_held key, {session writer: its last seq}) as the uplink's
         #                       host pass last walked it (Link.host_pass)
@@ -1253,6 +1254,7 @@ class HubLog:
         held = d.get("withheld") if isinstance(d.get("withheld"), dict) else {}
         held[writer] = sorted(set(held.get(writer) or []) | {seq})
         d["withheld"] = held
+        self.refused_now.add(writer)
         to, session = addressed_to(e), sminos.writer_session(writer)
         at = sminos._ts_epoch(e.get("ts")) if e is not None else None
         if to is None:
@@ -1288,12 +1290,32 @@ class HubLog:
             % (writer, seq, self.project.name, told))
         return True
 
+    def owe_notices(self, session, pairs):
+        """What the session is owed of what became of its messages (sminos_fate.owed), queued for show_notices beside
+        withhold_own's, under a key an older copy keeps and does not read."""
+        if not pairs:
+            return
+        d = self.state()
+        have = {(n["writer"], n["seq"]) for key in ("notices", "fates") for n in notices_in(d, key)}
+        new = {}
+        for m, r in pairs:
+            writer, _, seq = m["id"].partition("/")[2].rpartition(":")
+            if (writer, int(seq)) not in have:
+                new[writer, int(seq)] = {"writer": writer, "seq": int(seq), "session": session, "to": r["alias"],
+                                         "ts": sminos.now(ms=True)}
+        if new:
+            d["fates"] = notices_in(d, "fates") + list(new.values())
+            self.save(d)
+            self.notices_owed = True
+
     def show_notices(self):
-        """The notices withhold_own queued, each pushed to its sending
+        """The notices withhold_own and owe_notices queued. A project's message is told in sminos_fate's words, as
+        what became of it reads at that moment, those of one session in one frame. Each is pushed to its sending
         session while that session is live, as a frame no log holds (no
         peer log event, so no reach is asked for it), and dropped once
         pushed, once a push may have reached it, or NOTICE_KEPT past its
-        message's ts (said in daemon.log); a session not live keeps its
+        message's ts, one of `fates` its evidence's keeping
+        (sminos_fate.KEPT) past its own (said in daemon.log); a session not live keeps its
         notice. A channel's notice (CH2) is its sending thread's: pushed to
         that thread's current session only while that session's own fresh
         record (current_record) is the thread's, kept while the thread's
@@ -1306,13 +1328,15 @@ class HubLog:
         if self.notices_owed is False:
             return
         d = self.state()
-        queued = notices_in(d)
-        left = []
-        for n in queued:
+        fates = sminos.fate_module()
+        queued = [("notices", n) for n in notices_in(d)] + [("fates", n) for n in notices_in(d, "fates")]
+        left, frames = [], {}   # frames: (the live session, its sender) → [(queue, notice)]
+        for key, n in queued:
             at = sminos._ts_epoch(n["ts"])
-            if at is None or time.time() - at > NOTICE_KEPT:
+            kept = fates.KEPT if key == "fates" else NOTICE_KEPT
+            if at is None or time.time() - at > kept:
                 log("the notice of %s:%d of %s was not shown: its session %s was not live within %d h of the "
-                    "message" % (n["writer"], n["seq"], self.project.name, n["session"][:8], NOTICE_KEPT // 3600))
+                    "message" % (n["writer"], n["seq"], self.project.name, n["session"][:8], kept // 3600))
                 continue
             session = n["session"]
             if sminos.is_channel_id(self.project.id):
@@ -1325,7 +1349,7 @@ class HubLog:
                 t = threads.get(thread)
                 if t is None or threads.record_ended(t):
                     if threads.unreadable(thread):
-                        left.append(n)
+                        left.append((key, n))
                         continue
                     log("the notice of %s:%d of %s was not shown: its thread %s is no thread here any more"
                         % (n["writer"], n["seq"], self.project.name, thread[:8]))
@@ -1336,7 +1360,7 @@ class HubLog:
                     # A seat vacant between occupants (`current` empty until its next session is known), an open
                     # entry (read first or on the fresh record), or the session another thread's for now: kept
                     # for a later pass, until the thread ends or NOTICE_KEPT passes.
-                    left.append(n)
+                    left.append((key, n))
                     continue
             else:
                 # A project's notice names its sending session. Follow the
@@ -1353,18 +1377,41 @@ class HubLog:
                     session = move["to"]
             peer = sminos.peer_for_session(session)
             if not peer:
-                left.append(n)
+                left.append((key, n))
+                continue
+            frames.setdefault((session, n["session"]), []).append((key, n))
+        for (session, sender), told in frames.items():
+            pairs, texts, names = [], [], {}
+            for key, n in told:
+                got = [] if sminos.is_channel_id(self.project.id) else [
+                    m for m in fates.fates(sender, [self.project], ref=sminos.event_ref(n), reader=session)
+                    if m["id"] == "%s/%s:%d" % (self.project.id, n["writer"], n["seq"])]
+                if got:
+                    pairs += fates.owed(sender, got, 0.0)   # none: told since, or it arrived after all
+                elif key == "notices":
+                    texts.append(notice_text(n["to"]))
+            if pairs:
+                texts.append(fates.notice(pairs))
+                names = fates.names(pairs)
+            peer = sminos.peer_for_session(session) if texts else None
+            if not texts:
                 continue
             try:
-                sminos.control_module().push_live(peer, session, notice_text(n["to"]))
+                if not peer:
+                    raise sminos.SendFailed("before", "it is not live")
+                sminos.control_module().push_live(peer, session, "\n".join(texts))
             except sminos.SendFailed as e:
                 if e.phase == "before":
-                    left.append(n)
+                    left += told
                     continue
-                log("the notice of %s:%d of %s may have reached its session %s (%s): not pushed again"
-                    % (n["writer"], n["seq"], self.project.name, n["session"][:8], e))
+                log("the notice of %s of %s may have reached its session %s (%s): not pushed again"
+                    % (", ".join("%s:%d" % (n["writer"], n["seq"]) for _, n in told), self.project.name,
+                       sender[:8], e))
+            if names:
+                fates.tell(sender, names)
         if left != queued:
-            d["notices"] = left
+            for key in ("notices", "fates"):
+                d[key] = [n for k, n in left if k == key]
             self.save(d)
         self.notices_owed = bool(left)
 

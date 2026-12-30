@@ -432,6 +432,7 @@ class Nudges(unittest.TestCase):
         link.want = uplink.Wants()
         link.opened = {"p1", "p2"}
         link.figures = __import__("collections").Counter()
+        link.fates = uplink.sminos.fate_module().Book(lambda line: None)
         link.nudge_at, link.specific_at, link.fanout_at = None, -1e9, -1e9
         link.unlisted, link.synced_at = {}, {}
         link.words_index, link.serves_channels = None, False
@@ -502,6 +503,7 @@ class Units(unittest.TestCase):
         link = uplink.Link.__new__(uplink.Link)
         link.want = uplink.Wants()
         link.figures = __import__("collections").Counter()
+        link.fates = uplink.sminos.fate_module().Book(lambda line: None)
         link.sync_asked, link.synced_at, link.unlisted = {}, {}, {}
         asked = []
         link.feed = types.SimpleNamespace(mode="provider", sync=lambda pid: asked.append(pid) or "s%d" % len(asked))
