@@ -178,22 +178,62 @@ class Cut(type("Rig", (test_arrival.Arrival,), OWN)):
         self.settle()
         self.assertOnce(["m"])
 
-    def test_one_an_older_copy_settled_holds_nothing_back(self):
-        self.event("m")
-        self.killed("marked")
-        path = A._path(self.sid)
-        with open(path) as f:
-            kept = f.read()
-        os.unlink(path)
+    def older(self):
+        """A copy before this one: it knows no entry of a hand-over not known to have been made, and keeps none."""
+        load = A.load
+        return mock.patch.object(A, "load", lambda sid: dict(load(sid), sent=[
+            x for x in load(sid)["sent"] if "open" not in x]))
+
+    def test_an_older_copy_neither_sends_it_again_nor_holds_what_follows(self):
+        for written in (True, False):
+            with self.subTest(written=written):
+                self.fresh()
+                self.event("m")
+                self.killed("written" if written else "marked")
+                self.assertEqual(S.json_at(A._path(self.sid))["sent"], [], "where it reads, nothing to look for")
+                self.queue.take()
+                with self.older():
+                    self.event("other", writer=S.writer_id("7a000001-0000-4000-8000-0000000000a7"))
+                    self.busy("idle")
+                    with self.later():
+                        self.settle()
+                self.event("since")
+                with self.later():
+                    self.settle()
+                self.assertOnce(["m", "other", "since"] if written else ["other", "since"])
+
+    def send(self, event):
+        """`sminos send`'s own delivery of what it wrote, with what its writer has owed before it."""
+        d = S.SendDelivery(self.p, self.sid, self.writer, event)
+        try:
+            if not d.held and d.queue:
+                d.push(S.peer_for_session(self.sid), self.sid, live=True)
+                d.settle()
+        finally:
+            d.release()
+
+    def test_a_frame_that_carried_two_is_not_sent_again_by_the_next_send(self):
+        self.event("one")
+        two = self.event("two")
+        self.killed("written", lambda: self.send(two))
+        self.queue.take()
+        self.queue.read()
+        self.assertEqual(len(self.texts()), 1, "one frame, both in it")
+        self.send(self.event("three"))
+        self.assertEqual(len(self.texts()), 2)
+        self.assertEqual(self.texts()[1], "three")
+        self.assertEqual(self.owed_to(self.sid), [])
+
+    def test_one_to_a_subagent_that_came_to_the_main_loop_is_not_sent_twice(self):
+        S.log_append(self.p, self.writer, "say", **{"from": "peer", "text": "to the agent", "to": [
+            {"session": self.sid, "alias": "alpha", "agent": "a0123456789abcdef"}]})
+        self.killed("written")
+        self.assertEqual(len(self.texts()), 1)
         self.assertEqual([o for _, o in self.deliver()["outcomes"]], ["sent?"])
-        with open(path, "w") as f:
-            f.write(kept)
-        self.busy("idle")
         with self.later():
             self.settle()
-        self.event("since")
-        self.settle()
-        self.assertOnce(["since"])
+        self.assertEqual(len(self.texts()), 1)
+        self.assertEqual(self.owed_to(self.sid), [])
 
     def test_a_recovery_cut_off_itself_still_sends_it(self):
         for at in ((S, "delivered_handoff_clear"), (A, "_spend")):
