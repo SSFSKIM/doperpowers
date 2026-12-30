@@ -214,7 +214,8 @@ def rows(caller, cwd=None):
         # nothing reaches it gives none).
         out.append({"alias": o.get("alias") or o["session"][:8], "address": o.get("address") or "",
                     "target": "@%s" % o["session"] if o.get("address") else "",
-                    "session": o["session"], "short": o["session"][:8], "thread": None, "project": None,
+                    "session": o["session"], "short": o["session"][:8], "thread": o.get("thread"), "project": None,
+                    **({"machineRef": o["machineRef"], "projectId": o.get("project")} if o.get("machineRef") else {}),
                     "machine": machine, "local": machine == host, "state": None, "charge": "",
                     "spawned": created, "exchange": exchange(caller, host, o["session"], machine, projects, listed),
                     "transcript": None})

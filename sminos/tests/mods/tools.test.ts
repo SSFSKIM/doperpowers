@@ -266,6 +266,11 @@ describe('registerTools hooks', () => {
 })
 
 describe('SpawnThread', () => {
+  test('a lost remote answer without an id points to the caller’s operations, not a retry by name', async () => {
+    const { $ } = mockEngine({ proc: [{ exitCode: 1, stdout: '' }] })
+    expect(denyOf(await runSpawnThread($, { prompt: 'Work', host: 'mini' }))).toContain('sminos peer-result')
+  })
+
   test('fast-return started sends thread-ack and returns formatted address', async () => {
     const { $, runs } = mockEngine({
       proc: [

@@ -937,6 +937,50 @@ class Here:
         plane_ = self.link.plane
         return plane_.live.get(sid) if plane_.running(sid) else None
 
+    def can_send(self, press, launch):
+        """The worker waits only for its own link. A cut leaves no message
+        to be picked up on another one. The pump alone reads member rows."""
+        link = self.link
+        key = os.urandom(16).hex()
+        answer = queue.Queue()
+        pid, sid = press["project"], press["args"]["session"]
+
+        def current():
+            row = link.plane.member_rows.get(pid, {}).get(sid)
+            if row is None or sminos.under_move(sid) or policy.read_only():
+                return None
+            frame = link.fresh_frame(pid, row)
+            if not frame or frame.get("lane") != "A":
+                return None
+            # A new bridge can answer /status before the plane has opened
+            # its stream. Its launch is the one the command will fence to.
+            return {**frame, "launch": launch}
+
+        def ask():
+            member = current()
+            if not member:
+                answer.put(False)
+                return
+            def allowed(ok):
+                latest = current() if ok else None
+                # Alias, state, title and working directory may have
+                # changed as it came up; only the authority must match.
+                fields = ("lane", "project", "owners", "ownersProof", "shares", "access", "policyRev", "controller")
+                answer.put(bool(latest) and all(latest.get(k) == member.get(k) for k in fields))
+
+            link.waking[key] = allowed
+            link.send_members([member])
+            link.session_lane.send([{"t": "wake?", "id": key, "opId": press["opId"], "nonce": press["nonce"],
+                                     "session": sid, "launch": launch}])
+
+        items = link.transport.items
+        items.put(("sent", [ask]))
+        try:
+            return answer.get(timeout=10)
+        except queue.Empty:
+            items.put(("sent", [lambda: link.waking.pop(key, None)]))
+            raise rpc.Refused("unavailable", "the endpoint did not confirm the right to send")
+
     def checkouts(self, project):
         plane_ = self.link.plane
         # The feed's rows say who joined from here (none: an explicit empty map), read after a sync of the
@@ -1033,6 +1077,7 @@ class Link:
         self.requests.wake = wake
         self.rpcs = rpcs or rpc.Rpcs(cred["machine"])  # kept across streams by the uplink
         self.rpcs.wake = wake
+        self.waking = {}    # wake? id → this connection’s waiting worker
         self.machine_sent = {}    # project id → the `machine` body last posted on this stream
         self.next_checkouts = 0.0
         self.own = sminos.machine_project_id(cred["org"], cred["machine"])  # always held: its strays are its members
@@ -1080,7 +1125,7 @@ class Link:
                          "events": self.on_events, "resend": self.on_resend, "refused": self.on_refused,
                          "part": self.on_part, "subscribe": self.on_subscribe, "unsubscribe": self.on_unsubscribe,
                          "rows": self.on_rows, "diff": self.on_diff, "output": self.on_output, "read": self.on_read,
-                         "rpc": self.on_rpc,
+                         "rpc": self.on_rpc, "wake": self.on_wake,
                          "rpc-ack": self.on_rpc_ack, "org": self.on_org,
                          # The endpoint's own (RL10, O10 Interfaces §D): its policy, its revocations, its ask
                          # for the machine's old desk key, a device's query and tombstone, the verdicts on words
@@ -1729,6 +1774,11 @@ class Link:
 
     def on_rpc(self, frame, _stream):
         self.rpcs.receive(frame.get("rpc"), Here(self), self.received)
+
+    def on_wake(self, frame, _stream):
+        key = frame.get("id")
+        if isinstance(key, str) and key in self.waking:
+            self.waking.pop(key)(frame.get("allow") is True)
 
     def on_rpc_ack(self, frame, _stream):
         self.rpcs.ack(frame)

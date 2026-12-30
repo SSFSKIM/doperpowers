@@ -187,6 +187,49 @@ class Wakers(Engine):
 # ------------------------------------------------------------ a thread its human opened, by direct call
 
 
+class Press(Wakers):
+    """RW10 G8: a person's press starts without a message under the thread's lock."""
+
+    def start(self, sid, resume=False):
+        import sminos_rpc
+        return sminos_rpc.start_terminal(self.p.id, sid, resume)
+
+    def test_press_checks_why_before_launching(self):
+        tid, sid = self.human_thread()
+        self.assertEqual(self.start(sid), {"step": "undelivered", "why": "ended-unexplained"})
+        self.row(sid, {"state": "stopped", "detail": "stopped", "lastTerminalAt": 123})
+        self.assertEqual(self.start(sid), {"step": "undelivered", "why": "stopped"})
+        self.edit(tid, launch={"cwd": os.path.join(self.home, "missing")})
+        self.assertEqual(self.start(sid, True)["why"], "cwd")
+        self.edit(tid, launch={"cwd": self.root})
+        self.row(sid, {"respawnFlags": ["--permission-mode", "plan"]})
+        self.assertEqual(self.start(sid, True)["why"], "mode")
+        os.unlink(wake.transcript_file(sid))
+        self.assertEqual(self.start(sid, True)["why"], "transcript")
+        self.assertFalse(self.resumes(sid))
+
+    def test_press_failure_is_the_machines_sentence_and_no_words_are_left_for_later(self):
+        tid, sid = self.human_thread()
+        self.switch("barrier")
+        with mock.patch.dict(os.environ, {"SMINOS_LAUNCH_TIMEOUT": "1"}):
+            refused = self.start(sid, True)
+        self.assertEqual(refused["why"], "start-failed")
+        self.assertIn("timed out", refused["said"])
+        self.assertNotIn(self.home, refused["said"])
+        self.assertFalse([e for e in self.log() if e.get("to")])
+
+    def test_press_halt_and_a_crash_are_not_a_persons_stop(self):
+        from sminos_press import stopped
+        seat = self.seat()
+        sid = seat["current"]
+        self.assertIsNone(stopped(threads.thread_of(sid), sid))
+        self.assertTrue(self.wake(sid).live)
+        self.assertEqual(self.cli("halt", "@w")[0], 0)
+        self.assertIsNone(stopped(threads.thread_of(sid), sid))
+        self.row(sid, {"state": "stopped", "detail": "stopped", "lastTerminalAt": 234})
+        self.assertEqual(stopped(threads.thread_of(sid), sid), "stopped")
+
+
 class Human(Wakers):
     def test_a_first_wake_runs_with_its_last_turns_flags_where_its_human_opened_it_and_keeps_its_name(self):
         tid, sid = self.human_thread()

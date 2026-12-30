@@ -14,6 +14,16 @@ const said = (outcome: Parameters<typeof formatSpawnOutcome>[0]) => {
 }
 
 describe('spawnView', () => {
+  test('a reachable remote start closes with the exact machine and session, without changing the row', () => {
+    const start = { outcome: 'started', machine: 'mini', machineRef: 'ref_macb_00000000000001',
+      session: '433aa504-c462-46ef-b40a-574b4c0d5fbb', short: '433aa504', address: '@alpha/433aa504', alias: 'helper' }
+    const hint = '\n[sminos: started ref_macb_00000000000001/433aa504-c462-46ef-b40a-574b4c0d5fbb]'
+    expect(said(start).endsWith(hint)).toBe(true)
+    expect(row(said(start)).status).toBe('started [433aa504]')
+    expect(said({ ...start, address: '' }).includes(hint)).toBe(false)
+    expect(said({ ...start, machineRef: undefined }).includes(hint)).toBe(false)
+  })
+
   test('the thread, its model and effort, and its machine; what the call left out is said as it runs', () => {
     expect(row(undefined, { isRunning: true })).toEqual({
       state: 'running',

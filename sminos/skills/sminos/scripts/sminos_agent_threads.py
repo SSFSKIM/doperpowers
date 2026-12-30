@@ -41,6 +41,7 @@ import sminos
 
 STORE = "spawns"
 REQUEST_RE = re.compile(r"[0-9a-f]{16}")
+DIRECT_RE = re.compile(r"op-[a-zA-Z0-9_-]{16,128}")
 SPAWN_MARK = sminos.SPAWN_MARK
 WITHIN = 5.0                  # default --within wait in seconds
 ACK_GRACE_S = 15.0            # seconds before unacknowledged pending-ack falls back to SPAWN_MARK message
@@ -48,7 +49,7 @@ KEPT = 7 * 86400              # settled records pruned after 7 days
 LOCK_FD = 3                   # inherited lock fd for worker
 STARTED, ACCEPTED, REFUSED, UNKNOWN = "started", "accepted", "refused", "unknown"
 LOOK = ("before trying again, look: AgentRegistry (or `sminos list`) shows whether %(alias)s runs; nothing retries it")
-LOOK_ON = ('before trying again, check AgentRegistry({ scope: "org" }) for %(alias)s on %(vm)s; nothing retries it')
+LOOK_ON = 'AgentRegistry({ scope: "org" }) lists threads, not the outcome of this request'
 LS_TIMEOUT = 60
 
 
@@ -720,21 +721,87 @@ class Tee(io.StringIO):
         return super().write(text)
 
 
-def recover_launch(rec):
-    """A request with a durable dispatch identity can only be queried, never sent again."""
+def dispatched(rec, identity):
+    # Older workers unpack peer_op as keyword arguments. Keep its three-field shape.
+    op = dict(identity)
+    source = op.pop("source_ref")
+    return dict(rec, source_ref=source, peer_op=op)
+
+
+def direct_peer(name, args, project, session, identity, timeout):
+    """The same journal and lock as SpawnThread, but no worker, prompt, ack or delivery.
+    A separate name keeps older sweepers from taking a stop for a dead spawn worker."""
+    peer = sminos.sibling_module("sminos_peer")
+    rid = "op-" + identity["op_id"]
+    if not DIRECT_RE.fullmatch(rid):
+        sminos.die("invalid peer operation id", 1)
+    lock = hold(rid, "lock")
+    if lock is None:
+        sminos.die("peer operation is already in progress", 1)
+    try:
+        if os.path.exists(path_of(rid)):
+            sminos.die("operation already dispatched: sminos peer-result " + identity["op_id"], 1)
+        rec = dispatched(dict(id=rid, created=time.time(), session=session, answer="call",
+                              alias=args.get("alias", ""), project=project), identity)
+        if name == "peer.stop":
+            rec["stop"] = dict(session=args["session"], thread=args["thread"], project=project,
+                               action="purge" if args.get("purge") else args["mode"])
+        write(rec)
+        answer = checked_answer(rec, peer._dispatch(name, args, project, session, identity, timeout))
+        settle(rid, peer_outcome(rec, *answer))
+        return answer
+    finally:
+        os.close(lock)
+
+
+def checked_answer(rec, answer):
+    ok, _, value = answer
+    if not ok:
+        return answer
+    stop = rec.get("stop")
+    if stop:
+        purge = stop["action"] == "purge"
+        if (value.get("mode") != ("retire" if purge else stop["action"]) or value.get("purged") is not purge
+                or any(value.get(k) != stop[k] for k in ("session", "thread"))):
+            return False, UNKNOWN, "the answer does not match the requested stop"
+    elif not (isinstance(value.get("project"), dict) and value["project"].get("id")
+              and all(isinstance(value.get(k), str) for k in ("alias", "session", "machine", "cwd"))
+              and sminos.UUID_RE.fullmatch(value["session"])):
+        return False, UNKNOWN, "the answer does not identify a spawned session"
+    return answer
+
+
+def peer_outcome(rec, ok, code, value):
     peer = sminos.sibling_module("sminos_peer")
     identity = rec["peer_op"]
-    kind, value, *rest = peer.recover_peer_op(**identity)
-    if kind == "done":
-        ok, code, value = peer._extract_outcome(value)
-        if ok:
-            return remote_started(rec, value)
-        kind = "unknown" if code in ("unknown", "interrupted") else "refused"
-    if kind in ("refused", "not-executed"):
-        return {"outcome": REFUSED, "reason": rest[0] if rest else value}
+    if ok:
+        if rec.get("stop"):
+            return {"outcome": "stopped"}
+        return remote_started(rec, value)
+    if code not in ("unknown", "interrupted"):
+        return {"outcome": REFUSED, "reason": value}
     words = peer.unknown_words(identity["op_id"], identity["target_ref"], value)
-    return {"outcome": UNKNOWN, "reason": words,
-            "where": LOOK_ON % {"vm": rec.get("host") or identity["target_ref"], "alias": rec["alias"]}}
+    return {"outcome": UNKNOWN, "reason": words, "where": LOOK_ON}
+
+
+def source_of(rec, local):
+    # A pre-upgrade SpawnThread pinned only the target. If this machine enrolled since,
+    # absence in the new sender's ledger could never prove that the old sender's op did not run.
+    if rec.get("source_ref"):
+        return rec["source_ref"]
+    enrolled = sminos._ts_epoch(local.get("enrolled"))
+    created = sminos._ts_epoch(rec["peer_op"].get("op_created"))
+    return local.get("ref") if enrolled is not None and created is not None and enrolled <= created else None
+
+
+def recover_launch(rec, *, wait=True):
+    """A request with a durable dispatch identity can only be queried, never sent again."""
+    peer = sminos.sibling_module("sminos_peer")
+    source = source_of(rec, sminos.sibling_module("sminos_rl10").cutover() or {})
+    if not source:
+        return peer_outcome(rec, False, UNKNOWN, "the sending machine cannot be verified")
+    answer = peer.recover_result(dict(rec["peer_op"], source_ref=source), rec["session"], wait=wait)
+    return peer_outcome(rec, *checked_answer(rec, answer))
 
 
 def launch_on(rec):
@@ -746,7 +813,7 @@ def launch_on(rec):
             current = read(rec["id"])
             if not current or current.get("outcome") or current.get("peer_op"):
                 raise RuntimeError("spawn request is absent, settled or already dispatched")
-            write(dict(current, peer_op=identity))
+            write(dispatched(current, identity))
 
     peer = sminos.sibling_module("sminos_peer")
     implicit_channel = None
@@ -772,18 +839,17 @@ def launch_on(rec):
         sys.stderr.write("%s: %s\n" % (type(e).__name__, e))
         track.setdefault("said", "the spawn failed: %s: %s" % (type(e).__name__, e))
         if track.get("reaching"):
-            return recover_launch(dict(rec, peer_op={k: track[k] for k in ("op_id", "op_created", "target_ref")}))
+            return recover_launch(read(rec["id"]))
         code = 1
-    vm = track.get("reaching") or rec["on"]
     words = track.get("said") or peer.said_last(err.getvalue())[1] or "it ended with exit %s" % code
     if track.get("spawned") is not None and code in (0, None):
-        return remote_started(rec, track["spawned"])
+        return remote_started(rec, track["spawned"], track.get("target_ref"))
     if track.get("unknown"):
-        return {"outcome": UNKNOWN, "reason": words, "where": LOOK_ON % {"vm": vm, "alias": rec["alias"]}}
+        return {"outcome": UNKNOWN, "reason": words, "where": LOOK_ON}
     return {"outcome": REFUSED, "reason": words}
 
 
-def remote_started(rec, d):
+def remote_started(rec, d, target_ref=None):
     pid, short, machine = d["project"]["id"], d["session"][:8], d["machine"]
     notes, out = [], {}
     placed_names = placement_summary(d.get("channels"), notes)
@@ -811,6 +877,8 @@ def remote_started(rec, d):
         "cwd": d["cwd"],
         "worktree": rec.get("worktree") or "",
         "machine": machine,
+        "machineRef": target_ref or (rec.get("peer_op") or {}).get("target_ref"),
+        "thread": d.get("seat"),
         **({"channels": placed_names} if placed_names else {}),
         **({"unreachable": out["unreachable"]} if "unreachable" in out else {}),
         **({"note": "; ".join(notes)} if notes else {}),
@@ -823,11 +891,64 @@ def unknown_outcome(rec, reason):
 
 def settle(rid, outcome):
     def put(r):
-        if r.get("outcome") is None:
+        if r.get("outcome") is None or (r.get("peer_op") and r["outcome"]["outcome"] == UNKNOWN
+                                       and outcome["outcome"] != UNKNOWN):
             r["outcome"] = outcome
             r["settled"] = time.time()
         r.pop("task", None)
     update(rid, put)
+
+
+def cmd_peer_result(a):
+    """List this sender's own dispatches. Only a named one asks the target.
+    A reader never races a live send to a tombstone or redelivers an earlier notice."""
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    local = sminos.sibling_module("sminos_rl10").cutover() or {}
+    rows = []
+    ids = ([a.op.removeprefix("thread-"), "op-" + a.op] if a.op else
+           [n[:-5] for n in os.listdir(store()) if n.endswith(".json")])
+    for rid in ids:
+        if not (REQUEST_RE.fullmatch(rid) or DIRECT_RE.fullmatch(rid)):
+            continue
+        rec = read(rid)
+        if not rec or rec.get("session") != session or not local.get("ref"):
+            continue
+        op = rec.get("peer_op")
+        if not op or (a.op and op["op_id"] != a.op) or source_of(rec, local) != local["ref"]:
+            continue
+        if a.op and (rec.get("outcome") or {}).get("outcome") in (None, UNKNOWN):
+            rec = refresh_peer(rid, rec)
+        rows.append({"id": op["op_id"], "created": op["op_created"], "targetRef": op["target_ref"],
+                     "action": "spawn", "alias": rec.get("alias", ""), "outcome": UNKNOWN,
+                     **rec.get("stop", {}), **(rec.get("outcome") or {})})
+    rows.sort(key=lambda r: r["created"], reverse=True)
+    if a.json:
+        print(json.dumps({"v": 1, "operations": rows}))
+        return
+    if not rows:
+        print("No known result." if a.op else "No recent remote spawns or stops here.")
+    for r in rows:
+        detail = r.get("reason") or r.get("address") or r.get("unreachable")
+        print("%s %s  %s %s on %s: %s%s" % (r["created"], r["id"], r["action"],
+              r.get("alias") or r.get("session", ""), r.get("machine") or r["targetRef"], r["outcome"],
+              " — " + detail if detail else ""))
+
+
+def refresh_peer(rid, rec):
+    lock = hold(rid, "lock")
+    if lock is None:
+        return rec
+    try:
+        current = read(rid)
+        if not current or current.get("peer_op") != rec["peer_op"]:
+            return rec
+        if (current.get("outcome") or {}).get("outcome") not in (None, UNKNOWN):
+            return current   # the sender settled just before we took its lock
+        answer = recover_launch(current, wait=False)
+        settle(rid, answer)
+        return dict(current, outcome=answer)
+    finally:
+        os.close(lock)
 
 
 # ------------------------------------------------------------ outcome message delivery
@@ -836,6 +957,8 @@ def settle(rid, outcome):
 def outcome_text(rec):
     o = rec["outcome"]
     ref = "[sminos: thread request %s]" % rec["id"]
+    if o["outcome"] == STARTED and o.get("address") and o.get("machineRef"):
+        ref += "\n[sminos: started %s/%s]" % (o["machineRef"], o["session"])
     if o["outcome"] == STARTED and not o.get("address"):
         return ("sminos: the thread you started with SpawnThread runs on %s (session %s), and %s. %s%s%s"
                 % (o.get("machine") or "another machine", o["short"], o.get("unreachable") or "no address reaches it",
@@ -1099,7 +1222,7 @@ def duty(session=None):
         return
     for name in names:
         rid, _, ext = name.partition(".")
-        if ext != "json" or not REQUEST_RE.fullmatch(rid):
+        if ext != "json" or not (REQUEST_RE.fullmatch(rid) or DIRECT_RE.fullmatch(rid)):
             continue
         try:
             sweep_one(rid, session)
@@ -1110,6 +1233,11 @@ def duty(session=None):
 def sweep_one(rid, session=None):
     rec = read(rid)
     if rec is None or (session is not None and rec.get("session") != session):
+        return
+    if DIRECT_RE.fullmatch(rid):
+        # These have no delivery duty, even when the sender died before a result.
+        if time.time() - rec["created"] > KEPT and not held(rid, "lock"):
+            remove(rid)
         return
     owning = hold(rid, "lock")
     if owning is None:

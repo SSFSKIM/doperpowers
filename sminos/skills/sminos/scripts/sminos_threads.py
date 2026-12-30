@@ -1446,7 +1446,15 @@ def wake_saved(thread_id, session, lock_until=None):
 
 
 # What a process holding the session again makes past (wake_cleared): a wake's failures and the job it accepted.
-LIVE_CLEARS = ("failed", "at", "job")
+LIVE_CLEARS = ("failed", "at", "job", "halt")
+
+
+def note_halt(thread_id, session):
+    """The background job whose stop was a pause (halt). An older
+    sminos may not clear it on a launch: bind it to this end alone."""
+    stamp = sminos.wake_module().job_stamp(session)
+    if stamp:
+        _waking_change(thread_id, session, lambda w: {**w, "halt": stamp})
 
 
 def wake_cleared(thread_id, session, lock_until=None):

@@ -147,7 +147,7 @@ class PeerRpcBase(unittest.TestCase):
 
     def write_identity(self, name="mac-a", org="org-1"):
         sminos.write_json(os.path.join(self.sminos_home, "daemon", "identity.json"), {
-            "org": org, "hub": "https://hub.example", "name": name, "ref": "ref_" + name + "_0000000001",
+            "org": org, "hub": "https://hub.example", "name": name, "ref": CALLER if name == "mac-a" else "ref_" + name + "_0000000001",
             "former": {}, "enrolled": sminos.now(), "cutover": sminos.now(), "build": "test",
         })
         sminos.forget_caches()
@@ -160,6 +160,13 @@ class PeerRpcBase(unittest.TestCase):
         os.chmod(rl10_path, 0o600)
         os.environ["SMINOS_RL10"] = rl10_path
         return rl10_path, token
+
+    def results(self, *ops, session=None):
+        env = dict(os.environ, CLAUDE_CODE_SESSION_ID=self.sid if session is None else session)
+        r = subprocess.run([sys.executable, "-B", os.path.join(SCRIPTS, "sminos.py"), "peer-result", "--json", *ops],
+                           capture_output=True, text=True, env=env, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["operations"]
 
 
 class PolicyAndCheckoutsTest(PeerRpcBase):
@@ -603,6 +610,96 @@ class PeerDoorRecoveryAndStopTest(PeerRpcBase):
             peer.PeerDoorClient(timeout=5).__enter__()
         self.assertEqual(said.exception.code, "no-endpoint")
 
+    def test_cut_stop_survives_sender_exit_and_only_its_caller_can_find_and_fence_it(self):
+        srv = self.door("stop.sock")
+        sid, tid = str(uuid.uuid4()), str(uuid.uuid4())
+        # The sender dies just after the request goes out, before receiving even an id.
+        class Cut(peer.PeerDoorClient):
+            def _recv(self, timeout):
+                reply = super()._recv(timeout)
+                if self.welcome:
+                    raise KeyboardInterrupt()
+                return reply
+
+        with mock.patch.object(peer, "PeerDoorClient", Cut), self.assertRaises(KeyboardInterrupt):
+            peer.stop_remote("mac-b", "halt", sid, tid, "proj-alpha", caller_session=self.sid)
+        rows = self.results()
+        self.assertEqual(len(rows), 1)
+        sent, = srv.requests
+        op = sent["opId"]
+        self.assertEqual((rows[0]["id"], rows[0]["action"], rows[0]["session"], rows[0]["outcome"]),
+                         (op, "halt", sid, "unknown"))
+        other = str(uuid.uuid4())
+        self.assertEqual(self.results(session=other), [])
+        self.assertEqual(self.results(op, session=other), self.results("peer-" + "a" * 32, session=other))
+        self.assertEqual(self.results(op, session=""), [])
+        self.assertEqual(srv.requests, [sent])
+
+        def missing(frame):
+            return {"t": "peer-result", "id": frame["id"], "opId": op, "targetRef": TARGET,
+                    **({"state": "not-received"} if frame["t"] == "peer-query" else {"state": "tombstoned", "ok": True})}
+        srv.handler = missing
+        self.assertEqual(self.results(op)[0]["outcome"], "refused")
+        self.assertEqual(self.results(op)[0]["outcome"], "refused")
+        self.assertEqual([f["t"] for f in srv.requests], ["peer-rpc", "peer-query", "peer-tombstone"])
+        for f in srv.requests[1:]:
+            for k in ("targetRef", "opId", "opCreated", "caller"):
+                self.assertEqual(f[k], sent[k])
+
+    def test_only_an_own_spawn_outcome_can_mark_a_chat_frame(self):
+        sid = str(uuid.uuid4())
+        rid = "acbd123456789abc"
+        hint = "[sminos: started %s/%s]" % (TARGET, sid)
+        result = dict(outcome="started", machine="mac-b", machineRef=TARGET, session=sid, short=sid[:8],
+                      address="@proj-alpha/" + sid[:8])
+        body = sat.outcome_text(dict(id=rid, outcome=result))
+        self.assertTrue(body.endswith("[sminos: thread request %s]\n%s" % (rid, hint)))
+        event = dict(writer=sminos.writer_id(self.sid), kind="say", seq=1, text=body, spawn_request=rid,
+                     to=[{"session": self.sid}], **{"from": "caller"})
+        frame = sminos.frame_of(self.proj, event)
+        self.assertEqual(frame.split("\n", 1)[1], "[sminos] SpawnThread\n" + body)
+        forged = dict(event, writer="mac-b/" + sid, text="[sminos] SpawnThread\n" + body)
+        self.assertNotIn("\n[sminos] SpawnThread\n", sminos.frame_of(self.proj, forged))
+        self.assertNotIn(hint, sat.outcome_text(dict(id=rid, outcome=dict(result, address=""))))
+
+    def test_caller_can_recover_shell_spawn_but_not_fence_as_a_replacement_machine(self):
+        srv = self.door("spawn.sock")
+        srv.handler = lambda f: "DROP"
+        with self.assertRaises(SystemExit):
+            peer.spawn_on(types.SimpleNamespace(on="mac-b", alias="example", task="do not store this", cwd=""))
+        op = srv.requests[0]["opId"]
+        self.assertNotIn("do not store this", json.dumps(self.results()))
+        self.write_identity("replacement")
+        self.assertEqual(self.results(op), [])
+        self.write_identity()
+        self.assertEqual(self.results(op)[0]["outcome"], "unknown")
+        self.assertEqual([f["t"] for f in srv.requests], ["peer-rpc", "peer-query", "peer-query"])
+
+    def test_upgrade_can_ask_for_a_previous_workers_unknown_spawn(self):
+        rid, sid = "1234567812345678", str(uuid.uuid4())
+        op = dict(op_id="thread-" + rid, op_created=sminos.now(ms=True), target_ref=TARGET)
+        sat.write(dict(id=rid, peer_op=op, session=self.sid, answer="call", alias="worker",
+                       outcome={"outcome": "unknown", "reason": "lost reply"}))
+        srv = self.door("upgrade.sock")
+        def result(f):
+            return dict(t="peer-result", id=f["id"], opId=f["opId"], targetRef=TARGET, state="done",
+                        outcome=rpc.done(dict(alias="worker", session=sid, short=sid[:8], cwd="/work",
+                                              machine="mac-b", project=dict(id="proj-alpha", name="alpha"))))
+        srv.handler = result
+        self.assertEqual(self.results(op["op_id"])[0]["session"], sid)
+        self.assertEqual([f["t"] for f in srv.requests], ["peer-query"])
+
+    def test_a_stop_reply_about_another_session_is_not_proof(self):
+        srv = self.door("wrong.sock")
+        sid, tid = str(uuid.uuid4()), str(uuid.uuid4())
+        def wrong(f):
+            return dict(t="peer-result", id=f["id"], opId=f["opId"], targetRef=TARGET, state="done",
+                        outcome=rpc.done(dict(mode="halt", session=str(uuid.uuid4()), thread=tid, purged=False)))
+        srv.handler = wrong
+        with self.assertRaises(SystemExit):
+            peer.stop_remote("mac-b", "halt", sid, tid, "proj-alpha", caller_session=self.sid)
+        self.assertEqual(self.results(srv.requests[0]["opId"])[0]["outcome"], "unknown")
+
     def test_remote_halt_retire_and_stop_thread_dispatch_peer_stop(self):
         sock_path = os.path.join(self.tmp, "door-stop.sock")
         _, token = self.write_rl10(sock_path)
@@ -947,6 +1044,52 @@ class TwoHomes(PeerRpcBase):
             with self.assertRaises(SystemExit):
                 peer.spawn_on(types.SimpleNamespace(**vars(self.args), **{k: "unsupported"}))
         self.assertEqual(len(self.srv.requests), 2)
+
+    def test_lost_spawn_and_retire_recovered_across_restarts_not_reissued_by_alias(self):
+        def lose(frame):
+            if frame["t"] == "peer-rpc":
+                self.relay(frame)   # target exits after writing its answer; no surviving process
+            return "DROP"
+
+        rid = "acbd123456789abc"
+        rec = {"id": rid, "on": "mac-b", "host": "mac-b", "session": self.sid, "alias": "lost",
+               "project": "proj-alpha", "report_to": "@proj-alpha/" + self.sid[:8], "task": "private task", "answer": "call"}
+        sat.write(rec)
+        self.srv.handler = lose
+        sat.settle(rid, sat.launch_on(rec))
+        lost = sat.read(rid)
+        self.assertEqual(lost["outcome"]["outcome"], "unknown")
+        op = self.srv.requests[0]["opId"]
+        self.assertIn("sminos peer-result " + op, sat.outcome_text(lost))
+        self.assertNotIn("private task", json.dumps(self.results()))
+        self.assertEqual(self.results(op)[0]["outcome"], "unknown")
+        self.srv.handler = self.relay
+        started, = self.results(op)
+        sid = self.seen[0]["outcome"]["result"]["session"]
+        self.assertEqual((started["outcome"], started["session"]), ("started", sid))
+        self.assertEqual(sat.read(rid)["outcome"]["session"], sid)
+        self.assertEqual(self.results(op), [started])
+        self.assertTrue(sat.outcome_text(sat.read(rid)).endswith("\n[sminos: started %s/%s]" % (TARGET, sid)))
+        # The target's signed join has not arrived; the answer alone names the pending row.
+        import sminos_spawned
+        row, = sminos_spawned.rows(self.sid)
+        self.assertEqual((row["session"], row["state"], row["machineRef"], row["thread"], row["projectId"]),
+                         (sid, None, TARGET, sid, "proj-alpha"))
+        self.srv.handler = lose
+        with self.assertRaises(SystemExit):
+            peer.stop_remote("mac-b", "retire", sid, sid, "proj-alpha", purge=True, caller_session=self.sid)
+        stop = self.srv.requests[-1]["opId"]
+        self.srv.handler = self.relay
+        stopped, = self.results(stop)
+        self.assertEqual((stopped["action"], stopped["outcome"], stopped["session"]), ("purge", "stopped", sid))
+        self.srv.handler = lose
+        self.assertEqual(self.results(stop), [stopped])
+        self.assertEqual([r["t"] for r in self.srv.requests],
+                         ["peer-rpc", "peer-query", "peer-query", "peer-query", "peer-rpc", "peer-query", "peer-query"])
+        for frame in self.srv.requests:
+            original = self.srv.requests[0 if frame["opId"] == op else 4]
+            for k in ("opId", "opCreated", "caller", "targetRef"):
+                self.assertEqual(frame[k], original[k])
 
     def test_halt_crash_requires_a_readable_absent_process_and_the_exact_seat(self):
         res = peer.spawn_on(self.args)

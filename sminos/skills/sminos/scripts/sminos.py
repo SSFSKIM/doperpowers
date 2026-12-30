@@ -180,6 +180,8 @@ shared log, optional lead, and machine pool.
                    # identify the session behind a commit, PR, tag, or thread name
     sminos fate     [<project>/<ref>] [--json]            # how far a message of this session is known to have
                    come, for each recipient; with no ref, those of the last day not in a conversation yet
+    sminos peer-result [<op-id>] [--json]                 # recent remote spawns and stops of this caller;
+                   with an id, ask what happened without repeating the operation
     sminos projects [--all]                               # every project known here
     sminos machines                                       # every machine enrolled in the org
     sminos chart    [project] [--stopped] [--all] [--width N]
@@ -11366,8 +11368,18 @@ def frame_of(project, e, words=None):
     label = sender_labels(project)(e)
     if e.get("from_project") and is_channel_id(project.id):
         label = " (not in %s)%s" % (project.name, label)
-    return compose_chat_frame(project.name, event_ref(e), sender,
-                              target_label(e) if broadcast(e) else "@you", str(e.get("text") or ""), label)
+    text = str(e.get("text") or "")
+    frame = compose_chat_frame(project.name, event_ref(e), sender,
+                               target_label(e) if broadcast(e) else "@you", text, label)
+    if e.get(SPAWN_MARK) and "\n[sminos: started " in text:
+        # MAWS recognizes a late SpawnThread result only in its own reserved envelope. Add this
+        # *after* sender_text escapes all [sminos] lines a peer can supply, including in this event.
+        sid = writer_session(e["writer"])
+        to = e.get("to")
+        if (sid and writer_base(e["writer"]) == writer_id(sid) and isinstance(to, list)
+                and len(to) == 1 and isinstance(to[0], dict) and to[0].get("session") == sid):
+            return frame.replace("\n", "\n[sminos] SpawnThread\n", 1)
+    return frame
 
 
 def push_event(project, member, session, e, words=None, owing=None, looked=None):
@@ -20641,6 +20653,7 @@ class WakeResult(NamedTuple):
     live: bool
     why: str = ""
     short: str = ""
+    said: str = ""   # a failed start's own sentence, as redacted for daemon.log
 
 
 # The engine's three notes of a copy (E14), each a line of its own, read whole: the session it names and the copy's
@@ -21176,7 +21189,7 @@ def _wake_failed(tid, session, line_id, what, job=None):
         # Once, at the fifth failure in a row (§4): its machine goes on trying, up to an hour apart.
         daemon_log("the wake of thread %s (session %s) has failed %d times in a row, the last: %s; it is tried again "
                    "up to an hour apart until it wakes or the thread ends" % (tid, session[:8], WAKE_SAID_AT, what))
-    return WakeResult(False, "failed")
+    return WakeResult(False, "failed", said=what)
 
 
 WAKE_SAID_AT = 5   # the failure in a row at which daemon.log names the thread (§4)
@@ -22253,6 +22266,9 @@ def _halt_pinned(seat, resolved_sid, force=False, expected_thread=None, guard=No
             die("halt %s: asked to stop, but running jobs could not be read afterward to confirm it stopped" % ref, 1)
         if held_after:
             die("halt %s: process still runs after stop request" % ref, 1)
+        # Halt, from any caller, promises a pause. Distinguish this job's
+        # stop from a later one the person asked for outside sminos.
+        threads.note_halt(rec["thread"], resolved_sid)
     finally:
         lock.release()
     print("halted %s: its process is down; its next message wakes it" % ref)
@@ -27384,6 +27400,11 @@ def build_parser():
     ft.add_argument("--json", action="store_true")
     ft.set_defaults(fn=lambda a: fate_module().cmd_fate(a))
 
+    pr = sub.add_parser("peer-result", add_help=False)
+    pr.add_argument("op", nargs="?", default="")
+    pr.add_argument("--json", action="store_true")
+    pr.set_defaults(fn=lambda a: sibling_module("sminos_agent_threads").cmd_peer_result(a))
+
     pjs = sub.add_parser("projects", add_help=False)
     pjs.add_argument("--all", action="store_true")
     pjs.set_defaults(fn=cmd_projects)
@@ -27598,8 +27619,8 @@ def main(argv=None):
         # so no migration rewrites a record or takes the registry's lock.
         cmd_rpc_query(a)
         return
-    if a.cmd == "fate":
-        # What became of a message: the log and what is kept beside it, read as they are.
+    if a.cmd in ("fate", "peer-result"):
+        # Asking about an earlier operation needs no migration or registry lock.
         a.fn(a)
         return
     if a.cmd == "owed":
