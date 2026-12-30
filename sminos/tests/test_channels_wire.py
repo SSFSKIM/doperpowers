@@ -2586,6 +2586,13 @@ class WireSameAsBase(unittest.TestCase):
                          "the person's words asked, and the unanswered one asked again")
         self.assertEqual({k: len(v) for k, v in mine["inboxes"].items()}, {"ann": 1, "bee": 1})
         theirs = self.scene(base)
+        # RW10 G9 adds one machine RPC independently of channels. Expect that exact addition to
+        # the pinned desk, still comparing every other capability and every channel frame.
+        for frame in theirs["frames"]:
+            message = frame.get("message", {})
+            if frame.get("t") == "session" and message.get("kind") == "machine":
+                names = message["body"]["desk"]["rpcs"]
+                names.insert(names.index("send") + 1, "dismiss")
         # The base gives a Bash command; compare the same destination using today's reply line.
         for messages in theirs["inboxes"].values():
             for i, message in enumerate(messages):
