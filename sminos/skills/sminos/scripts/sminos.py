@@ -13142,6 +13142,15 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             if why == "lane":
                 nudge_daemon()   # the daemon lists it for MAWS (sminos_release)
             return
+        if mine and mine[0].startswith("failed"):
+            # A failed push is only an attempt until _conclude gives up. A retry may even have
+            # succeeded between the pass releasing the delivery lock and this look.
+            if e["seq"] > _delivery(record(), writer)["settled"]:
+                say_line(dest, r, label, "recorded: it could not be pushed just now, and the daemon delivers it when it can")
+                return
+            if (fate_module().noted(dest, session, writer, e["seq"]) or {}).get("step") in ("handed", "entered"):
+                say_line(dest, r, label, "sent (%s)" % DELIVERED_ELSEWHERE)
+                return
         if mine:
             woken = {"woken": "sent (woken)", "woken?": "sent? (woken)"}   # §5: a live push's words, woken
             said = woken.get(mine[0], mine[0])
@@ -13176,8 +13185,11 @@ def deliver_say(dest, e, writer, recipients, name=lambda r: r["alias"], rows=Non
             return
         # Use the LAST outcome for this writer: deliver_next processes ascending seqs and stops at the blocker.
         held = next((o_ for ev, o_ in reversed(result["outcomes"]) if ev["writer"] == writer), "")
+        if held.startswith("failed"):
+            say_line(dest, r, label, "recorded: the daemon delivers it after retrying an earlier message")
+            return
         failed = unreadable_delivery or member is None or bool(
-            held and (held.startswith(("failed", "refused")) or held.endswith("?") or "read-only" in held))
+            held and (held.startswith("refused") or held.endswith("?") or "read-only" in held))
         say_line(dest, r, label, "pending%s" % (" behind an earlier undelivered message (%s)" % held if held else ""),
                  failed=failed)
         if failures_out is not None and failed:

@@ -38,7 +38,7 @@ if sys.platform == "darwin" and os.path.isdir("/tmp"):
 
 from test_threads import SCRIPTS, sminos  # noqa: E402
 from test_threads_stopped import wait_for  # noqa: E402
-from test_loop import Daemon  # noqa: E402
+from test_loop import BIG, Daemon  # noqa: E402
 import sminos_executor as X  # noqa: E402
 import test_tasks  # noqa: E402
 import test_threads  # noqa: E402
@@ -332,6 +332,36 @@ class SayTest(Thin):
 
 
 class FallbackTest(Thin):
+
+    def test_a_retryable_inbox_failure_is_still_owed(self):
+        a, _ = self.opened("alpha", inbox=True)
+        b, proc = self.opened("beta", inbox=True)
+        self.refusing(b, proc)
+        code, out, err = self.run_cli("say", "--json", "--to", "@beta", "--", "-", sid=a, stdin="retry " + BIG)
+        self.assertEqual(self.attempts_of(b, sminos.writer_id(a)), 1, (out, err))
+        later = self.run_cli("say", "--json", "--to", "@beta", "afterwards", sid=a)
+        self.answering(b, proc)
+        self.start_daemon()
+        self.assertTrue(wait_for(lambda: self.received(b, "afterwards"), 15), self.daemon_log())
+        self.assertEqual(sum("retry " in frame for frame in self.inbox(b)), 1)
+        for rc, said, errors in [(code, out, err), later]:
+            with self.subTest(said=said):
+                self.assertEqual(rc, 0, (said, errors))
+                recipient, = json.loads(said)["recipients"]
+                self.assertFalse(recipient["failed"])
+                self.assertRegex(recipient["status"], r"^recorded: .*the daemon delivers it")
+
+    def test_a_given_up_inbox_failure_is_final(self):
+        a, _ = self.opened("alpha", inbox=True)
+        b, proc = self.opened("beta", inbox=True)
+        self.refusing(b, proc)
+        with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 1), mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=a):
+            code, out = self.cli("say", "--json", "--to", "@beta", "give up " + BIG)
+        self.assertEqual(code, sminos.EXIT_PARTIAL, out)
+        recipient, = json.loads(out)["recipients"]
+        self.assertTrue(recipient["failed"])
+        self.assertTrue(recipient["status"].startswith("failed:"))
+        self.assertFalse(self.owed_to(b))
 
     def test_no_daemon_is_today_s_path_whole(self):
         a, _ = self.opened("alpha", inbox=True)
