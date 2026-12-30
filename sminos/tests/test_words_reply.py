@@ -466,6 +466,26 @@ class NeverTwice(Rig):
         self.assertEqual(len(self.inbox(sid)), 1, "the same attempt is never written again")
         return sid, proc, r
 
+    def test_a_pointer_never_written_goes_once_the_session_was_looked_at_and_holds_no_later_reply(self):
+        sid, proc = self.maws()
+        self.gate(proc, sid)
+        r = self.reply(sid, "under a receipt")
+        self.deliver(r, "words")
+        rid = self.receipt(r)["id"]
+        self.assertTrue(hd.release([{"id": rid, "attempt": 1, "present": True}], proc.pid, "launch-1", sid)["ok"])
+        with mock.patch.object(sminos, "send_frame", side_effect=Killed()), self.assertRaises(Killed):
+            self.deliver(r, "words")
+        self.assertIn("open", self.receipt(r)["attempt"])
+        for _ in range(2):
+            self.deliver(r, None)
+        self.assertFalse(sminos.reply_askable(self.stored(r)), "whether it was written is not known yet")
+        with mock.patch.multiple(sminos.sibling_module("sminos_arrival"), RESTS=-1.0, QUIET=-1.0, WATCHED=-1.0), \
+                mock.patch.object(hd, "_held_since", return_value=(False, True)):
+            self.deliver(r, None)
+        self.assertTrue(sminos.reply_askable(self.stored(r)))
+        self.assertEqual(self.deliver(r, "words"), sminos.HOLDER_AWAITING)
+        self.assertEqual(len(self.inbox(sid)), 2, "the text once, and its pointer once")
+
     def test_under_a_receipt_cut_before_the_push_is_noted_it_settles_at_its_admission(self):
         sid, proc, r = self.cut_under_a_receipt()
         self.admit(r, proc.pid)
