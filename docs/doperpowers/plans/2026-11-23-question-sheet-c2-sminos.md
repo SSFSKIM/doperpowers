@@ -1281,8 +1281,9 @@ characters.
 - A composer, the step's or MAWS's for its steer, makes a recipient's
   next envelope from what is pending for that recipient, batch by batch
   (an outcome with no `batch` is a batch of one). Batches that hold an
-  outcome that wakes (I9) come first, in the order accepted; then the
-  others, in the order accepted.
+  waking answer (I9) come first, in a terminal fresh ones ahead of
+  those owed across a stop; then dismissals alone. Within each group
+  they keep the order accepted.
   1. Batches join whole, every text in full in the prose, while the
      envelope stays within both limits; the first that would pass one
      ends the envelope.
@@ -1293,7 +1294,7 @@ characters.
      earlier), until it fits. An envelope that came to this takes no
      second batch.
   3. If it still does not fit, the envelope takes that batch's outcomes
-     in order while they fit. The rest stay pending and are packed later
+     in order, answers before dismissals, while they fit. The rest stay pending and are packed later
      like anything else pending.
   `more` is true when anything stays pending for that recipient after
   the packing. Nothing about a packing is recorded: the next envelope is
@@ -1624,7 +1625,7 @@ conversation's envelope, the notices and a context; a stored row of a
 route's kind lands its keys; a start searches the transcript; the step
 composes the main conversation's envelope (`ready`), with the batches that
 hold an answer first and a cut batch's answers before its dismissals (the
-terminal's order stays the wakers first). It drains, sends to running
+terminal also gives fresh answers priority among answers). It drains, sends to running
 subagents, and submits no prompt of its own: a plugin's prompt carries no
 context, and MAWS's Stop does not withdraw it. For a turn, MAWS writes its
 ring when the session is idle and an answer is owed: a prompt of origin

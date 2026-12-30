@@ -628,6 +628,8 @@ class SheetAnswers(DaemonRun, test_wake_seat.Wakers):
         self.put(sid, n=2)
         self.daemon.sheet_pass(nudged=True)
         self.assertEqual(len(self.resumes(sid)), 2, self.daemon_log())
+        self.assertIsNone(sminos.wake_line_for(self.record(sid), sid),
+                          "the next unrelated message must not claim it woke the session")
 
     def test_no_wake_for_a_dismissal_or_a_retracted_answer(self):
         _, sid = self.human_thread()

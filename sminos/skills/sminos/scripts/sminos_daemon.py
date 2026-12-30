@@ -1545,6 +1545,12 @@ def _wake_sheet(sheet, storage, sid, owed):
         transcript = sminos.transcript_now(sid)
         if not transcript or sheet.moved_to(transcript) is not None:
             raise sminos.PassLost()
+        # W4 wrote this launch's line under the wake lock. The sheet delivers its own envelope, so there is
+        # no push to take that line: don't tell a later message's recipient it was woken by that message.
+        threads, tid = sminos.threads_module(), thread["thread"]
+        line = threads.waking(threads.get(tid), sid).get("line")
+        if line and not threads.wake_line_sent(tid, sid, line["id"]):
+            raise sminos.PassLost()
         with sheet.Lock(storage):
             keeper, keys = sheet.owed_answers(storage)
             if keeper != sid or not keys or sheet.storage_of(sid) != storage:
