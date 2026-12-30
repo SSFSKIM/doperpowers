@@ -57,7 +57,7 @@ STUCK_S (tell).
 `pushed` with `sent?`, which every copy obeys. Whoever died between the mark and the settlement left the event owed, and
 a hand-over again would give the conversation a second copy where the first was written. So the next pass asks `cut_off`
 first: it settles one that is in the conversation, or whose write was noted; one that was never written goes again, on a
-loss's evidence, once no process runs the session, or once the session is idle QUIET later with all of its transcript
+loss's evidence with the transcript read to its end, once no process runs the session, or once the session is idle QUIET later with all of its transcript
 read and this process looking since WATCHED (`never`; the last guards a machine that slept with the message on its
 way); until then it is held. With no entry to look with (the check off, no daemon at
 the push, an older copy's pass) the mark settles it as uncertain, and nothing sends it again.
@@ -161,14 +161,14 @@ def load(session):
     return out
 
 
-def _save(session, led):
+def _save(session, led, durable=False):
     """Written while anything in it waits, else removed."""
     now = time.time()
     led["pace"] = [_paced(led, now), now] if _paced(led, now) else None
     if led["sent"] or led["held"] or led["again"] or led["told"] or led["pace"] or led["came"] or _full(led):
         # `full`, and `in` in the entries: what a copy of 1.143 to 1.145.0, which a session keeps until it is restarted,
         # holds its own pushes back by.
-        S.write_json(_path(session), dict(led, full=now if _full(led) else 0.0))
+        S.write_json(_path(session), dict(led, full=now if _full(led) else 0.0), durable=durable)
     else:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(_path(session))
@@ -456,7 +456,7 @@ def refusal(led, peer, now, mine=None):
 class Handover:
     """`with Handover(...) as h: h.ack = send_frame(...)`: a peer frame's write to an inbox, held back
     (Unread) or noted in the session's ledger. Under the ledger's lock, so pushes to one session are handed over one
-    after the other. Nothing of its own that fails stops a push."""
+    after the other. Nothing of its own that fails stops a push, but for a mark that cannot be kept."""
 
     def __init__(self, session, peer, project, events, text, thread=None, sender="", home=None):
         self.home = home   # the project whose delivery record holds the events; None: none to mark
@@ -501,25 +501,26 @@ class Handover:
         return self
 
     def bound(self, peer):
-        """The peer to write to: bound to its session afresh where this waited or read (S.bound_peer), since a
-        `/clear` meanwhile gives the same pid and socket to another session."""
-        if self.led is not None:
-            peer = self.peer = S.bound_peer(peer, self.session)
+        """The peer to write to: marked, then bound to its session afresh where this waited, read or wrote
+        (S.bound_peer), since a `/clear` meanwhile gives the same pid and socket to another session."""
         self.t0 = time.time()
         self.mark()
+        if self.led is not None or self.marked:
+            peer = self.peer = S.bound_peer(peer, self.session)
         return peer
 
     def mark(self):
-        """That this hand-over is about to be made, kept before the write: the ledger's entry, then the delivery
-        record's mark, durably (a batch's first event holds the rest of it back). A push that cannot be marked is not
-        made: interrupted, it would be made twice."""
+        """That this hand-over is about to be made, kept before the write, both durably: the ledger's entry, then the
+        delivery record's mark (a batch's first event holds the rest of it back). In that order, since the mark with
+        no entry reads as a push that nothing can look for. One that cannot be marked is not made: interrupted, it
+        would be made twice, or taken for made."""
         if not self.watched or self.home is None:
             return
         try:
             if self.led is not None:
                 self.note(done=False)
-        except Exception as e:  # noqa: BLE001 — the mark below still stops a second copy
-            S.daemon_log("arrival: a push to %s could not be opened: %r" % (self.session, e))
+        except Exception as err:  # noqa: BLE001
+            raise S.SendFailed("before", "its hand-over could not be noted: %r" % (err,)) from None
         e = self.events[0]
         try:
             S.delivered_handoff(self.home, self.thread or self.session, S.position(e), e["seq"])
@@ -530,14 +531,14 @@ class Handover:
         self.marked = True
 
     def unmark(self):
-        """Nothing was written: owed as it was."""
+        """Nothing was written: owed as it was. The mark goes first: alone, it would settle a message nobody got."""
+        if self.marked:
+            e = self.events[0]
+            S.delivered_handoff_clear(self.home, self.thread or self.session, S.position(e), e["seq"])
         if self.led is not None:
             keys = {key_of(self.pid, e) for e in self.events}
             self.led["sent"] = [x for x in self.led["sent"] if not (x["key"] in keys and "open" in x)]
             _save(self.session, self.led)
-        if self.marked:
-            e = self.events[0]
-            S.delivered_handoff_clear(self.home, self.thread or self.session, S.position(e), e["seq"])
 
     def __exit__(self, kind, err, _tb):
         try:
@@ -563,7 +564,7 @@ class Handover:
                                 "copy": (led["again"].get(key) or [0])[0] + 1, **({} if done else {"open": True})})
         if done:
             led["pace"] = [_paced(led, now) + 1, now]
-        _save(self.session, led)
+        _save(self.session, led, durable=not done)
 
 
 # ------------------------------------------------------------------ a hand-over that was cut off
@@ -580,6 +581,21 @@ def watched(session, what):
 def quiet(peer, t0, now):
     """Whether the process sits idle QUIET after a hand-over at `t0`: its queue holds nothing."""
     return _idle(peer, now) and now - t0 > QUIET
+
+
+def _stands(x, now):
+    """Whether what an entry was found lost by is acted on now: a drop's word may be taken back by rows to come."""
+    return "lost" in x and (x["lost"][1] in ("restarted", "never") or now - x["lost"][0] >= GRACE)
+
+
+def _owed(session, x):
+    """Whether an entry's event is still owed at the place it was handed over from (read with no lock)."""
+    p = S.known_project(x["project"])
+    if p is None:
+        return False
+    record = S.delivered_load(p, x.get("thread") or session)
+    slot = S._delivery(record, S.carry_slot(x["source"], x))
+    return slot["pending"] == x["seq"] or x["seq"] > max(slot["settled"], S._delivery(record, x["writer"])["settled"])
 
 
 def cut_off(project, session, e, thread=None, noted=None):
@@ -608,14 +624,14 @@ def cut_off(project, session, e, thread=None, noted=None):
             return "sent" if noted is None or x["ack"] else noted   # the write was made and noted: watched from here on
         if x.get("blind"):
             return "sent?"   # its row may stand in what was passed over
-        if "lost" not in x and not (whole and peer is None and S.absent_now(session)):
+        if not whole or not (_stands(x, time.time()) or peer is None and S.absent_now(session)):
             return "held:%s" % CUT_OFF
+        if noted is not None:   # before its evidence goes: the mark alone would settle it as uncertain
+            S.delivered_handoff_clear(project, thread or session, S.position(e), e["seq"])
         led["sent"].remove(x)
         _spend(led, x)
         _LOOKED.pop((session, key), None)
         _save(session, led)
-    if noted is not None:
-        S.delivered_handoff_clear(project, thread or session, S.position(e), e["seq"])
     S.daemon_log("arrival: the hand-over of %s (%s) to %s was interrupted before it reached the session: handed over now" % (
         S.event_ref(e), project.name, session))
     return "again"
@@ -745,6 +761,11 @@ def visit(session, now=None):
         for x in [x for x in led["sent"] if "open" in x and "lost" not in x and not x.get("blind")]:
             if watched(session, x["key"]) and whole and peer is not None and quiet(peer, x["t0"], now):
                 _prove(x, "never", now)
+        for x in [x for x in led["sent"] if "open" in x and not _owed(session, x)]:
+            # An older copy's pass found the mark alone and settled it as uncertain: nothing is sent again, and it
+            # holds nothing else back.
+            led["sent"].remove(x)
+            _spend(led, x)
         led["came"] = {k: v for k, v in led["came"].items() if now - v[0] < KEPT and not _settled(session, k, v[1])}
         led["sent"] = [x for x in led["sent"] if now - x["t1"] < KEPT]
         led["again"] = {k: v for k, v in led["again"].items() if now - v[1] < KEPT or _still_owed(session, k)}
@@ -752,9 +773,9 @@ def visit(session, now=None):
         if led["held"] and (peer is None or not refusal(led, peer, now)):
             again, led["held"] = set(led["held"]), {}
         ripe = [dict(x) for x in led["sent"]
-                if "lost" in x and "open" not in x and (x["lost"][1] == "restarted" or now - x["lost"][0] >= GRACE)] \
+                if "open" not in x and _stands(x, now)] \
             if whole and peer is not None else []
-        cut = {x["project"] for x in led["sent"] if "open" in x and "lost" in x}   # goes now (cut_off)
+        cut = {x["project"] for x in led["sent"] if "open" in x and _stands(x, now)} if whole else set()   # goes now
         waits, told = stuck(led, peer, now), led["told"]
         tells = bool(waits) and not told and held_up(led, waits, now)
         if tells:

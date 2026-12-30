@@ -161,6 +161,78 @@ class Cut(type("Rig", (test_arrival.Arrival,), OWN)):
                 self.turn()
         self.assertEqual(self.texts(), ["m"])
 
+    def test_one_it_read_is_not_given_to_its_next_process_while_its_conversation_is_half_read(self):
+        self.event("m")
+        self.killed("written")
+        with open(S.transcript_now(self.sid), "a") as f:
+            f.write(('{"type":"progress","pad":"%s"}\n' % ("x" * 1000)) * 40)
+        self.queue.take()
+        self.queue.read()
+        self.end(self.proc)
+        self.proc = self.live(sid=self.sid, inbox=True, started=int(time.time() * 1000) + 1000)[1]
+        self.busy()
+        with mock.patch.object(A, "READ_MAX", 10000):
+            for _ in range(3):
+                self.turn()
+                self.assertEqual(self.texts(), ["m"])
+        self.settle()
+        self.assertOnce(["m"])
+
+    def test_one_an_older_copy_settled_holds_nothing_back(self):
+        self.event("m")
+        self.killed("marked")
+        path = A._path(self.sid)
+        with open(path) as f:
+            kept = f.read()
+        os.unlink(path)
+        self.assertEqual([o for _, o in self.deliver()["outcomes"]], ["sent?"])
+        with open(path, "w") as f:
+            f.write(kept)
+        self.busy("idle")
+        with self.later():
+            self.settle()
+        self.event("since")
+        self.settle()
+        self.assertOnce(["since"])
+
+    def test_a_recovery_cut_off_itself_still_sends_it(self):
+        for at in ((S, "delivered_handoff_clear"), (A, "_spend")):
+            with self.subTest(at[1]):
+                self.fresh()
+                self.event("m")
+                self.busy("idle")
+                self.killed("marked")
+
+                def recover():
+                    fn = getattr(*at)
+                    setattr(*at, lambda *a, **kw: (fn(*a, **kw), os._exit(9)))
+                    with self.later():
+                        self.settle(2)
+                self.killed("settled", recover)
+                self.assertEqual(self.texts(), [])
+                with self.later():
+                    self.settle()
+                self.assertOnce(["m"])
+
+    def test_a_process_that_took_up_another_session_after_the_mark_gets_nothing(self):
+        self.event("m")
+        mark = A.Handover.mark
+
+        def cleared(h):
+            mark(h)
+            self.peer_set(self.proc, sessionId="7a000001-0000-4000-8000-0000000000aa")
+        with mock.patch.object(A.Handover, "mark", cleared):
+            self.deliver()
+        self.assertEqual((self.texts(), self.owed_to(self.sid) != []), ([], True))
+
+    def test_one_that_cannot_be_noted_is_not_made(self):
+        self.event("m")
+        with mock.patch.object(A.Handover, "note", side_effect=OSError(28, "no space")):
+            self.deliver()
+        self.assertEqual((self.texts(), self.owed_to(self.sid) != []), ([], True))
+        self.settle()
+        self.assertOnce(["m"])
+
 
 if __name__ == "__main__":
     unittest.main()
