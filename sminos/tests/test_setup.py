@@ -28,6 +28,7 @@ echo private-do-not-display >&2
 cd "$HOME" || exit 1
 case "$*" in
   print*) if test -f stale; then printf '  arguments = {\n    /gone/python\n    /old/sminos.py\n    daemon\n    run\n  }\n'; fi
+          if test -f oldhome; then printf '  environment = {\n    SMINOS_HOME => /old/home\n  }\n'; fi
           test -f running; exit ;;
   *is-active*) test -f running; exit ;;
   *NeedDaemonReload*) if test -f stale; then echo yes; else echo no; fi; exit ;;
@@ -37,8 +38,8 @@ esac
 echo "$*" >> changes
 case "$*" in
   *enable-linger*) test ! -f denied || exit 1; : > linger ;;
-  *daemon-reload*) test ! -f interrupted || exit 1 ;;
-  *enable\ --now*) : > enabled; : > running ;;
+  *daemon-reload*) test ! -f interrupted || exit 1; /bin/rm -f stale ;;
+  *enable\ --now*) test ! -f activation-fails || exit 1; : > enabled; : > running ;;
   *" stop "*) /bin/rm -f running ;;
   bootout*) /bin/rm -f running; : > busy ;;
   bootstrap*) if test -f busy; then /bin/rm busy; exit 5; fi; : > running ;;
@@ -250,10 +251,15 @@ class Setup(unittest.TestCase):
         self.call("setup", "--yes")
         (self.home / "stale").touch()
         self.changes.unlink()
+        fail = self.home / "activation-fails"
+        fail.touch()
+        self.call("setup", "--yes", ok=False)
+        self.assertFalse((self.home / "stale").exists(), "the unit has been reloaded")
+        self.assertFalse((self.home / "running").exists(), "the old daemon must not mask the interruption")
+        fail.unlink()
         self.call("setup", "--yes")
-        self.assertTrue(self.changes.exists(), "the manager still uses the old definition")
+        self.assertTrue((self.home / "running").exists())
         self.assertIn("daemon-reload", self.changes.read_text())
-        self.assertIn("restart", self.changes.read_text())
 
     def test_launchd_file_updated_but_still_running_previous_service(self):
         self.env.update(SMINOS_SERVICE="launchd")
@@ -263,6 +269,17 @@ class Setup(unittest.TestCase):
         self.changes.unlink()
         self.call("setup", "--yes")
         self.assertTrue(self.changes.exists(), "the manager still uses the old definition")
+        self.assertIn("bootout", self.changes.read_text())
+        self.assertIn("bootstrap", self.changes.read_text())
+
+    def test_launchd_running_previous_environment(self):
+        self.env.update(SMINOS_SERVICE="launchd")
+        self.responder()
+        self.call("setup", "--yes")
+        (self.home / "oldhome").touch()
+        self.changes.unlink()
+        self.call("setup", "--yes")
+        self.assertTrue(self.changes.exists(), "the loaded job still has the wrong home")
         self.assertIn("bootout", self.changes.read_text())
         self.assertIn("bootstrap", self.changes.read_text())
 

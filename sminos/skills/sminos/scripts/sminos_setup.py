@@ -204,16 +204,26 @@ def installed(path, mac, python, cli):
     return private and correct and same, env if same and env.get("PATH") else None
 
 
-def launchd_stale(info, python, cli):
-    """A manual daemon install can leave a previous program loaded.
-    Inspect only launchctl print's arguments, never display its environment."""
+def launchd_stale(info, python, cli, environment):
+    """A manual daemon install can leave an earlier job loaded. Compare
+    the job's own environment, not the default or inherited one above it."""
     if not info:
         return False
     lines = [line.strip() for line in info.splitlines()]
-    if b"arguments = {" not in lines:
-        return False
-    at = lines.index(b"arguments = {") + 1
-    return lines[at:at + 2] != [os.fsencode(python), os.fsencode(cli)]
+    if b"arguments = {" in lines:
+        at = lines.index(b"arguments = {") + 1
+        if lines[at:at + 2] != [os.fsencode(python), os.fsencode(cli)]:
+            return True
+    if environment and b"environment = {" in lines:
+        at = lines.index(b"environment = {") + 1
+        loaded = {}
+        for line in lines[at:]:
+            if line == b"}":
+                break
+            key, _, value = line.partition(b" => ")
+            loaded[key] = value
+        return any(loaded.get(os.fsencode(k)) != os.fsencode(v) for k, v in environment.items())
+    return False
 
 
 def setup(yes):
@@ -246,7 +256,7 @@ def setup(yes):
     if mac:
         info = manager("launchctl", "print", JOB)
         loaded = info is not None
-        stale = launchd_stale(info, python, cli)
+        stale = launchd_stale(info, python, cli, environment)
         enabled, linger = True, True
     else:
         loaded = manager("systemctl", "--user", "is-active", UNIT) is not None
@@ -291,7 +301,9 @@ def setup(yes):
     # mistake an old loaded definition for the newly written file.
     if start:
         os.makedirs(sminos.root(), mode=0o700, exist_ok=True)  # managers open daemon.out before exec
-    if loaded and (install or (mac and stale)):
+    # systemd forgets NeedDaemonReload as soon as daemon-reload returns,
+    # even when the old process survives it. Leave a stopped job on interruption.
+    if loaded and (install or stale):
         if mac:
             manager("launchctl", "bootout", JOB, required=True)
         else:
