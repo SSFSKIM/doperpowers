@@ -777,7 +777,7 @@ list_suites() {
   suite "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)" \
     python3 -B "$SCRIPT_DIR/test_threads_status.py"
   # M6: the thin CLI (sminos_thin, sminos_executor).
-  suite "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)" \
+  split 2 "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)" \
     python3 -B "$SCRIPT_DIR/test_thin.py"
   # Ticket #911: derive's forks when the engine stalls.
   suite "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)" \
