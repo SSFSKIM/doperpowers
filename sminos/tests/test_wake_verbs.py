@@ -176,6 +176,11 @@ class Halt(Verbs):
 
     def test_a_job_whose_latest_turn_requires_approval_is_not_stopped(self):
         tid, sid = self.running()
+
+        def replied():
+            with open(sminos.transcript_now(sid)) as f:
+                return "reply to " in f.read()
+        self.assertTrue(wait_for(replied), "its own turn is written: the one below is the latest")
         with open(sminos.transcript_now(sid), "a") as f:
             f.write(rows(prompt("plan", "plan first"), answer("claude-term")))
         sminos.forget_caches()
