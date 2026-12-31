@@ -38,4 +38,4 @@ Each is held where it names; read that before changing the behaviour.
 
 ## Tests
 
-`tests/run.sh` is the `task` gate: the CLI run as a process against `tests/standin/gh` (a `gh api` over a JSON state file, every call logged, its `hooks` playing another writer at a chosen call; its docstring) and `tests/standin/sminos`, fixtures in `tests/harness.py`, every name invented. `tests/live.sh <case>` runs against real GitHub on the private scratch repositories `TASK_LIVE_REPO` and `TASK_LIVE_REPO2` name (its header lists the cases and what each refuses), and is never part of the gate.
+`tests/run.sh` is the `task-*` gates (a share each, `TASK_PART`): the CLI run as a process against `tests/standin/gh` (a `gh api` over a JSON state file, every call logged, its `hooks` playing another writer at a chosen call; its docstring) and `tests/standin/sminos`, fixtures in `tests/harness.py`, every name invented. `tests/live.sh <case>` runs against real GitHub on the private scratch repositories `TASK_LIVE_REPO` and `TASK_LIVE_REPO2` name (its header lists the cases and what each refuses), and is never part of the gate.
