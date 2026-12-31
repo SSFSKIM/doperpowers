@@ -4,7 +4,7 @@ import { describe, expect, mock, test, tier } from 'claude-code/testing'
 
 import type { RowKind } from '../../hooks/mods/to-human'
 import { READ_KEY, REPLY_KEY } from '../../hooks/mods/inbox'
-import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, relayedText } from '../../hooks/mods/message'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, TO_HUMAN_STYLE, relayedText } from '../../hooks/mods/message'
 import { LIST_FILE_ARGS, START_WAIT_MS, editorUrl, errorsIn, fileLinks, isRead, markdownBlocks, newView, parse, placeAll, placeArgs, placesIn, PROMPT_DRAWN_MAX, failureOf, promptRow, readList, registerToHuman, reorder, runEnd, runStart, sessionPlaceArgs, sheetAnswerLine, unrequestedIn } from '../../hooks/mods/to-human'
 
 // The kit runs tests with the timer the hooks' declarations leave out.
@@ -794,6 +794,21 @@ describe('rows off the window', () => {
 
     expect(await row.find({ type: 'Text', text: 'Reading.' })).toBeDefined()
     expect(await row.find({ type: 'Button' })).toBeUndefined()
+  })
+
+  test('a session under the style folds with no message in its conversation, as after a compaction and a restart', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({ type: 'Text', children: [String((e.props as { text?: string }).text ?? e.component)] }))
+    on('config.list', () => ({
+      value: [{ key: 'outputStyle', label: 'Output style', kind: 'choice', value: TO_HUMAN_STYLE, options: ['default'], provider: { plugin: 'engine', tier: 'core' }, isLocked: false }],
+    }))
+    on('session.messages', () => ({ value: [{ role: 'assistant', text: 'Reading.', toolUses: [] }] }))
+    on('session.id', () => ({ value: 's1' }))
+    on('process.run', async () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+    const row = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId: 'r1', props: { text: 'Reading.', isFirstOfReply: true } })
+
+    expect(await row.find({ type: 'Button' })).toBeDefined()
   })
 
   test("a session whose only message is a subagent's relayed one folds from the start, that row not drawn", async ($, on) => {
