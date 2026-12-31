@@ -128,7 +128,7 @@ cleanup() {
   done
   for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   for pid in ${PIDS[@]+"${PIDS[@]}"}; do wait "$pid" 2>/dev/null || true; done
-  rm -rf "$T"
+  rm -rf "$T" || true   # a helper on its way out may still write there: no failure of the suite
 }
 trap cleanup EXIT
 

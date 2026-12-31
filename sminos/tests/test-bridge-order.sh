@@ -17,7 +17,7 @@ SMINOS="$PLUGIN_ROOT/skills/sminos/scripts/sminos"
 T="$(mktemp -d /tmp/smo.XXXXXX)"
 cleanup() {
   for _ in $(seq 1 60); do pgrep -f "bridge --session 5b000001-0000-4000-8000-000000000f" >/dev/null 2>&1 || break; sleep 0.05; done
-  rm -rf "$T"
+  rm -rf "$T" || true   # a helper on its way out may still write there: no failure of the suite
 }
 trap cleanup EXIT
 

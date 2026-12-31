@@ -646,8 +646,10 @@ def stage_relaunch():
 
 
 def stage_restart():
-    """While the endpoint is down: S1's request settled, S3 and S4 ended."""
+    """While the endpoint is down: S1's request settled, and read by the uplink, whose set after the next welcome
+    leaves it out only then; S3 and S4 ended."""
     MODS["S1"].settle("req-1")
+    wait_for(lambda: ("settled", "req-1") in REQUESTS_READ, timeout=10)
     for name in ("S3", "S4"):
         end_session(B["session:" + name])
     sminos.reconcile(P_)  # S3's `retired` stands before the uplink says its hello, whoever reconciles first
@@ -1254,6 +1256,19 @@ def record_audiences():
     mock.patch.object(audience, "keep_audience", keep).start()
 
 
+REQUESTS_READ = []   # (kind, request) of each request event a reader of the uplink's queued, in order
+
+
+def record_requests():
+    """The uplink's readers of the bridges' requests, recording what they queued."""
+    real = uplink.requests.Reader.put
+
+    def put(self, kind, data):
+        real(self, kind, data)
+        REQUESTS_READ.append((kind, data.get("request") if isinstance(data, dict) else None))
+    mock.patch.object(uplink.requests.Reader, "put", put).start()
+
+
 def audience_kept(frame, since):
     """An `audience` line is the uplink's once it takes it: the uplink
     handed this frame to keep_audience after it was written (`since`, the
@@ -1318,6 +1333,7 @@ def replay():
         mock.patch.object(sminos, name,
                           lambda msg, word=word: sminos.daemon_log("sminos: %s: %s" % (word, msg))).start()
     record_audiences()
+    record_requests()
     threading.Thread(target=lambda: box.update(kept=uplink.run_rl10(halt.is_set, halt)), daemon=True).start()
     try:
         for ci, case in enumerate(CASES):

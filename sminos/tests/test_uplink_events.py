@@ -934,6 +934,31 @@ class BlindStandalone(unittest.TestCase):
         self.assertIsInstance(again.source.p.w, sminos_projection.waiter_mod.Waiter)
 
 
+class Stop(unittest.TestCase):
+    def test_a_stop_that_comes_as_the_main_thread_takes_a_frame_is_no_deadlock(self):
+        """The main thread holds the queue's lock for a moment at each frame it takes, and the event's as it waits
+        between connections: a handler that took either there would wait for itself, and the uplink never end."""
+        for held in ("items.mutex", "halt._cond"):
+            with self.subTest(held=held):
+                code = """if True:
+                    import os, queue, signal, sys, threading, time
+                    sys.path.insert(0, %r)
+                    import sminos_uplink as uplink
+                    items, halt = queue.Queue(), threading.Event()
+                    uplink.WAKES.append(lambda: items.put(("wake",)))
+                    uplink.stop_on((signal.SIGTERM,), halt)
+                    signal.signal(signal.SIGUSR2, lambda *_: None)
+                    os.kill(os.getpid(), signal.SIGUSR2)
+                    print(halt.wait(0.3), end=" ")   # another signal is no stop
+                    with %s:
+                        os.kill(os.getpid(), signal.SIGTERM)
+                        time.sleep(0.2)
+                    print(halt.wait(10), items.get(timeout=10))
+                """ % (SCRIPTS, held)
+                got = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=30)
+                self.assertEqual((got.returncode, got.stdout), (0, "False True ('wake',)\n"), got.stderr)
+
+
 class Window(Machine):
     """item 9's upload window across a restart of `daemon run`."""
 

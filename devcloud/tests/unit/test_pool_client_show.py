@@ -39,7 +39,7 @@ class ShowTest(ClientBase):
         now = self.three()
         self.pool.windows.append({"project": "a/b", "until": now + 60, "why": "a demo", "by": "x#1"})
         code, out, err = self.client("top")
-        at = time.strftime("%H:%M", time.localtime(now + 600))
+        at = r"(?:\w{3} )?" + time.strftime("%H:%M", time.localtime(now + 600))   # the weekday too once it is tomorrow
         lines = out.splitlines()
         self.assertEqual((code, err), (0, ""))
         self.assertRegex(lines[0], r"^blue +open +9\.1/16 cores +31/63 GB +GPU 20% 5\.1/24 GB +54\.2 GB free$")
