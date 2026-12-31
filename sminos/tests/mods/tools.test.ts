@@ -108,6 +108,18 @@ function denyOf(r: { result?: string; deny?: string }): string {
 }
 
 describe('tools-schema helpers', () => {
+  // Past any of these the engine leaves the tool out of every session, and says so in the debug log alone (2.1.358).
+  test('every tool entry keeps the engine\'s limits on its texts', () => {
+    const limits = { searchHint: 256, whenToUse: 400, title: 64 } as const
+    const over = withSminosTools([]).flatMap((tool) =>
+      (Object.keys(limits) as (keyof typeof limits)[]).flatMap((key) => {
+        const text = tool[key] ?? ''
+        return text.length > limits[key] || /[\p{Cc}\p{Cf}]/u.test(text) ? [`${tool.name}.${key}: ${text.length}`] : []
+      }),
+    )
+    expect(over).toEqual([])
+  })
+
   test('withSminosTools removes ListAgents and adds all six tools without duplicates', () => {
     const base: ToolInfo[] = [
       { name: 'Bash', description: 'Run bash', mcp: false },

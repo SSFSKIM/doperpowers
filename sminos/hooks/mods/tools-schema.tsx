@@ -21,15 +21,14 @@ export const TOOLS_MARK = 'sminos_tools'
 /**
  * When SpawnThread fits, as its `whenToUse`: the engine shows it after a deferred tool's name where a session lists
  * those lines. Most list bare names (2.1.346-356), so `sminos guide`'s SpawnThread line, read at every session start,
- * says the same: change both. The description says what the tool does, and nothing of when to use it.
+ * says the same at more length: change both. Over 400 characters here, the engine leaves the whole tool out of every
+ * session, saying so in the debug log alone. The description says what the tool does, and nothing of when to use it.
  */
 export const SPAWN_THREAD_USE =
-  'For an independent task that needs no report back to you, only occasional coordination; work that should go on after ' +
-  'your task ends, run on another enrolled machine, or carry on directly with your human partner; or long-horizon work ' +
-  'that outgrows what one agent and its subagents can manage — organize a team (in a sminos channel when spanning ' +
-  'projects or scoping a roster) and coordinate with ' +
-  'peers each owning long-term responsibilities for their subsystems, briefed with clear ownership and the root objective. ' +
-  'Use subagents instead for bounded tasks with clear boundaries and contracts.'
+  'For an independent task that needs no report back, only occasional coordination; work that should go on after your ' +
+  'task ends, run on another enrolled machine, or carry on directly with your human partner; or long-horizon work that ' +
+  'outgrows one agent and its subagents: a team of peers, each owning a subsystem, briefed with clear ownership and the ' +
+  'root objective. Use subagents for bounded tasks.'
 
 export const SPAWN_THREAD_SCHEMA = {
   type: 'object',
