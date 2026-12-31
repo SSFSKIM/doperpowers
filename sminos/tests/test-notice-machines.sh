@@ -442,6 +442,7 @@ assert_equals "$(field_of "$(events_with "$PP" "lagging")" to)" "[{\"session\": 
 rl10_as mac mac
 if until_true relayed has_event "$PP" "lagging"; then pass "the lagging notice reaches mac"; else
   fail "the lagging notice reaches mac: no relay brought it within the bound"; fi
+until_true relayed got u2 "lagging" || true
 for _ in 1 2 3; do relayed run_in "$P" "$SMINOS" daemon tick; done
 assert_equals "$(received u2 | grep -cF "lagging" || :)" 1 "pushed to the job once"
 assert_equals "$(launches)" "$before" "and no process started"
