@@ -282,6 +282,8 @@ class OverTheSocket(Machine):
                 self.assertTrue(wait_for(lambda: pages and pages[-1]["done"]), pages)
             finally:
                 halt.set()
+                for wake in list(uplink.WAKES):   # as what sets it in the product does: a quiet loop sleeps on
+                    wake()
                 thread.join(30)
                 if box.get("kept") is not None:
                     box["kept"].close()

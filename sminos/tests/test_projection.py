@@ -322,12 +322,12 @@ class Engine(Home):
         """The projection's live sessions as today's reader reads them, within `timeout`."""
         def same():
             mine = P.presence_view(self.p.sessions.live())
-            return mine if mine == P.presence_view(engine_records.Records().scan()) else None
+            return (mine,) if mine == P.presence_view(engine_records.Records().scan()) else None   # none is a view too
         got = wait_for(same, timeout)
         if got is None:
             self.fail("projection %r, today %r" % (P.presence_view(self.p.sessions.live()),
                                                    P.presence_view(engine_records.Records().scan())))
-        return got
+        return got[0]
 
 
 class SessionsTest(Engine):

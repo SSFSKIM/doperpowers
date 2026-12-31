@@ -43,7 +43,7 @@ class ClaudeFetchTests(unittest.TestCase):
                 pass
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
         self.thread.start()
         self.addCleanup(self.stop_server)
         # uname is the external architecture boundary; all download and hash work is real.

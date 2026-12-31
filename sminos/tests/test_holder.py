@@ -97,8 +97,11 @@ def _kill(pid):
 def post(path, url, body, headers=None):
     c = _UnixHTTP(path)
     try:
-        c.request("POST", url, body=json.dumps(body).encode(), headers={"content-type": "application/json",
-                                                                         **(headers or {})})
+        try:
+            c.request("POST", url, body=json.dumps(body).encode(), headers={"content-type": "application/json",
+                                                                             **(headers or {})})
+        except BrokenPipeError:
+            pass   # refused by its head alone, before the body was taken: the answer is there to read
         r = c.getresponse()
         text = r.read().decode()
         return r.status, json.loads(text) if text else None

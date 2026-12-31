@@ -611,6 +611,8 @@ class Gate(Finding):
         self.assertTrue(os.path.exists(kept), "the transcript of an id the result named is not find's to remove")
 
     def test_an_interrupt_mid_wait_stops_and_reaps_the_engine_before_it_is_unmarked(self):
+        # A shell's background command, as the runner starts this file, ignores the interrupt.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
         started, seen = [], []
         real = subprocess.Popen
 

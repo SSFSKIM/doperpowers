@@ -106,8 +106,10 @@ REV_1_52=f051d4f2a28615d7b3517963aed0ac68233435fb   # sminos 1.52.0, the merge t
 REV_1_54=e678dfb711164f9925451e2a504bc3aefde845c5   # sminos 1.54.1, the merge that released it
 
 THIRD=""
+ONLY=""   # --only 1.27, 1.51, 1.52 or 1.54: that pinned copy alone, as run-sminos-tests.sh runs each side by side
 while [ $# -gt 0 ]; do
   case "$1" in
+    --only) case "${2:-}" in 1.27 | 1.51 | 1.52 | 1.54) ONLY="$2"; shift 2 ;; *) echo "FAIL --only needs 1.27, 1.51, 1.52 or 1.54"; exit 1 ;; esac ;;
     --older) [ $# -ge 2 ] || { echo "FAIL --older needs a launcher"; exit 1; }; THIRD="$2"; shift 2 ;;
     *) THIRD="$1"; shift ;;   # T1's positional form
   esac
@@ -177,10 +179,11 @@ pinned() { # revision version — the launcher of that revision's sminos, extrac
   [ "$got" = "$want" ] || { echo "FAIL revision ${rev:0:8} is sminos $got, not $want" >&2; exit 1; }
   echo "$dest/sminos/skills/sminos/scripts/sminos"
 }
-COPY_1_27="$(pinned "$REV_1_27" 1.27.10)"
-COPY_1_51="$(pinned "$REV_1_51" 1.51.0)"
-COPY_1_52="$(pinned "$REV_1_52" 1.52.0)"
-COPY_1_54="$(pinned "$REV_1_54" 1.54.1)"
+wanted() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
+if wanted 1.27; then COPY_1_27="$(pinned "$REV_1_27" 1.27.10)"; fi
+if wanted 1.51; then COPY_1_51="$(pinned "$REV_1_51" 1.51.0)"; fi
+if wanted 1.52; then COPY_1_52="$(pinned "$REV_1_52" 1.52.0)"; fi
+if wanted 1.54; then COPY_1_54="$(pinned "$REV_1_54" 1.54.1)"; fi
 
 # ---- the stand-in engine, first on PATH -------------------------------------------
 unset CLAUDE_CODE_SESSION_ID CLAUDE_PID SMNS_INTERNAL SMNS_MEMBER DAEMON_HOME AGORA_HOME CLAUDE_PLUGIN_ROOT \
@@ -1207,10 +1210,10 @@ run_copy() { # label launcher
   cut_finished "$1"
   channels_case "$1"
 }
-run_copy pinned-1.27 "$COPY_1_27"
-run_copy pinned-1.51 "$COPY_1_51"
-run_copy pinned-1.52 "$COPY_1_52"
-run_copy pinned-1.54 "$COPY_1_54"
+if wanted 1.27; then run_copy pinned-1.27 "$COPY_1_27"; fi
+if wanted 1.51; then run_copy pinned-1.51 "$COPY_1_51"; fi
+if wanted 1.52; then run_copy pinned-1.52 "$COPY_1_52"; fi
+if wanted 1.54; then run_copy pinned-1.54 "$COPY_1_54"; fi
 [ -z "$THIRD" ] || run_copy third "$THIRD"
 
 echo

@@ -542,6 +542,13 @@ class ChecksOnRl10(unittest.TestCase):
         self.assertTrue(got, "a result for %s" % rpc["rpc"])
         return got[-1]
 
+    def to_its_end(self, rpc):
+        """The RPC's outcome, once its worker's end was taken too, a moment later: until then its op reads as in
+        progress."""
+        o = self.outcome(rpc)
+        self.assertTrue(wait_for(lambda: (self.collect(), rpc["opId"] not in self.r.flight)[1], 10), "its worker done")
+        return o
+
     def refused(self, rpc, code):
         o = self.outcome(rpc)
         self.assertEqual(o["state"], "failed", o)
@@ -2680,7 +2687,7 @@ class ChecksOnRl10(unittest.TestCase):
         self.mod.turn = "t-o4"
         session = {"session": self.bridged.sid}
         ran = self.send_op("steer", {**session, "text": "asked about"})
-        o = self.outcome(ran)
+        o = self.to_its_end(ran)
         self.assertEqual(self.r.query(ran["opId"]), {"state": "done", "outcome": o, **self.bound(ran)})
         old = iso(self.clock[0] - 90)
         stale = self.send_op("interrupt", session, created=old, op_created=old)
@@ -2737,7 +2744,7 @@ class ChecksOnRl10(unittest.TestCase):
         self.assertEqual(self.r.tombstone(op), {"ok": False, "state": "in-progress", **self.bound(rpc)})
         self.assertEqual(self.r.query(op), {"state": "in-progress", **self.bound(rpc)})
         gate.set()
-        self.assertEqual(self.outcome(rpc)["state"], "done")
+        self.assertEqual(self.to_its_end(rpc)["state"], "done")
         self.assertEqual(self.r.tombstone(op), {"ok": False, "state": "done", **self.bound(rpc)})
         self.assertEqual(len(self.mod.ops("steer")), 1)
         claimed = new_op()   # a claim a stop left, no worker holding it

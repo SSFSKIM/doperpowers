@@ -101,6 +101,8 @@ def check(path, machine, ids):
             print(b)
     finally:
         halt.set()
+        for wake in list(getattr(uplink, "WAKES", [])):   # as what sets it in the product does: a quiet loop sleeps on
+            wake()
         thread.join(30)
         if box.get("kept") is not None:
             box["kept"].close()

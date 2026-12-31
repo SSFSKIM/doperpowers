@@ -27,7 +27,8 @@ pass() { echo "  [PASS] $1"; }
 SID=5eed0000-0000-4000-8000-0000000000a1
 PAYLOAD="{\"session_id\": \"$SID\",\"cwd\":\"$T\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}"
 run() { # [env...] — the hook's stdout for PAYLOAD, its stderr in $T/err, its exit in RC
-  OUT="$(printf '%s' "$PAYLOAD" | env "$@" "$HOOK" 2>"$T/err")"; RC=$?
+  # Not a pipe: where the hook ends without reading, pipefail would report the printf's end as the hook's.
+  OUT="$(env "$@" "$HOOK" 2>"$T/err" < <(printf '%s' "$PAYLOAD"))"; RC=$?
 }
 waiting() { "$SMINOS" task waiting | wc -l | tr -d ' '; }
 # A plugin root whose CLI is the real one but for what $1 does to verb $2.

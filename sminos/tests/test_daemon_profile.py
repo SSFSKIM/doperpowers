@@ -174,6 +174,7 @@ class IdleCost(Home):
     def test_a_nudged_uplink_react_looks_once_and_takes_its_own_request(self):
         link = self.link()
         self.request("run")
+        fed_link.caught_up(link)   # the projection's look at the file just written is no look for a request
         sminos.nudge_daemon()
         paths, nudges = Paths(), self.nudges(link)
         with paths.counting():

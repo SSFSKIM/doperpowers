@@ -2194,7 +2194,9 @@ def serve(session, lane=None, launch=None):
                      **({"launch": bridge.launch} if bridge.launch is not None else {})})
         threading.Thread(target=bridge.settle_lane, args=(verdict,), daemon=True).start()
         threading.Thread(target=bridge.run_exports, daemon=True).start()
-        Idle(bridge, server, parent, path, mine).run()
+        idle = Idle(bridge, server, parent, path, mine)
+        idle.w.wake_on_signals()   # a TERM ends its sleep whenever it comes, not at the next PATH_EVERY
+        idle.run()
     except (OSError, KeyboardInterrupt):
         pass
     finally:

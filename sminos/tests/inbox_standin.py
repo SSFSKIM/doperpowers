@@ -30,14 +30,11 @@ import sys
 import time
 
 path, out = sys.argv[1], sys.argv[2]
-try:
-    os.unlink(path)
-except FileNotFoundError:
-    pass
 srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 # The path appears only once the socket is listening: waiters treat the file
 # as "listening". Bound under a short temporary name beside it (a unix socket
-# path is limited to about 104 bytes), then renamed.
+# path is limited to about 104 bytes), then renamed, over an earlier stand-in's
+# if one is there: at no moment is there no inbox at the path.
 tmp = os.path.join(os.path.dirname(path) or ".", ".inbox-%d" % os.getpid())
 try:
     os.unlink(tmp)
