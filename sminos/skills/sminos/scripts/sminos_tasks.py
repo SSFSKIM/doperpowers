@@ -3627,7 +3627,8 @@ def board_registrations(now=None):
     by name; a `local` one does not suit a session over SSH, a `remote` one does. The sheet's own suiting moved with
     its registration's version 2 (MAWS's C6.4: no version-1 registration suits a session over SSH there); the
     board's registration has no second version, so its rule is kept here as it was. One whose date or pid cannot be
-    read is not alive."""
+    read is not alive, nor is one whose process ended and is not reaped yet: a signal still finds it, and its exit,
+    told once, may have been told by then."""
     sheet, now = sminos.sheet_module(), clock() if now is None else now
     d = os.path.join(tasks_dir(), "surfaces")
     try:
@@ -3649,7 +3650,8 @@ def board_registrations(now=None):
             continue
         try:                              # a well-shaped date that is no date, a pid the platform cannot hold
             beat = epoch(r["heartbeatAt"])
-            alive = beat is not None and now - beat <= sheet.HEARTBEAT_S and sminos.pid_alive(r["pid"])
+            alive = beat is not None and now - beat <= sheet.HEARTBEAT_S and sminos.pid_alive(r["pid"]) \
+                and sminos.sibling_module("sminos_waiter").process_state(r["pid"]) not in ("gone", "zombie")
         except (ValueError, OverflowError, OSError):
             alive = False
         try:

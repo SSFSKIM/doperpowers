@@ -23,5 +23,5 @@
 
 ## Tests
 
-- `sminos/tests/test_manager.py` and `sminos/tests/test_manager_serve.py` run in the `sminos-suites-a` gate (from the repository root, `SMINOS_PART=suites-a bash sminos/tests/run-sminos-tests.sh`). Each file's docstring says what it stands in for.
+- `sminos/tests/test_manager.py` and `sminos/tests/test_manager_serve.py` run in the `sminos-1` to `sminos-9` gates' suite; run either file by itself. Each file's docstring says what it stands in for.
 - `sminos/tests/mods/live-manager-check.py` runs `manager query` and `sminos derive` against a throwaway live session. It spends model calls, so it runs by hand and is not a gate; its docstring has its flags.

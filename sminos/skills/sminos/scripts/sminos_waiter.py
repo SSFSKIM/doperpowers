@@ -54,6 +54,7 @@ import heapq
 import itertools
 import os
 import select
+import signal
 import struct
 import sys
 import threading
@@ -121,6 +122,7 @@ class _Base:
         self._wake_r, self._wake_w = os.pipe()
         os.set_blocking(self._wake_r, False)
         os.set_blocking(self._wake_w, False)
+        self._signals = None       # the wakeup descriptor before this one's (wake_on_signals)
 
     # ------------------------------------------------ deadlines
 
@@ -166,6 +168,13 @@ class _Base:
         except (BlockingIOError, OSError):
             pass
 
+    def wake_on_signals(self):
+        """A signal ends a wait in progress, so its handler runs at once (the
+        main thread's waiter alone). Without it, one that arrives after Python
+        last looked and before the kernel sleeps, or that another thread takes,
+        only leaves a mark: its handler runs when something else ends the wait."""
+        self._signals = signal.set_wakeup_fd(self._wake_w, warn_on_full_buffer=False)
+
     def inject_overflow(self):
         """Hints were lost, as the kernel says it (any thread): the next wait
         returns an overflow."""
@@ -194,6 +203,9 @@ class _Base:
         return hints
 
     def _close_wake(self):
+        if self._signals is not None:
+            signal.set_wakeup_fd(self._signals)
+            self._signals = None
         for fd in (self._wake_r, self._wake_w):
             try:
                 os.close(fd)
@@ -379,7 +391,8 @@ else:
     IN_NONBLOCK, IN_CLOEXEC = 0o4000, 0o2000000
     # A directory's watch reports its files' writes by name (IN_MODIFY), so a
     # file needs no watch of its own.
-    _DIRMASK = (IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
+    # IN_ATTRIB: a touch (daemon/nudge) closes the file before it moves its time, and only the second says it moved.
+    _DIRMASK = (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
                 | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR)
     _HDR = struct.Struct("iIII")
     # A file watched alone (watch_own_file): its writes, its link count (a rename over it), itself gone.
@@ -579,7 +592,7 @@ else:
                             out.append(("gone", path, None))
                     elif mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO):
                         out.append(("dir", path, name))
-                    elif mask & (IN_MODIFY | IN_CLOSE_WRITE) and name:
+                    elif mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB) and name:
                         out.append(("file", os.path.join(path, name), "write"))
 
         def wait(self, timeout=None):

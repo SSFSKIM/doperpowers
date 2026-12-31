@@ -19,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -168,6 +169,44 @@ class WaiterTest(unittest.TestCase):
         self.assertEqual(self.w.due("t"), now + 0.05)
         got = collect(self.w, lambda hs: hs, 1)
         self.assertEqual(got, [("timer", "t", None)])
+
+    def test_a_touch_is_a_hint_after_its_time_moved(self):
+        """An older copy's nudge: the file opened and closed, then its time set. A reader quick enough to look between
+        the two found nothing changed, and was told nothing more."""
+        path = os.path.join(self.dir, "nudge")
+        open(path, "w").close()
+        self.w.watch_dir(self.dir)
+        self.w.watch_file(path)
+        with open(path, "a"):
+            pass
+        while self.w.wait(0.1):
+            pass
+        os.utime(path, (1, 1))
+        self.assertIn(("file", path, "write"), collect(self.w, lambda hs: any(h[0] == "file" for h in hs)))
+
+    def test_a_signal_ends_a_wait_whichever_thread_took_it(self):
+        """One another thread takes interrupts nothing in this one, as one that arrives just before the kernel sleeps
+        does not: the handler ran only once something else ended the wait, a stopped bridge child's up to a minute on."""
+        ran = []
+        before = signal.signal(signal.SIGUSR1, lambda *_: ran.append(time.monotonic()))
+        self.addCleanup(signal.signal, signal.SIGUSR1, before)
+        w = W.Waiter()
+        w.wake_on_signals()
+        sent = []
+
+        def send():
+            time.sleep(0.2)
+            sent.append(time.monotonic())
+            signal.pthread_kill(threading.get_ident(), signal.SIGUSR1)
+            time.sleep(0.5)
+        t = threading.Thread(target=send)
+        t.start()
+        w.wait(10)
+        t.join()
+        self.assertEqual(len(ran), 1)
+        self.assertLess(ran[0] - sent[0], 2.0)
+        w.close()
+        self.assertEqual(signal.set_wakeup_fd(-1), -1, "put back as it was")
 
     def test_a_reader_and_a_wake_end_a_wait(self):
         a, b = socket.socketpair()
