@@ -5,8 +5,8 @@
 # unit tests and the image scan run the secrets guard's detector). Every case
 # prints "ok".
 #
-# DEVCLOUD_PART picks one part, for a CI gate each: `unit` is the unit tests
-# alone; `image`, `host` and `systemd` are the image built and one part of the
+# DEVCLOUD_PART picks one part, for a CI gate each: `unit-1` and `unit-2` are
+# half of the unit tests each (`unit`, all of them); `image`, `host` and `systemd` are the image built and one part of the
 # integration cases (integration.py's PARTS). Unset runs everything.
 set -euo pipefail
 
@@ -14,18 +14,24 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
 DEVCLOUD_PART="${DEVCLOUD_PART:-all}"
-case "$DEVCLOUD_PART" in all | unit | image | host | systemd) ;; *) echo "DEVCLOUD_PART is all, unit, image, host or systemd" >&2; exit 2 ;; esac
+case "$DEVCLOUD_PART" in all | unit | unit-1 | unit-2 | image | host | systemd) ;; *) echo "DEVCLOUD_PART is all, unit, unit-1, unit-2, image, host or systemd" >&2; exit 2 ;; esac
 export DEVCLOUD_PART
 
-if [ "$DEVCLOUD_PART" = all ] || [ "$DEVCLOUD_PART" = unit ]; then
+case "$DEVCLOUD_PART" in unit-*) share="${DEVCLOUD_PART#unit-}/2" ;; *) share=1/1 ;; esac
+case "$DEVCLOUD_PART" in all | unit*)
   echo "== unit"
-  # Every file on its own, as many at once as there are processors: they wait more than they compute.
-  # A file's output is shown when it fails.
-  one='out="$(python3 -m unittest "$(basename "$1" .py)" 2>&1)" && { echo "$1: $(tail -n 1 <<<"$out")"; exit 0; }
-    printf "== %s\n%s\n" "$1" "$out"; exit 1'
-  (cd devcloud/tests/unit && printf '%s\0' test_*.py | xargs -0 -n 1 -P "$(getconf _NPROCESSORS_ONLN)" bash -c "$one" bash)
-fi
-[ "$DEVCLOUD_PART" = unit ] && exit 0
+  # Every file on its own, as many at once as there are processors, the longest first (scripts/side_by_side.py); the
+  # two that take over a minute in parts.
+  list="$(mktemp)"
+  for f in devcloud/tests/unit/test_*.py; do
+    name="$(basename "$f" .py)" parts=1
+    case "$name" in test_pool_runner) parts=4 ;; test_pool_runner_leave) parts=2 ;; esac
+    printf '%s\t%s\t%s\t%s\n' "$root/devcloud/tests/unit" "$parts" unit "python3 -m unittest $name"
+  done > "$list"
+  python3 -B scripts/side_by_side.py "$list" --shard "$share" --seconds devcloud/tests/unit-seconds.json
+  rm -f "$list"
+esac
+case "$DEVCLOUD_PART" in unit*) exit 0 ;; esac
 
 echo "== image"
 image="devcloud-test:$$"

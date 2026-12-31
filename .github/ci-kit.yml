@@ -42,42 +42,54 @@ gates:
       bash scripts/bump-version.sh --since "$CI_KIT_BASE" "$CI_KIT_HEAD"
     timeout: 5
 
-  # The sminos plugin's suite in its parts, run side by side: core (about 9 min on
-  # 2026-11-21) and the suite files in lists of about 8 to 11 min each (three
-  # then; c reached its 20-minute timeout on 2026-12-16 and was cut into c and
-  # d). The one `sminos-suites` gate they replace took 24 to 27 min that day
-  # against a 30-minute timeout. A list past about 15 min is cut again, or its
-  # cut line in run-sminos-tests.sh moved.
-  - name: sminos
-    run: SMINOS_PART=core bash sminos/tests/run-sminos-tests.sh
-    timeout: 20
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+  # The sminos plugin's suite in nine shares of about the same time (about 2 min each on 2027-01-01), each running
+  # its suites side by side: run-sminos-tests.sh's list, cut by scripts/side_by_side.py. A new suite is a line in that
+  # list and needs nothing here. When the shares grow long or uneven, --retime its seconds, or add a gate and count
+  # every K/N up; tests/side-by-side/ checks that each share has its gate.
+  - name: sminos-1
+    run: SMINOS_PART=1/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  - name: sminos-suites-a
-    run: SMINOS_PART=suites-a bash sminos/tests/run-sminos-tests.sh
-    timeout: 20
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+  - name: sminos-2
+    run: SMINOS_PART=2/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  - name: sminos-suites-b
-    run: SMINOS_PART=suites-b bash sminos/tests/run-sminos-tests.sh
-    timeout: 20
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+  - name: sminos-3
+    run: SMINOS_PART=3/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  - name: sminos-suites-c
-    run: SMINOS_PART=suites-c bash sminos/tests/run-sminos-tests.sh
-    timeout: 20
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+  - name: sminos-4
+    run: SMINOS_PART=4/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  - name: sminos-suites-d
-    run: SMINOS_PART=suites-d bash sminos/tests/run-sminos-tests.sh
-    timeout: 20
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+  - name: sminos-5
+    run: SMINOS_PART=5/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  # The suites of a session's move between machines (docs/doperpowers/specs/2026-12-26-session-move-design.md).
-  - name: sminos-suites-move
-    run: SMINOS_PART=suites-move bash sminos/tests/run-sminos-tests.sh
-    timeout: 20
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
+  - name: sminos-6
+    run: SMINOS_PART=6/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+
+  - name: sminos-7
+    run: SMINOS_PART=7/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+
+  - name: sminos-8
+    run: SMINOS_PART=8/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+
+  - name: sminos-9
+    run: SMINOS_PART=9/9 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
   # Cross-check between devcloud's `vm info` replies (devcloud/driver/info.py) and sminos's consumer
   # (sminos/tests/test_vm_info.py); sminos_on.py was retired in Phase 3 in favor of hub/RL2 peer RPC.
@@ -85,14 +97,6 @@ gates:
     run: python3 -B sminos/tests/test_vm_info.py
     timeout: 5
     paths: ["devcloud/driver/**"]
-
-  # The declared channels' suites (CH1; SMINOS_PART=channels, disjoint from the two above). About twice the whole
-  # part's job (about 1m40s at CH1's end, 2m39s to 3m38s green through CH2's fix waves), never under two minutes; set again
-  # when the part grows.
-  - name: sminos-channels
-    run: SMINOS_PART=channels bash sminos/tests/run-sminos-tests.sh
-    timeout: 8
-    paths: ["sminos/**", ".github/ci-kit.yml", ".github/workflows/**"]
 
   # The idle uplink's cost on a machine of the owner's MacBook's shape, judged by its calls a second under a profiler
   # (bench_scale.py's idle gate): a count holds on a loaded runner, where a CPU share does not. About 3 minutes.
@@ -124,7 +128,7 @@ gates:
   - name: task
     run: bash task/tests/run.sh
     timeout: 10
-    paths: ["task/**", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: ["task/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
   - name: claude-code
     # The hermetic tier of tests/claude-code; the rest of run-skill-tests.sh's
@@ -210,23 +214,33 @@ gates:
     timeout: 10
     paths: [".claude-plugin/**", "hooks/**", "tests/mods/**", "sminos/.claude-plugin/**", "sminos/hooks/**", "sminos/types/**", "sminos/tests/mods/**", "to-human/.claude-plugin/**", "to-human/hooks/**", "to-human/types/**", "to-human/tests/mods/**", "devcloud/.claude-plugin/**", "devcloud/hooks/**", "devcloud/types/**", "devcloud/tests/mods/**", "web/.claude-plugin/**", "web/hooks/**", "web/tests/mods/**", "antigravity/.claude-plugin/**", "antigravity/hooks/**", "antigravity/types/**", "antigravity/tests/mods/**", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  # The devcloud host in four parts, run side by side (DEVCLOUD_PART in
-  # devcloud/tests/run.sh; about 8.5 min serial): the unit tests, and the
+  # The devcloud host in five parts, run side by side (DEVCLOUD_PART in
+  # devcloud/tests/run.sh): the unit tests in two shares, and the
   # integration cases in three parts (devcloud/tests/integration.py's PARTS),
   # each building the image itself on its own runner (gates hand nothing on).
   # bun runs the guard's detector: in the unit tests and the image scan.
   # devenv/: the integration tests set up this checkout's own devenv/ on the image.
-  - name: devcloud-unit
+  # sminos's scripts for the unit tests too: test_driver_owner.py runs this tree's sminos CLI for `who --thread`, so a
+  # change of its shape shows on the pull request that makes it.
+  - name: devcloud-unit-1
     run: |
       for i in 1 2 3; do
         timeout 300 npm i -g bun && break
         [ "$i" = 3 ] && exit 1; sleep 10
       done
-      DEVCLOUD_PART=unit bash devcloud/tests/run.sh
+      DEVCLOUD_PART=unit-1 bash devcloud/tests/run.sh
     timeout: 15
-    # sminos's scripts too: test_driver_owner.py runs this tree's sminos CLI for `who --thread`, so a change of its
-    # shape shows on the pull request that makes it.
-    paths: ["devcloud/**", "devenv/**", "sminos/skills/sminos/scripts/**", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: ["devcloud/**", "devenv/**", "sminos/skills/sminos/scripts/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+
+  - name: devcloud-unit-2
+    run: |
+      for i in 1 2 3; do
+        timeout 300 npm i -g bun && break
+        [ "$i" = 3 ] && exit 1; sleep 10
+      done
+      DEVCLOUD_PART=unit-2 bash devcloud/tests/run.sh
+    timeout: 15
+    paths: ["devcloud/**", "devenv/**", "sminos/skills/sminos/scripts/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
   - name: devcloud-image
     build_cache: gha
@@ -267,7 +281,8 @@ gates:
   - name: repo-checks
     # Fast checks of the repo as a whole: the lint script's own test, doc
     # cross-references, the version bump (per plugin), the review engine, the
-    # Codex manifests and the Claude marketplace's plugins.
+    # Codex manifests and the Claude marketplace's plugins, the runner that
+    # shares suites out over gates.
     run: |
       bash tests/shell-lint/test-lint-shell.sh
       bash tests/skill-links/test-cross-doc-refs.sh
@@ -275,4 +290,5 @@ gates:
       bash tests/review-bench/test-review-engine.sh
       bash tests/codex/test-marketplace-manifest.sh
       python3 tests/codex/test-native-agents.py
+      python3 tests/side-by-side/test_side_by_side.py
     timeout: 10

@@ -21,7 +21,7 @@ Paths below are named from `sminos/`; `docs/` paths are the repository's.
 | `types/tasks/` | The Task Board's published set, which MAWS pins; written by `tests/tasks-contract.gen.py` (design `docs/doperpowers/specs/2026-11-27-task-board-design.md`) |
 | `types/channel-act/` | `sminos channel act`'s published set, which FV2 builds against; written by `tests/channel-act-contract.gen.py` from `docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md`, never from the door's output |
 | `types/words/` | `sminos words act`'s published set and the `press?` frames, which MAWS's H5 builds against; written by `tests/words-contract.gen.py` from `docs/doperpowers/plans/2026-12-04-hosted-store-h6-words-gate.md`, never from the door's output |
-| `tests/` | `run-sminos-tests.sh` (the hermetic suite; `SMINOS_PART` picks the part a gate runs, `.github/ci-kit.yml`), `mods/run.sh` (the `sminos-mods` gate) |
+| `tests/` | `run-sminos-tests.sh` (the hermetic suite; a new test file is a line in its `list_suites`; `SMINOS_PART` picks a gate's share, `.github/ci-kit.yml`), `mods/run.sh` (the `sminos-mods` gate) |
 
 ## Where to stop and read first
 

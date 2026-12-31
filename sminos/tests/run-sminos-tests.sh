@@ -282,8 +282,10 @@ PY
     "$$" "$fork_uuid" "$PWD" > "$HOME/.claude/sessions/stubfork-$$.json"
   trap 'rm -f "$HOME/.claude/sessions/stubfork-$$.json"' EXIT
   answer="${STUB_FORK_RESULT:-<message>owns the stub tool</message>}"
-  hook() { printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"%s","source":"%s"}' \
-    "$fork_uuid" "$f" "$PWD" "$1" "$2" | CLAUDE_PLUGIN_ROOT="$STUB_PLUGIN_ROOT" "$STUB_PLUGIN_ROOT/hooks/smns-record.sh"; }
+  # Not a pipe: a fork's hook ends without reading its input, and under pipefail a printf still writing would fail.
+  hook() { CLAUDE_PLUGIN_ROOT="$STUB_PLUGIN_ROOT" "$STUB_PLUGIN_ROOT/hooks/smns-record.sh" < <(
+    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"%s","source":"%s"}' \
+      "$fork_uuid" "$f" "$PWD" "$1" "$2"); }
   hook SessionStart fork
   if [ "${STUB_FORK_CRASH:-0}" = "1" ]; then
     if [ -n "${STUB_FORK_CRASH_STDERR:-}" ]; then printf '%s\n' "$STUB_FORK_CRASH_STDERR" >&2; fi
@@ -403,535 +405,455 @@ held_mark() {   # <delivered record> <writer> <seq>: "<attempts> <whether seq is
 }
 
 # ---- the suite's parts -------------------------------------------------------
-# SMINOS_PART picks one, for a CI gate each: `core` is this file's own cases,
-# `suites` the files it runs beside them (run_suites), `channels` the declared
-# channels' suites (run_channels, CH1); unset runs all three. The parts are
-# disjoint: no suite runs in two. The suites' files are cut into four lists,
-# `suites-a` to `suites-d`, one CI gate each (a, b and c about 8 min each on
-# 2026-11-21, when the one list took 24; c, grown to its 20-minute timeout, cut
-# again at the question sheet on 2026-12-16); a new file goes at the end of d,
-# and moving a cut line rebalances them. `suites-move` holds a session's move.
+# What runs is a list of suites (list_suites): this file's own cases, in the
+# sections below, and the files beside them. SMINOS_PART picks:
+#   all      every suite, side by side (unset)
+#   K/N      the K-th of N shares of the list, a CI gate each; every suite is in
+#            exactly one (scripts/side_by_side.py; how long each takes is in
+#            suite-seconds.json, which only balances the shares)
+#   <name>   one of this file's sections alone: SECTIONS
+# SMINOS_JOBS: how many at once, on a machine shared with other work (unset,
+# its processors). A new file is a line in list_suites, anywhere. One that takes over a minute is
+# cut into parts there (`split`), or it holds up its whole share.
 SMINOS_PART="${SMINOS_PART:-all}"
-case "$SMINOS_PART" in all | core | suites | suites-a | suites-b | suites-c | suites-d | suites-move | channels) ;; *)
-  echo "SMINOS_PART is all, core, suites, suites-a, suites-b, suites-c, suites-d, suites-move or channels" >&2; exit 2 ;; esac
-run_suites_a() {
-  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_contract test_terminal test_pace test_cleanup); then
-    pass "RW2: test_contract test_terminal test_pace test_cleanup"
-  else fail "RW2: test_contract test_terminal test_pace test_cleanup"; fi
-  if python3 "$SCRIPT_DIR/test_tui_pending_send.py"; then pass "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; else
-    fail "pending TUI sends survive stopped folding (test_tui_pending_send.py)"; fi
-  if python3 "$SCRIPT_DIR/test_list_fold.py"; then pass "stopped members fold only in text views (test_list_fold.py)"; else
-    fail "stopped members fold only in text views (test_list_fold.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_list_spawned.py"; then pass "list --spawned: the threads a session spawned, and its last exchange with each (test_list_spawned.py)"; else
-    fail "list --spawned: the threads a session spawned, and its last exchange with each (test_list_spawned.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_view_race.py"; then pass "a view holds what another process joined during its reconciliation (test_view_race.py)"; else
-    fail "a view holds what another process joined during its reconciliation (test_view_race.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_background_handoff.py"; then pass "message delivery through a background hand-off"; else
-    fail "message delivery through a background hand-off"; fi
-  if python3 -B "$SCRIPT_DIR/test_threads.py"; then pass "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)"; else
-    fail "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_threads_stopped.py"; then pass "a closed session stays: stopped, held, its sender told, a /clear (test_threads_stopped.py)"; else
-    fail "a closed session stays: stopped, held, its sender told, a /clear (test_threads_stopped.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_threads_ended.py"; then pass "a thread ends, and returns: the three-day rule, a retire, the settlement, a fill (test_threads_ended.py)"; else
-    fail "a thread ends, and returns: the three-day rule, a retire, the settlement, a fill (test_threads_ended.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_threads_branch_b.py"; then pass "the branch review's interleavings: a push rebound, held kept owed, questions by episode and project, a send's end, the sweep's record, join's lock (test_threads_branch_b.py)"; else
-    fail "the branch review's interleavings: a push rebound, held kept owed, questions by episode and project, a send's end, the sweep's record, join's lock (test_threads_branch_b.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_threads_owner.py"; then pass "a thread that made a VM is neither retired nor ended: devcloud asked, the census (test_threads_owner.py)"; else
-    fail "a thread that made a VM is neither retired nor ended: devcloud asked, the census (test_threads_owner.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_threads_branch_a.py"; then pass "a seat's lifecycle verbs against the writers that race them (test_threads_branch_a.py)"; else
-    fail "a seat's lifecycle verbs against the writers that race them (test_threads_branch_a.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_wake.py"; then pass "what a wake reads and says, the record's field, the test engine (test_wake.py)"; else
-    fail "what a wake reads and says, the record's field, the test engine (test_wake.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_wake_seat.py"; then pass "the wake: its table for both records, a seat's message after it (test_wake_seat.py)"; else
-    fail "the wake: its table for both records, a seat's message after it (test_wake_seat.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_wake_transitions.py"; then pass "the wake against the sweep, a retire, a hand-off, a return, a /clear (test_wake_transitions.py)"; else
-    fail "the wake against the sweep, a retire, a hand-off, a return, a /clear (test_wake_transitions.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_wake_delivery.py"; then pass "delivery wakes every stopped thread, and holds what it cannot push (test_wake_delivery.py)"; else
-    fail "delivery wakes every stopped thread, and holds what it cannot push (test_wake_delivery.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_wake_verbs.py"; then pass "the verbs, what a sender is told on any machine, and the direct send (test_wake_verbs.py)"; else
-    fail "the verbs, what a sender is told on any machine, and the direct send (test_wake_verbs.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_wake_senders.py"; then pass "one, two and five senders over the three ways against the wake, its holds, its grace and its transitions (test_wake_senders.py)"; else
-    fail "one, two and five senders over the three ways against the wake, its holds, its grace and its transitions (test_wake_senders.py)"; fi
-  if "$SCRIPT_DIR/test-older-cli.sh"; then pass "sminos 1.27.10, 1.51.0, 1.52.0 and 1.54.1 beside this code, each held to its version, over a store whose channel holds messages too (test-older-cli.sh)"; else
-    fail "sminos 1.27.10, 1.51.0, 1.52.0 and 1.54.1 beside this code, each held to its version, over a store whose channel holds messages too (test-older-cli.sh)"; fi
-  if python3 -B "$SCRIPT_DIR/test_org_retired.py"; then pass "a retired machine's sessions read gone; machines says what the endpoint carries (test_org_retired.py)"; else
-    fail "a retired machine's sessions read gone; machines says what the endpoint carries (test_org_retired.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_manager.py"; then pass "the session manager's command: windows, pending, subscriptions (test_manager.py)"; else
-    fail "the session manager's command: windows, pending, subscriptions (test_manager.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_manager_serve.py"; then pass "the session manager's page: serve, install, status (test_manager_serve.py)"; else
-    fail "the session manager's page: serve, install, status (test_manager_serve.py)"; fi
+SECTIONS="fleet chat family host names daemon"
+section() { [ "$SMINOS_PART" = "$1" ]; }
+case "$SMINOS_PART" in
+  all | [1-9]/[1-9]) ;;
+  *) if [[ "$SMINOS_PART" == *" "* || " $SECTIONS " != *" $SMINOS_PART "* ]]; then
+       echo "SMINOS_PART is all, K/N, or one of: $SECTIONS" >&2; exit 2; fi ;;
+esac
+split() { # parts label command... — a unittest file run in that many parts
+  local parts="$1" label="$2"
+  shift 2
+  printf '%s\t%s\t%s\t%s\n' "$PWD" "$parts" "$label" "$(printf '%q ' "$@")" >> "$TEST_ROOT/suites"
+}
+suite() { split 1 "$@"; } # label command...
+rw2() { (cd "$SCRIPT_DIR/rw2" && split "$1" "RW2: $2" python3 -B -m unittest "$2"); } # parts module
+list_suites() {
+  local name
+  for name in $SECTIONS; do suite "this file's own cases: $name" env SMINOS_PART="$name" bash "$SCRIPT_DIR/run-sminos-tests.sh"; done
+  # An inbox, as the engine serves one, writes nothing back and closes after the sender's end: the suites'
+  # stand-in and send_frame are held to it.
+  suite "the inbox stand-in and send_frame keep the engine's receiver contract (test_inbox_contract.py)" \
+    python3 "$SCRIPT_DIR/test_inbox_contract.py"
+  # The rule where the vectors say nothing: a worktree's walk with no stored statement, a `.git` file with no
+  # `commondir` (no worktree), and `locations` kept with an empty `at`, the rule in force (test_project_rule.py).
+  suite "the rule beyond the vectors: worktrees with no statement, separate git dirs, submodules, an empty locations (test_project_rule.py)" \
+    python3 -B "$SCRIPT_DIR/test_project_rule.py"
+  # `project init` and `show` beside a stored statement (§E.5): init writes the id in effect and says the file does
+  # not decide; show names a .smns the statement overrides, both ids; a plain folder is `maws project add`'s.
+  suite "project init and show beside a stored statement: the id in effect, the overridden file, a plain folder (test_project_words.py)" \
+    python3 -B "$SCRIPT_DIR/test_project_words.py"
+  # Declared locations (§E.2): known checkouts a spawn is admitted into and the presence lists; a project held,
+  # registered rooted there with the hub, but where its entry says `hub: false` or it is the machine's own.
+  suite "declared locations: known checkouts, registered and held, hub: false and the machine project as today (test_declared.py)" \
+    python3 -B "$SCRIPT_DIR/test_declared.py"
+  # The idle reads (sminos 1.46.1): what an idle uplink reads again, counted in calls and never in time, so a machine's
+  # load cannot fail it. Written with 1.46.1 and named by no gate until 2026-11-12.
+  suite "idle reads: an unchanged uplink.json never opened, a log listed again only once its directory moved, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)" \
+    python3 -B "$SCRIPT_DIR/test_idle_reads.py"
+  # The org frame's `locations` (§D, §E.3): kept with the directory in one write, a frame without them keeping the
+  # held ones, each kept gen acknowledged, the hello listing them; while a welcome promises them and none is kept, a
+  # session keeps its recorded project, so none moves twice.
+  suite "locations kept and acknowledged; the unknown state holds each session where it is recorded (test_locations_kept.py)" \
+    python3 -B "$SCRIPT_DIR/test_locations_kept.py"
+  # Leaving (§E.4): a followed project with no folder here that complete frames lack for the counted period leaves the
+  # subscription and list --org, its log kept; disconnected or incomplete time adds nothing; a listing resets and
+  # brings it back; a held project never leaves.
+  suite "leaving: counted connected time under complete frames, reset by a listing, never a held project (test_leaving.py)" \
+    python3 -B "$SCRIPT_DIR/test_leaving.py"
+  # daemon profile: the live uplink and daemon run profile themselves at a request riding the nudge; no look without a
+  # nudge, an older process untouched and said so, names and counts only, mode 0600.
+  suite "daemon profile: a window at a nudge's request, every thread, no idle look, an older daemon said so (test_daemon_profile.py)" \
+    python3 -B "$SCRIPT_DIR/test_daemon_profile.py"
+  for name in test_contract test_terminal test_pace test_cleanup test_spawn test_producer test_faults; do rw2 1 "$name"; done
+  rw2 2 test_observer
+  rw2 2 test_peer
+  suite "pending TUI sends survive stopped folding (test_tui_pending_send.py)" \
+    python3 "$SCRIPT_DIR/test_tui_pending_send.py"
+  suite "stopped members fold only in text views (test_list_fold.py)" \
+    python3 "$SCRIPT_DIR/test_list_fold.py"
+  suite "list --spawned: the threads a session spawned, and its last exchange with each (test_list_spawned.py)" \
+    python3 -B "$SCRIPT_DIR/test_list_spawned.py"
+  suite "a view holds what another process joined during its reconciliation (test_view_race.py)" \
+    python3 -B "$SCRIPT_DIR/test_view_race.py"
+  suite "message delivery through a background hand-off" \
+    python3 -B "$SCRIPT_DIR/test_background_handoff.py"
+  suite "every member a thread: its record, the stamp, the reader rule, the journal (test_threads.py)" \
+    python3 -B "$SCRIPT_DIR/test_threads.py"
+  suite "a closed session stays: stopped, held, its sender told, a /clear (test_threads_stopped.py)" \
+    python3 -B "$SCRIPT_DIR/test_threads_stopped.py"
+  suite "a thread ends, and returns: the three-day rule, a retire, the settlement, a fill (test_threads_ended.py)" \
+    python3 -B "$SCRIPT_DIR/test_threads_ended.py"
+  suite "the branch review's interleavings: a push rebound, held kept owed, questions by episode and project, a send's end, the sweep's record, join's lock (test_threads_branch_b.py)" \
+    python3 -B "$SCRIPT_DIR/test_threads_branch_b.py"
+  suite "a thread that made a VM is neither retired nor ended: devcloud asked, the census (test_threads_owner.py)" \
+    python3 -B "$SCRIPT_DIR/test_threads_owner.py"
+  suite "a seat's lifecycle verbs against the writers that race them (test_threads_branch_a.py)" \
+    python3 -B "$SCRIPT_DIR/test_threads_branch_a.py"
+  suite "what a wake reads and says, the record's field, the test engine (test_wake.py)" \
+    python3 -B "$SCRIPT_DIR/test_wake.py"
+  suite "the wake: its table for both records, a seat's message after it (test_wake_seat.py)" \
+    python3 -B "$SCRIPT_DIR/test_wake_seat.py"
+  suite "the wake against the sweep, a retire, a hand-off, a return, a /clear (test_wake_transitions.py)" \
+    python3 -B "$SCRIPT_DIR/test_wake_transitions.py"
+  suite "delivery wakes every stopped thread, and holds what it cannot push (test_wake_delivery.py)" \
+    python3 -B "$SCRIPT_DIR/test_wake_delivery.py"
+  suite "the verbs, what a sender is told on any machine, and the direct send (test_wake_verbs.py)" \
+    python3 -B "$SCRIPT_DIR/test_wake_verbs.py"
+  split 2 "one, two and five senders over the three ways against the wake, its holds, its grace and its transitions (test_wake_senders.py)" \
+    python3 -B "$SCRIPT_DIR/test_wake_senders.py"
+  for name in 1.27 1.51 1.52 1.54; do
+    suite "an older sminos, $name, beside this code, held to its version, over a store whose channel holds messages too (test-older-cli.sh)" \
+      "$SCRIPT_DIR/test-older-cli.sh" --only "$name"
+  done
+  suite "a retired machine's sessions read gone; machines says what the endpoint carries (test_org_retired.py)" \
+    python3 -B "$SCRIPT_DIR/test_org_retired.py"
+  suite "the session manager's command: windows, pending, subscriptions (test_manager.py)" \
+    python3 -B "$SCRIPT_DIR/test_manager.py"
+  suite "the session manager's page: serve, install, status (test_manager_serve.py)" \
+    python3 -B "$SCRIPT_DIR/test_manager_serve.py"
   # The bridge's session endpoint has a file of its own (short socket paths, a
   # stand-in for the mod); its assertions count here as one.
-  echo
-  if "$SCRIPT_DIR/test-bridge.sh"; then pass "the bridge endpoint (test-bridge.sh)"; else fail "the bridge endpoint (test-bridge.sh)"; fi
-  echo
-  if "$SCRIPT_DIR/test-bridge-control.sh"; then pass "the bridge's control and delivery (test-bridge-control.sh)"; else
-    fail "the bridge's control and delivery (test-bridge-control.sh)"; fi
-  echo
-  if "$SCRIPT_DIR/test-bridge-requests.sh"; then pass "the bridge's requests and their settlement (test-bridge-requests.sh)"; else
-    fail "the bridge's requests and their settlement (test-bridge-requests.sh)"; fi
-  echo
-  if "$SCRIPT_DIR/test-bridge-export.sh"; then pass "the bridge's live export to the host (test-bridge-export.sh)"; else
-    fail "the bridge's live export to the host (test-bridge-export.sh)"; fi
-  echo
-  if "$SCRIPT_DIR/test-bridge-order.sh"; then pass "the bridge's row order and snapshot cut (test-bridge-order.sh)"; else
-    fail "the bridge's row order and snapshot cut (test-bridge-order.sh)"; fi
-  if python3 -B "$SCRIPT_DIR/test_light_bridge.py"; then pass "the bridge child without sminos.py: what it loads, its work done by the executor or here, once and in order (test_light_bridge.py)"; else
-    fail "the bridge child without sminos.py: what it loads, its work done by the executor or here, once and in order (test_light_bridge.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_bridge_events.py"; then pass "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; else
-    fail "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)"; fi
-}
-run_suites_b() {
-  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_producer test_observer); then
-    pass "RW2: test_producer test_observer"
-  else fail "RW2: test_producer test_observer"; fi
+  suite "the bridge endpoint (test-bridge.sh)" \
+    "$SCRIPT_DIR/test-bridge.sh"
+  suite "the bridge's control and delivery (test-bridge-control.sh)" \
+    "$SCRIPT_DIR/test-bridge-control.sh"
+  suite "the bridge's requests and their settlement (test-bridge-requests.sh)" \
+    "$SCRIPT_DIR/test-bridge-requests.sh"
+  suite "the bridge's live export to the host (test-bridge-export.sh)" \
+    "$SCRIPT_DIR/test-bridge-export.sh"
+  suite "the bridge's row order and snapshot cut (test-bridge-order.sh)" \
+    "$SCRIPT_DIR/test-bridge-order.sh"
+  suite "the bridge child without sminos.py: what it loads, its work done by the executor or here, once and in order (test_light_bridge.py)" \
+    python3 -B "$SCRIPT_DIR/test_light_bridge.py"
+  suite "the bridge child on events: no idle wakeups, the dialog's observation bound to its dialog, the pushed status line (test_bridge_events.py)" \
+    python3 -B "$SCRIPT_DIR/test_bridge_events.py"
   # The child's gate client on MAWS's holder socket and its relay to the mod (O12 M4a), O16's fixture replayed at the
   # child; what only the fix-wave host can show it prints as PENDING.
-  if python3 -B "$SCRIPT_DIR/test_holder.py"; then
-    pass "the bridge's gate client: hello, heartbeats, reconnects, acks in arm order, the relay (test_holder.py)"
-  else fail "the bridge's gate client: hello, heartbeats, reconnects, acks in arm order, the relay (test_holder.py)"; fi
+  suite "the bridge's gate client: hello, heartbeats, reconnects, acks in arm order, the relay (test_holder.py)" \
+    python3 -B "$SCRIPT_DIR/test_holder.py"
 
-  if python3 -B "$SCRIPT_DIR/test_holder_receipts.py"; then
-    pass "the bridge child's receipts: activation before the hello, the M4a upgrade, durable admit and release reports (test_holder_receipts.py)"
-  else fail "the bridge child's receipts: activation before the hello, the M4a upgrade, durable admit and release reports (test_holder_receipts.py)"; fi
+  suite "the bridge child's receipts: activation before the hello, the M4a upgrade, durable admit and release reports (test_holder_receipts.py)" \
+    python3 -B "$SCRIPT_DIR/test_holder_receipts.py"
   # Deliveries to a gate process (O12 M4b): the process mode, receipts before the inbox write, settlement at admission.
-  if python3 -B "$SCRIPT_DIR/test_holder_deliveries.py"; then
-    pass "a gate process's deliveries: its mode, receipts, admission, stop, retries, restarts (test_holder_deliveries.py)"
-  else fail "a gate process's deliveries: its mode, receipts, admission, stop, retries, restarts (test_holder_deliveries.py)"; fi
-  echo
-  if "$SCRIPT_DIR/test-uplink.sh"; then pass "the uplink to the endpoint (test-uplink.sh)"; else
-    fail "the uplink to the endpoint (test-uplink.sh)"; fi
-  if "$SCRIPT_DIR/test-hub.sh"; then pass "hub projects, and the hub verbs on an endpoint's enrollment (test-hub.sh)"; else
-    fail "hub projects, and the hub verbs on an endpoint's enrollment (test-hub.sh)"; fi
-  if python3 "$SCRIPT_DIR/test_rl10.py"; then pass "the endpoint (RL10): discovery, the cutover's identity, revocations, policy, legacy-key? (test_rl10.py)"; else
-    fail "the endpoint (RL10): discovery, the cutover's identity, revocations, policy, legacy-key? (test_rl10.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_endpoint_standin.py"; then pass "the endpoint stand-in: the hand-off between two machines, known by MAWS's rule (test_endpoint_standin.py)"; else
-    fail "the endpoint stand-in: the hand-off between two machines, known by MAWS's rule (test_endpoint_standin.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_streams.py"; then pass "audience streams on the writing side: the names, a session's own stream, the split say, the private sender's refusal, redaction, an unreadable record (test_streams.py)"; else
-    fail "audience streams on the writing side: the names, a session's own stream, the split say, the private sender's refusal, redaction, an unreadable record (test_streams.py)"; fi
-  if python3 "$SCRIPT_DIR/test_snapshots.py"; then pass "the endpoint's policy-cache rebuild: snapshots? answered in bounded pages, remote writers only, the last done (test_snapshots.py)"; else
-    fail "the endpoint's policy-cache rebuild: snapshots? answered in bounded pages, remote writers only, the last done (test_snapshots.py)"; fi
-  if python3 "$SCRIPT_DIR/test_words.py"; then pass "a person's words on a cut-over machine: members, receipts, revocations, words?, the deliverers, the label (test_words.py)"; else
-    fail "a person's words on a cut-over machine: members, receipts, revocations, words?, the deliverers, the label (test_words.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_words_reply.py"; then
-    pass "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"
-  else fail "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_undelivered.py"; then
-    pass "the person's messages given up on, listed for MAWS (test_undelivered.py)"
-  else fail "the person's messages given up on, listed for MAWS (test_undelivered.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_words_asks.py"; then
-    pass "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"
-  else fail "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_frame_alias.py"; then pass "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; else
-    fail "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_setup.py"; then pass "sminos setup: consent, settings, both service managers and recovery"; else
-    fail "sminos setup (test_setup.py)"; fi
-  if python3 "$SCRIPT_DIR/test_owed.py"; then pass "what a machine still owes: daemon owed's kinds, its bound and exit, the uplink's taken (test_owed.py)"; else
-    fail "what a machine still owes: daemon owed's kinds, its bound and exit, the uplink's taken (test_owed.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_reach.py"; then
-    pass "message reach on the log plane: the admitted have, retries, dead writers and voids (test_reach.py)"
-  else fail "message reach on the log plane: the admitted have, retries, dead writers and voids (test_reach.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_visibility.py"; then
-    pass "a session's reach set by its owner: access and share, widening at the operator's terminal alone and through the app once the endpoint serves its record acts, the unlisted notice before the snapshot, unlisting through the endpoint's audience (test_visibility.py)"
-  else fail "a session's reach set by its owner: access and share, widening at the operator's terminal alone and through the app once the endpoint serves its record acts, the unlisted notice before the snapshot, unlisting through the endpoint's audience (test_visibility.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_withheld.py"; then
-    pass "the sender's side of a not-reachable refusal: an own event settled withheld, its writer going on, its session told once, a withheld own snapshot restated once (test_withheld.py)"
-  else fail "the sender's side of a not-reachable refusal: an own event settled withheld, its writer going on, its session told once, a withheld own snapshot restated once (test_withheld.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_reach_gate.py"; then
-    pass "message reach at the send boundary: reach? asked by the uplink alone for every peer push, refused-reach, owed, same owner, projectless (test_reach_gate.py)"
-  else fail "message reach at the send boundary: reach? asked by the uplink alone for every peer push, refused-reach, owed, same owner, projectless (test_reach_gate.py)"; fi
-  if python3 "$SCRIPT_DIR/test_heads.py"; then pass "an own writer of no session waits for its upstream's head on a new enrolment (test_heads.py)"; else
-    fail "an own writer of no session waits for its upstream's head on a new enrolment (test_heads.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_rl10_probes.py"; then
-    pass "what the rl10 replay checks in place of its probes: a position is its log's, a words? held to the log it names, a member any session staged here, an unattested scene (test_rl10_probes.py)"
-  else fail "what the rl10 replay checks in place of its probes: a position is its log's, a words? held to the log it names, a member any session staged here, an unattested scene (test_rl10_probes.py)"; fi
+  suite "a gate process's deliveries: its mode, receipts, admission, stop, retries, restarts (test_holder_deliveries.py)" \
+    python3 -B "$SCRIPT_DIR/test_holder_deliveries.py"
+  suite "the uplink to the endpoint (test-uplink.sh)" \
+    "$SCRIPT_DIR/test-uplink.sh"
+  suite "hub projects, and the hub verbs on an endpoint's enrollment (test-hub.sh)" \
+    "$SCRIPT_DIR/test-hub.sh"
+  suite "the endpoint (RL10): discovery, the cutover's identity, revocations, policy, legacy-key? (test_rl10.py)" \
+    python3 "$SCRIPT_DIR/test_rl10.py"
+  suite "the endpoint stand-in: the hand-off between two machines, known by MAWS's rule (test_endpoint_standin.py)" \
+    python3 -B "$SCRIPT_DIR/test_endpoint_standin.py"
+  suite "audience streams on the writing side: the names, a session's own stream, the split say, the private sender's refusal, redaction, an unreadable record (test_streams.py)" \
+    python3 -B "$SCRIPT_DIR/test_streams.py"
+  suite "the endpoint's policy-cache rebuild: snapshots? answered in bounded pages, remote writers only, the last done (test_snapshots.py)" \
+    python3 "$SCRIPT_DIR/test_snapshots.py"
+  split 2 "a person's words on a cut-over machine: members, receipts, revocations, words?, the deliverers, the label (test_words.py)" \
+    python3 "$SCRIPT_DIR/test_words.py"
+  suite "a reply in the words door's store, delivered on the endpoint's word: its routes, never twice, its note, its ends (test_words_reply.py)" \
+    python3 -B "$SCRIPT_DIR/test_words_reply.py"
+  suite "the person's messages given up on, listed for MAWS (test_undelivered.py)" \
+    python3 -B "$SCRIPT_DIR/test_undelivered.py"
+  suite "a reply asked about on the endpoint's link and settled by the daemon's pass: press?, its answer, the listing, no older copy (test_words_asks.py)" \
+    python3 -B "$SCRIPT_DIR/test_words_asks.py"
+  suite "a sender's alias in the frames: quoted where it could read as the label or the syntax, bare otherwise, read back whole (test_frame_alias.py)" \
+    python3 -B "$SCRIPT_DIR/test_frame_alias.py"
+  suite "sminos setup: consent, settings, both service managers and recovery" \
+    python3 -B "$SCRIPT_DIR/test_setup.py"
+  suite "what a machine still owes: daemon owed's kinds, its bound and exit, the uplink's taken (test_owed.py)" \
+    python3 "$SCRIPT_DIR/test_owed.py"
+  suite "message reach on the log plane: the admitted have, retries, dead writers and voids (test_reach.py)" \
+    python3 -B "$SCRIPT_DIR/test_reach.py"
+  suite "a session's reach set by its owner: access and share, widening at the operator's terminal alone and through the app once the endpoint serves its record acts, the unlisted notice before the snapshot, unlisting through the endpoint's audience (test_visibility.py)" \
+    python3 -B "$SCRIPT_DIR/test_visibility.py"
+  suite "the sender's side of a not-reachable refusal: an own event settled withheld, its writer going on, its session told once, a withheld own snapshot restated once (test_withheld.py)" \
+    python3 -B "$SCRIPT_DIR/test_withheld.py"
+  suite "message reach at the send boundary: reach? asked by the uplink alone for every peer push, refused-reach, owed, same owner, projectless (test_reach_gate.py)" \
+    python3 -B "$SCRIPT_DIR/test_reach_gate.py"
+  suite "an own writer of no session waits for its upstream's head on a new enrolment (test_heads.py)" \
+    python3 "$SCRIPT_DIR/test_heads.py"
+  suite "what the rl10 replay checks in place of its probes: a position is its log's, a words? held to the log it names, a member any session staged here, an unattested scene (test_rl10_probes.py)" \
+    python3 -B "$SCRIPT_DIR/test_rl10_probes.py"
   # O10's RL10 conversation, MAWS's fixture copied byte for byte, replayed against sminos's own uplink
   # (rl10_conformance.py): every line as written, its probes checked over the whole conversation instead.
-  while IFS= read -r line; do
-    case "$line" in
-      "ok "*) pass "rl10 conformance: ${line#ok }" ;;
-      *) fail "rl10 conformance: ${line#FAIL }" ;;
-    esac
-  done < <(python3 -B "$SCRIPT_DIR/rl10_conformance.py" "$PLUGIN_ROOT/skills/sminos/scripts" "$SCRIPT_DIR/rl10-conversation.json" 2>&1)
-}
-run_suites_c() {
-  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_peer test_spawn); then
-    pass "RW2: test_peer test_spawn"
-  else fail "RW2: test_peer test_spawn"; fi
-  if python3 -B "$SCRIPT_DIR/test_worktrees.py"; then pass "managed worktrees (test_worktrees.py)"; else
-    fail "managed worktrees (test_worktrees.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_cli_cleanup.py"; then pass "thread CLI contracts (test_cli_cleanup.py)"; else
-    fail "thread CLI contracts (test_cli_cleanup.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_subagent_messaging.py"; then pass "subagent messaging contracts (test_subagent_messaging.py)"; else
-    fail "subagent messaging contracts (test_subagent_messaging.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_mod_cli_doors.py"; then pass "mod CLI doors (test_mod_cli_doors.py)"; else
-    fail "mod CLI doors (test_mod_cli_doors.py)"; fi
-  if "$SCRIPT_DIR/test-sync.sh"; then pass "sync through the endpoint, two machines (test-sync.sh)"; else
-    fail "sync through the endpoint, two machines (test-sync.sh)"; fi
-  if "$SCRIPT_DIR/test-archive.sh"; then pass "the archive of a hub project (test-archive.sh)"; else fail "the archive of a hub project (test-archive.sh)"; fi
-  if "$SCRIPT_DIR/test-org.sh"; then pass "the org's directory: machine projects, follow-only hellos (test-org.sh)"; else
-    fail "the org's directory: machine projects, follow-only hellos (test-org.sh)"; fi
-  if "$SCRIPT_DIR/test-remote.sh"; then pass "a repository is a project by its remote (test-remote.sh)"; else
-    fail "a repository is a project by its remote (test-remote.sh)"; fi
-  if "$SCRIPT_DIR/test-join.sh"; then pass "a session's project: its launch directory, join, moves (test-join.sh)"; else
-    fail "a session's project: its launch directory, join, moves (test-join.sh)"; fi
-  if "$SCRIPT_DIR/test-address.sh"; then pass "addressing across the org and the sender's copy (test-address.sh)"; else
-    fail "addressing across the org and the sender's copy (test-address.sh)"; fi
-  if "$SCRIPT_DIR/test-broadcast.sh"; then pass "a say to a scope: list's selector, recorded per project (test-broadcast.sh)"; else
-    fail "a say to a scope: list's selector, recorded per project (test-broadcast.sh)"; fi
-  if "$SCRIPT_DIR/test-guide.sh"; then pass "the SessionStart guidance (test-guide.sh)"; else
-    fail "the SessionStart guidance (test-guide.sh)"; fi
-  if "$SCRIPT_DIR/test-smns-guide-hook.sh"; then pass "the guidance's SessionStart hook (test-smns-guide-hook.sh)"; else
-    fail "the guidance's SessionStart hook (test-smns-guide-hook.sh)"; fi
-  if "$SCRIPT_DIR/test-who.sh"; then pass "a session's address and who reads it back (test-who.sh)"; else
-    fail "a session's address and who reads it back (test-who.sh)"; fi
-  echo
-  if python3 "$SCRIPT_DIR/test_session_plane.py"; then pass "the session plane: presence and subscriptions (test_session_plane.py)"; else
-    fail "the session plane: presence and subscriptions (test_session_plane.py)"; fi
-  if python3 "$SCRIPT_DIR/test_policy_requests.py"; then
-    pass "the machine's policy, requests and settlements, delivery outcomes (test_policy_requests.py)"; else
-    fail "the machine's policy, requests and settlements, delivery outcomes (test_policy_requests.py)"; fi
-  if python3 "$SCRIPT_DIR/test_rpcs.py"; then pass "the RPCs: checked, bound, at most once (test_rpcs.py)"; else
-    fail "the RPCs: checked, bound, at most once (test_rpcs.py)"; fi
-  if python3 "$SCRIPT_DIR/test_media.py"; then pass "a desk upload's files: no link followed, excluded, swept (test_media.py)"; else
-    fail "a desk upload's files: no link followed, excluded, swept (test_media.py)"; fi
-  if python3 "$SCRIPT_DIR/test_records.py"; then pass "each session's record: owners, origin, route, claimed at launch (test_records.py)"; else
-    fail "each session's record: owners, origin, route, claimed at launch (test_records.py)"; fi
-  if python3 "$SCRIPT_DIR/test_scale.py"; then
-    pass "a machine that follows its whole org: no walk per session, no stale re-join, the directory first (test_scale.py)"
-  else fail "a machine that follows its whole org: no walk per session, no stale re-join, the directory first (test_scale.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_bench_fleet.py"; then
-    pass "the fleet benchmark's figures, launches, stand-in session and sweep (test_bench_fleet.py)"
-  else fail "the fleet benchmark's figures, launches, stand-in session and sweep (test_bench_fleet.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_protected.py"; then
-    pass "macOS's protected folders: a session there told from what is recorded, no member moved on a directory not read, no derive fork in or above one (test_protected.py)"
-  else fail "macOS's protected folders: a session there told from what is recorded, no member moved on a directory not read, no derive fork in or above one (test_protected.py)"; fi
+  suite "rl10 conformance" \
+    python3 -B "$SCRIPT_DIR/rl10_conformance.py" "$PLUGIN_ROOT/skills/sminos/scripts" "$SCRIPT_DIR/rl10-conversation.json"
+  suite "managed worktrees (test_worktrees.py)" \
+    python3 -B "$SCRIPT_DIR/test_worktrees.py"
+  suite "thread CLI contracts (test_cli_cleanup.py)" \
+    python3 -B "$SCRIPT_DIR/test_cli_cleanup.py"
+  suite "subagent messaging contracts (test_subagent_messaging.py)" \
+    python3 -B "$SCRIPT_DIR/test_subagent_messaging.py"
+  suite "mod CLI doors (test_mod_cli_doors.py)" \
+    python3 -B "$SCRIPT_DIR/test_mod_cli_doors.py"
+  suite "sync through the endpoint, two machines (test-sync.sh)" \
+    "$SCRIPT_DIR/test-sync.sh"
+  suite "the archive of a hub project (test-archive.sh)" \
+    "$SCRIPT_DIR/test-archive.sh"
+  suite "the org's directory: machine projects, follow-only hellos (test-org.sh)" \
+    "$SCRIPT_DIR/test-org.sh"
+  suite "a repository is a project by its remote (test-remote.sh)" \
+    "$SCRIPT_DIR/test-remote.sh"
+  suite "a session's project: its launch directory, join, moves (test-join.sh)" \
+    "$SCRIPT_DIR/test-join.sh"
+  suite "addressing across the org and the sender's copy (test-address.sh)" \
+    "$SCRIPT_DIR/test-address.sh"
+  suite "a say to a scope: list's selector, recorded per project (test-broadcast.sh)" \
+    "$SCRIPT_DIR/test-broadcast.sh"
+  suite "the SessionStart guidance (test-guide.sh)" \
+    "$SCRIPT_DIR/test-guide.sh"
+  suite "the guidance's SessionStart hook (test-smns-guide-hook.sh)" \
+    "$SCRIPT_DIR/test-smns-guide-hook.sh"
+  suite "a session's address and who reads it back (test-who.sh)" \
+    "$SCRIPT_DIR/test-who.sh"
+  split 4 "the session plane: presence and subscriptions (test_session_plane.py)" \
+    python3 "$SCRIPT_DIR/test_session_plane.py"
+  suite "the machine's policy, requests and settlements, delivery outcomes (test_policy_requests.py)" \
+    python3 "$SCRIPT_DIR/test_policy_requests.py"
+  suite "the RPCs: checked, bound, at most once (test_rpcs.py)" \
+    python3 "$SCRIPT_DIR/test_rpcs.py"
+  suite "a desk upload's files: no link followed, excluded, swept (test_media.py)" \
+    python3 "$SCRIPT_DIR/test_media.py"
+  split 2 "each session's record: owners, origin, route, claimed at launch (test_records.py)" \
+    python3 "$SCRIPT_DIR/test_records.py"
+  suite "a machine that follows its whole org: no walk per session, no stale re-join, the directory first (test_scale.py)" \
+    python3 "$SCRIPT_DIR/test_scale.py"
+  suite "the fleet benchmark's figures, launches, stand-in session and sweep (test_bench_fleet.py)" \
+    python3 -B "$SCRIPT_DIR/test_bench_fleet.py"
+  suite "macOS's protected folders: a session there told from what is recorded, no member moved on a directory not read, no derive fork in or above one (test_protected.py)" \
+    python3 -B "$SCRIPT_DIR/test_protected.py"
   # What a session runs, from its rows: DX4's shared vectors pin the derivation (jobs_parity.py, vendored by DC9).
-  while IFS= read -r line; do
-    case "$line" in "ok "*) pass "jobs parity: ${line#ok }" ;; *) fail "jobs parity: ${line#FAIL }" ;; esac
-  done < <(python3 "$SCRIPT_DIR/jobs_parity.py" "$PLUGIN_ROOT/skills/sminos/scripts" "$SCRIPT_DIR/dx4-jobs.json" 2>&1)
+  suite "jobs parity" \
+    python3 "$SCRIPT_DIR/jobs_parity.py" "$PLUGIN_ROOT/skills/sminos/scripts" "$SCRIPT_DIR/dx4-jobs.json"
   # The desk's route tables, one fixture per measured engine, which the bridge loads (MAWS vendors 2.1.307's): their
   # shape, what M1 enables, and what a table carried from an older one changed.
-  while IFS= read -r line; do
-    case "$line" in "ok "*) pass "route fixture: ${line#ok }" ;; *) fail "route fixture: ${line#FAIL }" ;; esac
-  done < <(python3 "$SCRIPT_DIR/routes_check.py" "$SCRIPT_DIR"/routes-*.json 2>&1)
-  if python3 -B "$SCRIPT_DIR/test_left_behind.py"; then pass "subagents a background move left behind: the notice, the link (test_left_behind.py)"; else
-    fail "subagents a background move left behind: the notice, the link (test_left_behind.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_check.py"; then pass "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; else
-    fail "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_machine.py"; then pass "what a machine gives a session: settings, a model that answers, its shell, linger (test_move_machine.py)"; else
-    fail "what a machine gives a session: settings, a model that answers, its shell, linger (test_move_machine.py)"; fi
-  if python3 "$SCRIPT_DIR/test_subagents.py"; then
-    pass "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"
-  else fail "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)"; fi
-  if python3 "$SCRIPT_DIR/test_jobs.py"; then pass "the jobs ledger: rows in any batches, copies (test_jobs.py)"; else
-    fail "the jobs ledger: rows in any batches, copies (test_jobs.py)"; fi
-  if python3 "$SCRIPT_DIR/test_reply.py"; then
-    pass "a seat's reply is the last thing it said, a final message through the tool included (test_reply.py)"
-  else fail "a seat's reply is the last thing it said, a final message through the tool included (test_reply.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_stdin_bodies.py"; then
-    pass "each verb's prose from stdin, and the launcher on a session's PATH (test_stdin_bodies.py)"
-  else fail "each verb's prose from stdin, and the launcher on a session's PATH (test_stdin_bodies.py)"; fi
+  suite "route fixture" \
+    python3 "$SCRIPT_DIR/routes_check.py" "$SCRIPT_DIR"/routes-*.json
+  suite "subagents a background move left behind: the notice, the link (test_left_behind.py)" \
+    python3 -B "$SCRIPT_DIR/test_left_behind.py"
+  suite "a move's check: what a session uses, ssh read and not run, the other machine's answer, the words (test_move_check.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_check.py"
+  suite "what a machine gives a session: settings, a model that answers, its shell, linger (test_move_machine.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_machine.py"
+  suite "list --subagents: each agent's lifecycle from the engine or the disk, the tree, --done (test_subagents.py)" \
+    python3 "$SCRIPT_DIR/test_subagents.py"
+  suite "the jobs ledger: rows in any batches, copies (test_jobs.py)" \
+    python3 "$SCRIPT_DIR/test_jobs.py"
+  suite "a seat's reply is the last thing it said, a final message through the tool included (test_reply.py)" \
+    python3 "$SCRIPT_DIR/test_reply.py"
+  suite "each verb's prose from stdin, and the launcher on a session's PATH (test_stdin_bodies.py)" \
+    python3 -B "$SCRIPT_DIR/test_stdin_bodies.py"
   # EN.G1 (docs/doperpowers/plans/2026-11-21-sminos-environments-en-g1.md): its five suite files and its live check's
   # (test-fresh-machine.sh), here and nowhere else.
-  if python3 -B "$SCRIPT_DIR/test_notice.py"; then
-    pass "a machine's notice: the marker, its route and frame, a direct send's runs, say --exit-held (test_notice.py)"
-  else fail "a machine's notice: the marker, its route and frame, a direct send's runs, say --exit-held (test_notice.py)"; fi
-  if "$SCRIPT_DIR/test-notice-machines.sh"; then
-    pass "a machine's notice between two machines: the thread's current session, the frame, going on (test-notice-machines.sh)"
-  else fail "a machine's notice between two machines: the thread's current session, the frame, going on (test-notice-machines.sh)"; fi
-  if "$SCRIPT_DIR/test-fresh-machine.sh"; then
-    pass "a machine enrolled late: no thread until the spawner is read, the backlog a page at a time, the row wins (test-fresh-machine.sh)"
-  else fail "a machine enrolled late: no thread until the spawner is read, the backlog a page at a time, the row wins (test-fresh-machine.sh)"; fi
-  if FRESH_MACHINE_ORDER=reverse "$SCRIPT_DIR/test-fresh-machine.sh"; then
-    pass "the same with the backlog's writers in reverse order: nothing depends on the hub's lexical order"
-  else fail "the same with the backlog's writers in reverse order: nothing depends on the hub's lexical order"; fi
-  if python3 -B "$SCRIPT_DIR/test_who_thread.py"; then
-    pass "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"
-  else fail "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_trust.py"; then
-    pass "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"
-  else fail "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_handover_cut.py"; then
-    pass "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"
-  else fail "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_fate.py"; then
-    pass "a sender learns how far its message is known to have come, and nothing of a session it may not reach (test_fate.py)"
-  else fail "a sender learns how far its message is known to have come, and nothing of a session it may not reach (test_fate.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_arrival.py"; then
-    pass "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"
-  else fail "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_peer_rpc.py"; then
-    pass "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"
-  else fail "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)"; fi
+  suite "a machine's notice: the marker, its route and frame, a direct send's runs, say --exit-held (test_notice.py)" \
+    python3 -B "$SCRIPT_DIR/test_notice.py"
+  suite "a machine's notice between two machines: the thread's current session, the frame, going on (test-notice-machines.sh)" \
+    "$SCRIPT_DIR/test-notice-machines.sh"
+  suite "a machine enrolled late: no thread until the spawner is read, the backlog a page at a time, the row wins (test-fresh-machine.sh)" \
+    "$SCRIPT_DIR/test-fresh-machine.sh"
+  suite "the same with the backlog's writers in reverse order: nothing depends on the hub's lexical order" \
+    env FRESH_MACHINE_ORDER=reverse "$SCRIPT_DIR/test-fresh-machine.sh"
+  suite "who --thread: the thread a name is, one JSON line for devcloud vm owner (test_who_thread.py)" \
+    python3 -B "$SCRIPT_DIR/test_who_thread.py"
+  suite "a folder trusted for a spawn, its limits, and Claude Code's config file (test_trust.py)" \
+    python3 -B "$SCRIPT_DIR/test_trust.py"
+  suite "a hand-over whose deliverer is killed at each point of it leaves the message in the conversation once (test_handover_cut.py)" \
+    python3 -B "$SCRIPT_DIR/test_handover_cut.py"
+  suite "a sender learns how far its message is known to have come, and nothing of a session it may not reach (test_fate.py)" \
+    python3 -B "$SCRIPT_DIR/test_fate.py"
+  suite "whether a message entered the conversation: a lost one sent again once and in order, held back, the owner told once, off (test_arrival.py)" \
+    python3 -B "$SCRIPT_DIR/test_arrival.py"
+  suite "peer-machine RL2 RPC, hub-only ListEnv, composite peer ledger, and remote spawn/halt/retire recovery (test_peer_rpc.py)" \
+    python3 -B "$SCRIPT_DIR/test_peer_rpc.py"
   # EN.G2's M2: the question channel show asks devcloud (its rendering is test_channels_roster.py's, in channels).
-  if python3 -B "$SCRIPT_DIR/test_vm_info.py"; then
-    pass "devcloud vm info asked for channel show: its bound, devcloud's own replies read, unavailable, failed, each reply not whole (test_vm_info.py)"
-  else fail "devcloud vm info asked for channel show: its bound, devcloud's own replies read, unavailable, failed, each reply not whole (test_vm_info.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_git_isolation.py"; then pass "a fixture's git under a caller's GIT_DIR and GIT_WORK_TREE leaves the caller's repository (test_git_isolation.py)"; else
-    fail "a fixture's git under a caller's GIT_DIR and GIT_WORK_TREE leaves the caller's repository (test_git_isolation.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_summary.py"; then pass "a session's summary: asked with its line at every derive and compaction, read from a marked answer, shown by who @<session> and who <commit>, never a withdrawn session's, and who wrote it in list --json (test_summary.py)"; else
-    fail "a session's summary: asked with its line at every derive and compaction, read from a marked answer, shown by who @<session> and who <commit>, never a withdrawn session's, and who wrote it in list --json (test_summary.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_find.py"; then pass "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)"; else
-    fail "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)"; fi
-}
-run_suites_d() {
-  if (cd "$SCRIPT_DIR/rw2" && python3 -B -m unittest test_faults); then
-    pass "RW2: test_faults"
-  else fail "RW2: test_faults"; fi
+  suite "devcloud vm info asked for channel show: its bound, devcloud's own replies read, unavailable, failed, each reply not whole (test_vm_info.py)" \
+    python3 -B "$SCRIPT_DIR/test_vm_info.py"
+  suite "a fixture's git under a caller's GIT_DIR and GIT_WORK_TREE leaves the caller's repository (test_git_isolation.py)" \
+    python3 -B "$SCRIPT_DIR/test_git_isolation.py"
+  suite "a session's summary: asked with its line at every derive and compaction, read from a marked answer, shown by who @<session> and who <commit>, never a withdrawn session's, and who wrote it in list --json (test_summary.py)" \
+    python3 -B "$SCRIPT_DIR/test_summary.py"
+  suite "find as the org's search: one internal call on the first-party login, list --org's corpus capped, the shorts checked, the gate (test_find.py)" \
+    python3 -B "$SCRIPT_DIR/test_find.py"
   # The question sheet's C2, M1 (docs/doperpowers/plans/2026-11-23-question-sheet-c2-sminos.md): the published set
   # (sminos/types/sheet/), the door and the reader.
-  if python3 -B "$SCRIPT_DIR/test_sheet_contract.py"; then
-    pass "the question sheet's published set: the generator's, valid, the reader's model, the envelopes, the door (test_sheet_contract.py)"
-  else fail "the question sheet's published set: the generator's, valid, the reader's model, the envelopes, the door (test_sheet_contract.py)"; fi
+  suite "the question sheet's published set: the generator's, valid, the reader's model, the envelopes, the door (test_sheet_contract.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_contract.py"
   # M2: the step, the lock, the command's other verbs; the vectors (sheet-vectors/) for what the set does not carry.
-  if python3 -B "$SCRIPT_DIR/test_sheet_step.py"; then
-    pass "the question sheet's step: every fixture and vector replays, the envelopes, the context, the verbs, deaths, bounds, at once (test_sheet_step.py)"
-  else fail "the question sheet's step: every fixture and vector replays, the envelopes, the context, the verbs, deaths, bounds, at once (test_sheet_step.py)"; fi
+  suite "the question sheet's step: every fixture and vector replays, the envelopes, the context, the verbs, deaths, bounds, at once (test_sheet_step.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_step.py"
   # M6: the project log's projection, the stop cleanup's pass, removal's closings, the daemon's sweep.
-  if python3 -B "$SCRIPT_DIR/test_sheet_log.py"; then
-    pass "the question sheet in the project log: one question and its real answer across stop and resume, where each goes, removal and the sweep (test_sheet_log.py)"
-  else fail "the question sheet in the project log: one question and its real answer across stop and resume, where each goes, removal and the sweep (test_sheet_log.py)"; fi
+  suite "the question sheet in the project log: one question and its real answer across stop and resume, where each goes, removal and the sweep (test_sheet_log.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_log.py"
   # C6.4 (MAWS's docs/doperpowers/plans/2026-12-01-question-sheet-c6-4-reach.md): a registration's two versions, the
   # facts a version-2 one reaches a session by, the probe and the step.
-  if python3 -B "$SCRIPT_DIR/test_sheet_reach.py"; then
-    pass "the question sheet's reach: both versions read, R9's table, the facts, the probe and the step (test_sheet_reach.py)"
-  else fail "the question sheet's reach: both versions read, R9's table, the facts, the probe and the step (test_sheet_reach.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_tasks_contract.py"; then
-    pass "the Task Board's published set: the generator's, valid, every fixture replayed, the readers, the texts (test_tasks_contract.py)"
-  else fail "the Task Board's published set: the generator's, valid, every fixture replayed, the readers, the texts (test_tasks_contract.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_tasks.py"; then
-    pass "the Task Board: the store, the door, the start line, the target and a /clear's pair (test_tasks.py)"
-  else fail "the Task Board: the store, the door, the start line, the target and a /clear's pair (test_tasks.py)"; fi
-  if "$SCRIPT_DIR/test-tasks-hook.sh"; then pass "the Task Board's SessionStart hook: printed first, marked after (test-tasks-hook.sh)"; else
-    fail "the Task Board's SessionStart hook: printed first, marked after (test-tasks-hook.sh)"; fi
-  if python3 -B "$SCRIPT_DIR/test_tasks_telling.py"; then
-    pass "the Task Board telling the asker: the table, the notice, the tell, a due sending, the ended line, the hourly duty (test_tasks_telling.py)"
-  else fail "the Task Board telling the asker: the table, the notice, the tell, a due sending, the ended line, the hourly duty (test_tasks_telling.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_task_files.py"; then
-    pass "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"
-  else fail "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)"; fi
+  suite "the question sheet's reach: both versions read, R9's table, the facts, the probe and the step (test_sheet_reach.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_reach.py"
+  suite "the Task Board's published set: the generator's, valid, every fixture replayed, the readers, the texts (test_tasks_contract.py)" \
+    python3 -B "$SCRIPT_DIR/test_tasks_contract.py"
+  suite "the Task Board: the store, the door, the start line, the target and a /clear's pair (test_tasks.py)" \
+    python3 -B "$SCRIPT_DIR/test_tasks.py"
+  suite "the Task Board's SessionStart hook: printed first, marked after (test-tasks-hook.sh)" \
+    "$SCRIPT_DIR/test-tasks-hook.sh"
+  suite "the Task Board telling the asker: the table, the notice, the tell, a due sending, the ended line, the hourly duty (test_tasks_telling.py)" \
+    python3 -B "$SCRIPT_DIR/test_tasks_telling.py"
+  suite "the Task Board's files: the kinds, --attach, stage and file, the human's lines, the readers, the sweep, beneath descriptors (test_task_files.py)" \
+    python3 -B "$SCRIPT_DIR/test_task_files.py"
   # B9 (docs/doperpowers/plans/2026-12-06-task-board-b9-linked-files.md): a linked file copied to the board.
-  if python3 -B "$SCRIPT_DIR/test_task_links.py"; then
-    pass "the Task Board's linked copies: the writer's reading and its table, the copy at the write, the lines, the readers, the sweep, an older sminos (test_task_links.py)"
-  else fail "the Task Board's linked copies: the writer's reading and its table, the copy at the write, the lines, the readers, the sweep, an older sminos (test_task_links.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_task_defer.py"; then
-    pass "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"
-  else fail "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)"; fi
+  suite "the Task Board's linked copies: the writer's reading and its table, the copy at the write, the lines, the readers, the sweep, an older sminos (test_task_links.py)" \
+    python3 -B "$SCRIPT_DIR/test_task_links.py"
+  suite "the Task Board's deferral: defer and undefer at the door, what ends one, the day, the readers, the command line, an older sminos (test_task_defer.py)" \
+    python3 -B "$SCRIPT_DIR/test_task_defer.py"
   # The hosted store's H6 (#723): an act pressed while its machine could not be reached.
-  if python3 -B "$SCRIPT_DIR/test_task_press.py"; then
-    pass "the Task Board's presses: the pressed time and what it leaves alone, the deferral a line was drawn over, kept, an older sminos (test_task_press.py)"
-  else fail "the Task Board's presses: the pressed time and what it leaves alone, the deferral a line was drawn over, kept, an older sminos (test_task_press.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_task_closers.py"; then
-    pass "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"
-  else fail "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_task_delivery.py"; then
-    pass "what became of a Task Board notice: the sending's event, the readers' delivery, show, an older sminos, nothing else moved (test_task_delivery.py)"
-  else fail "what became of a Task Board notice: the sending's event, the readers' delivery, show, an older sminos, nothing else moved (test_task_delivery.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_board.py"; then
-    pass "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"
-  else fail "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)"; fi
+  suite "the Task Board's presses: the pressed time and what it leaves alone, the deferral a line was drawn over, kept, an older sminos (test_task_press.py)" \
+    python3 -B "$SCRIPT_DIR/test_task_press.py"
+  suite "how a Task Board task closes: a session's done, any session's reopen, the dismissal, the readers, the fifth and sixth forms, an older sminos (test_task_closers.py)" \
+    python3 -B "$SCRIPT_DIR/test_task_closers.py"
+  suite "what became of a Task Board notice: the sending's event, the readers' delivery, show, an older sminos, nothing else moved (test_task_delivery.py)" \
+    python3 -B "$SCRIPT_DIR/test_task_delivery.py"
+  suite "the ticket board's plugin called: the guide's line, the /clear grant, a retire's settle, the ending pass's (test_board.py)" \
+    python3 -B "$SCRIPT_DIR/test_board.py"
   # C8 (MAWS's docs/doperpowers/plans/2026-12-02-question-sheet-c8-moved-conversation.md): a moved conversation's record.
-  if python3 -B "$SCRIPT_DIR/test_sheet_moved.py"; then
-    pass "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"
-  else fail "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_sheet_press.py"; then
-    pass "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"
-  else fail "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)"; fi
+  suite "a moved conversation's sheet: the row, what is due, adoption and its waits, the door, the probe, the cleanup, the projection, a chain (test_sheet_moved.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_moved.py"
+  suite "a press on the sheet: the door, what put prints, the reader's snapshot, sheet version, the digest, the envelope, a move (test_sheet_press.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_press.py"
   # C9's Track H (docs/doperpowers/plans/2026-12-06-question-sheet-c9-sminos.md): an option's HTML preview.
-  if python3 -B "$SCRIPT_DIR/test_sheet_preview.py"; then
-    pass "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"
-  else fail "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)"; fi
+  suite "an option's HTML preview: the marker through the step, show's mark, what the model is told, the earlier copy on mixed (test_sheet_preview.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_preview.py"
   # C9's Track V: the step copies a video into the record; it prints the lock's hold, two figures for the plan.
-  if python3 -B "$SCRIPT_DIR/test_sheet_video.py"; then
-    pass "a video on a question: the copy on real files, the bound, a call the record holds, the reclaim, show, what the model is told, the lock's hold (test_sheet_video.py)"
-  else fail "a video on a question: the copy on real files, the bound, a call the record holds, the reclaim, show, what the model is told, the lock's hold (test_sheet_video.py)"; fi
+  suite "a video on a question: the copy on real files, the bound, a call the record holds, the reclaim, show, what the model is told, the lock's hold (test_sheet_video.py)" \
+    python3 -B "$SCRIPT_DIR/test_sheet_video.py"
   # FV3 (docs/doperpowers/plans/2026-12-03-fleet-view-fv3-channel-act.md): a keyed door's ledger, and the channel door's set.
-  if python3 -B "$SCRIPT_DIR/test_doors.py"; then
-    pass "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"
-  else fail "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channel_act_contract.py"; then
-    pass "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"
-  else fail "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_words_act_contract.py"; then
-    pass "the words door's published set: the generator's, valid, --set, the invalid lines refused, the notes sminos composes (test_words_act_contract.py)"
-  else fail "the words door's published set: the generator's, valid, --set, the invalid lines refused, the notes sminos composes (test_words_act_contract.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_released.py"; then
-    pass "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"
-  else fail "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)"; fi
+  suite "a keyed door's ledger: the lines, K2's table, no answer, the file, the lock, the prune (test_doors.py)" \
+    python3 -B "$SCRIPT_DIR/test_doors.py"
+  suite "the channel door's published set: the generator's, valid, --set, the invalid lines refused (test_channel_act_contract.py)" \
+    python3 -B "$SCRIPT_DIR/test_channel_act_contract.py"
+  suite "the words door's published set: the generator's, valid, --set, the invalid lines refused, the notes sminos composes (test_words_act_contract.py)" \
+    python3 -B "$SCRIPT_DIR/test_words_act_contract.py"
+  suite "a session MAWS released: a member, stopped; held, listed, delivered once; only MAWS ends it (test_released.py)" \
+    python3 -B "$SCRIPT_DIR/test_released.py"
   # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (a) to (c).
-  if python3 -B "$SCRIPT_DIR/test_spawn_edge.py"; then
-    pass "the spawn edge as it leaves a machine: a cross-machine spawner and its machine, withheld until its audience is known, list --org's published edge, first_joined (test_spawn_edge.py)"
-  else fail "the spawn edge as it leaves a machine: a cross-machine spawner and its machine, withheld until its audience is known, list --org's published edge, first_joined (test_spawn_edge.py)"; fi
+  suite "the spawn edge as it leaves a machine: a cross-machine spawner and its machine, withheld until its audience is known, list --org's published edge, first_joined (test_spawn_edge.py)" \
+    python3 -B "$SCRIPT_DIR/test_spawn_edge.py"
   # MAWS's docs/doperpowers/specs/2026-12-04-peer-sessions-design.md §13 (d).
-  if python3 -B "$SCRIPT_DIR/test_send_session.py"; then
-    pass "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"
-  else fail "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)"; fi
+  suite "send --session: only to the session that fills the target, nothing recorded otherwise; every send's id line (test_send_session.py)" \
+    python3 -B "$SCRIPT_DIR/test_send_session.py"
   # The events spec's M1 (docs/doperpowers/specs/2026-12-13-sminos-on-events-design.md): the waiter, pokes, recovery, presence.
-  if python3 -B "$SCRIPT_DIR/test_waiter.py"; then
-    pass "the waiter's kernel queue and the poke datagram: each write's hint, an exit not ours, deadlines, the hooks; the shape, a reader's rules, a writer never blocked (test_waiter.py)"
-  else fail "the waiter's kernel queue and the poke datagram: each write's hint, an exit not ours, deadlines, the hooks; the shape, a reader's rules, a writer never blocked (test_waiter.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_projection.py"; then
-    pass "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"
-  else fail "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)"; fi
+  suite "the waiter's kernel queue and the poke datagram: each write's hint, an exit not ours, deadlines, the hooks; the shape, a reader's rules, a writer never blocked (test_waiter.py)" \
+    python3 -B "$SCRIPT_DIR/test_waiter.py"
+  suite "the projection's coverage and sessions: item 5's recoveries, presence against today's reader, daemon status's coverage (test_projection.py)" \
+    python3 -B "$SCRIPT_DIR/test_projection.py"
   # M2: the member layer from per-writer cursors, and item 8's golden comparison with view_of.
-  if python3 -B "$SCRIPT_DIR/test_members.py"; then
-    pass "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"
-  else fail "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_members_golden.py"; then
-    pass "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; and the member layer a real waiter feeds agrees (test_members_golden.py)"
-  else fail "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; and the member layer a real waiter feeds agrees (test_members_golden.py)"; fi
+  suite "the member layer's rows from per-writer cursors equal today's projection after every kind of change, reading only what moved (test_members.py)" \
+    python3 -B "$SCRIPT_DIR/test_members.py"
+  suite "item 8: the projection's member rows equal view_of's on every E1 case, over stores of this code and of 1.27.10, 1.51.0 and 1.95.7; and the member layer a real waiter feeds agrees (test_members_golden.py)" \
+    python3 -B "$SCRIPT_DIR/test_members_golden.py"
   # M7: the delivery path's read of a recipient's own membership, keyed by offset.
-  if python3 -B "$SCRIPT_DIR/test_own_membership.py"; then
-    pass "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"
-  else fail "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_upload_read.py"; then
-    pass "the upload pass's read of a writer past what was sent equals today's whole read after every kind of change and for any sent, reading only what was appended (test_upload_read.py)"
-  else fail "the upload pass's read of a writer past what was sent equals today's whole read after every kind of change and for any sent, reading only what was appended (test_upload_read.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_migrate_reads.py"; then
-    pass "migrate leaves the same files with its seat-record reads kept by stat key as with every record parsed, and parses none that held still (test_migrate_reads.py)"
-  else fail "migrate leaves the same files with its seat-record reads kept by stat key as with every record parsed, and parses none that held still (test_migrate_reads.py)"; fi
+  suite "a seat-less recipient's membership read on the delivery path equals today's whole read after every kind of change, reading only what was appended (test_own_membership.py)" \
+    python3 -B "$SCRIPT_DIR/test_own_membership.py"
+  suite "the upload pass's read of a writer past what was sent equals today's whole read after every kind of change and for any sent, reading only what was appended (test_upload_read.py)" \
+    python3 -B "$SCRIPT_DIR/test_upload_read.py"
+  suite "migrate leaves the same files with its seat-record reads kept by stat key as with every record parsed, and parses none that held still (test_migrate_reads.py)" \
+    python3 -B "$SCRIPT_DIR/test_migrate_reads.py"
   # M3: daemon run's loop on the projection, its obligations and deadlines (sminos_loop).
-  if python3 -B "$SCRIPT_DIR/test_loop.py"; then
-    pass "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"
-  else fail "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_loop_refused.py"; then
-    pass "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"
-  else fail "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_daemon_children.py"; then
-    pass "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"
-  else fail "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)"; fi
+  split 4 "daemon run on the projection: local delivery's latency, every obligation's reason to run again, hints never counted, durations, no durable effect without current absence, a restart's reconstruction (test_loop.py)" \
+    python3 -B "$SCRIPT_DIR/test_loop.py"
+  suite "daemon run on the projection: a refusal the bridge keeps after delivery is reported by its own fact (test_loop_refused.py)" \
+    python3 -B "$SCRIPT_DIR/test_loop_refused.py"
+  suite "daemon run reaps the children an image before a restart in place left, in both loops, and never a pid that is no longer the one found (test_daemon_children.py)" \
+    python3 -B "$SCRIPT_DIR/test_daemon_children.py"
   # M4: the uplink on the projection's baseline and deltas (sminos_feed).
-  if python3 -B "$SCRIPT_DIR/test_feed.py"; then
-    pass "the projection's feed: a baseline and gap-free deltas, a gap, an epoch and a fallen-behind subscriber each rebaselined, a sync after its rows, the owner's socket alone (test_feed.py)"
-  else fail "the projection's feed: a baseline and gap-free deltas, a gap, an epoch and a fallen-behind subscriber each rebaselined, a sync after its rows, the owner's socket alone (test_feed.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_uplink_events.py"; then
-    pass "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"
-  else fail "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_task_status.py"; then
-    pass "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"
-  else fail "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)"; fi
+  suite "the projection's feed: a baseline and gap-free deltas, a gap, an epoch and a fallen-behind subscriber each rebaselined, a sync after its rows, the owner's socket alone (test_feed.py)" \
+    python3 -B "$SCRIPT_DIR/test_feed.py"
+  suite "the uplink on the feed: item 4's endpoint legs, an older copy's nudge, a feed gap's rebaseline, no reconciliation, the upload window across a restart (test_uplink_events.py)" \
+    python3 -B "$SCRIPT_DIR/test_uplink_events.py"
+  suite "the Task Board's status kept by daemon run: task status's answer through the store, the board, a hand-off, sessions, a restart in place, a stopped producer (test_task_status.py)" \
+    python3 -B "$SCRIPT_DIR/test_task_status.py"
   # M10: each spawner's threads (sminos_threads_status).
-  if python3 -B "$SCRIPT_DIR/test_threads_status.py"; then
-    pass "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"
-  else fail "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)"; fi
+  suite "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)" \
+    python3 -B "$SCRIPT_DIR/test_threads_status.py"
   # M6: the thin CLI (sminos_thin, sminos_executor).
-  if python3 -B "$SCRIPT_DIR/test_thin.py"; then
-    pass "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"
-  else fail "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)"; fi
+  suite "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)" \
+    python3 -B "$SCRIPT_DIR/test_thin.py"
   # Ticket #911: derive's forks when the engine stalls.
-  if python3 -B "$SCRIPT_DIR/test_derive_pause.py"; then
-    pass "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"
-  else fail "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)"; fi
-}
-# The suites of a session's move (docs/doperpowers/specs/2026-12-26-session-move-design.md), a gate of their own.
-run_suites_move() {
+  suite "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)" \
+    python3 -B "$SCRIPT_DIR/test_derive_pause.py"
+  # A session's move between machines (docs/doperpowers/specs/2026-12-26-session-move-design.md).
   # M3: its cargo and worktrees.
-  if python3 -B "$SCRIPT_DIR/test_move_cargo.py"; then
-    pass "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"
-  else fail "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)"; fi
+  split 3 "a session's cargo: passes, the fence, worktrees, conflicts, the way back, cuts at every step (test_move_cargo.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_cargo.py"
   # M4: rest and stop, the gate and the stand-ins, the shell hooks behind a gate (the module: tests/mods/move.test.ts).
-  if python3 -B "$SCRIPT_DIR/test_move_process.py"; then
-    pass "which process one is: its name, frozen, gone, not to be told, what the engine's record means (test_move_process.py)"
-  else fail "which process one is: its name, frozen, gone, not to be told, what the engine's record means (test_move_process.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_rest.py"; then
-    pass "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"
-  else fail "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_gate.py"; then
-    pass "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)"
-  else fail "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)"; fi
-  if "$SCRIPT_DIR/test-move-hooks.sh"; then pass "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; else
-    fail "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_carriers.py"; then
-    pass "what other programs keep for a session that moves: carried, busy, failed, staying, never on a disk (test_move_carriers.py)"
-  else fail "what other programs keep for a session that moves: carried, busy, failed, staying, never on a disk (test_move_carriers.py)"; fi
+  suite "which process one is: its name, frozen, gone, not to be told, what the engine's record means (test_move_process.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_process.py"
+  suite "a session stopped at rest: its commands run on, its helpers end, refused, taken up again, thawed (test_move_rest.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_rest.py"
+  suite "a moved session's gate: what each loop is told, the files, the proof, a stand-in over a link that drops (test_move_gate.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_gate.py"
+  suite "the shell hooks behind a gate, and where a session lives elsewhere (test-move-hooks.sh)" \
+    "$SCRIPT_DIR/test-move-hooks.sh"
+  suite "what other programs keep for a session that moves: carried, busy, failed, staying, never on a disk (test_move_carriers.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_carriers.py"
   # M5: the mover.
-  if python3 -B "$SCRIPT_DIR/test_move_journal.py"; then
-    pass "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"
-  else fail "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_worker.py"; then
-    pass "a session's move as a model: every step cut, failed and paused, every way the link goes, one home and every message once (test_move_worker.py)"
-  else fail "a session's move as a model: every step cut, failed and paused, every way the link goes, one home and every message once (test_move_worker.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_parts.py"; then
-    pass "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"
-  else fail "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_move_live.py"; then
-    pass "the live rig's parts that need no machine: its processes, its disk, what a Linux container is given (test_move_live.py)"
-  else fail "the live rig's parts that need no machine: its processes, its disk, what a Linux container is given (test_move_live.py)"; fi
+  suite "a move's journal: its states, words, one worker, what came whole over the link (test_move_journal.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_journal.py"
+  suite "a session's move as a model: every step cut, failed and paused, every way the link goes, one home and every message once (test_move_worker.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_worker.py"
+  suite "a session's move at the engine, the telling, move and moves, the daemon's part (test_move_parts.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_parts.py"
+  suite "the live rig's parts that need no machine: its processes, its disk, what a Linux container is given (test_move_live.py)" \
+    python3 -B "$SCRIPT_DIR/test_move_live.py"
   # M2: where the session lives, and what sminos keeps of it and owes it.
-  if python3 -B "$SCRIPT_DIR/test_home.py"; then
-    pass "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"
-  else fail "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_home_paths.py"; then
-    pass "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"
-  else fail "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)"; fi
-}
-run_suites() { run_suites_a; run_suites_b; run_suites_c; run_suites_d; run_suites_move; }
-# The declared channels' suites (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md), a
-# gate of their own (sminos-channels).
-run_channels() {
-  if python3 -B "$SCRIPT_DIR/test_channels.py"; then
-    pass "a channel id told from a project's at every door: the vectors, the kind, names, the .smns rule, an older join (test_channels.py)"
-  else fail "a channel id told from a project's at every door: the vectors, the kind, names, the .smns rule, an older join (test_channels.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_wire.py"; then
-    pass "the wire: the checker's breaches, a thread's channels on its member frame, a channel's follow, a real uplink over an older copy's join (test_channels_wire.py)"
-  else fail "the wire: the checker's breaches, a thread's channels on its member frame, a channel's follow, a real uplink over an older copy's join (test_channels_wire.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_store.py"; then
-    pass "a thread's declared set: one durable operation, its statement and its reader, against a wake (test_channels_store.py)"
-  else fail "a thread's declared set: one durable operation, its statement and its reader, against a wake (test_channels_store.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_life.py"; then
-    pass "the set across a thread's life: the log kept equal to the record, a return, a continuation, an absorption (test_channels_life.py)"
-  else fail "the set across a thread's life: the log kept equal to the record, a return, a continuation, an absorption (test_channels_life.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_requests.py"; then
-    pass "requests on one machine: every row of the table, under the lock, the words, order and identity (test_channels_requests.py)"
-  else fail "requests on one machine: every row of the table, under the lock, the words, order and identity (test_channels_requests.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_roster.py"; then
-    pass "the roster, the listing and the pool: list's sections, --channel, answers, channel show and env (test_channels_roster.py)"
-  else fail "the roster, the listing and the pool: list's sections, --channel, answers, channel show and env (test_channels_roster.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_names.py"; then
-    pass "names through a channel: a verb's target, a bare alias through a shared channel, every row of the id rule (test_channels_names.py)"
-  else fail "names through a channel: a verb's target, a bare alias through a shared channel, every row of the id rule (test_channels_names.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_debt.py"; then
-    pass "what a channel owes a thread: by its id, past its boundary, across every transition; daemon owed (test_channels_debt.py)"
-  else fail "what a channel owes a thread: by its id, past its boundary, across every transition; daemon owed (test_channels_debt.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_delivery.py"; then
-    pass "a channel's message pushed, woken for and held, by the thread: the last check, the boundary, receipts, the frame (test_channels_delivery.py)"
-  else fail "a channel's message pushed, woken for and held, by the thread: the last check, the boundary, receipts, the frame (test_channels_delivery.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_say.py"; then
-    pass "saying into a channel: the doors, a member and an outsider, the reply line, the refusals, chat and list, the merge base's output (test_channels_say.py)"
-  else fail "saying into a channel: the doors, a member and an outsider, the reply line, the refusals, chat and list, the merge base's output (test_channels_say.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_lead.py"; then
-    pass "the lead: the verb at a terminal and its refusals, whose lead is in effect, the post as its human's words, a notice, channel show (test_channels_lead.py)"
-  else fail "the lead: the verb at a terminal and its refusals, whose lead is in effect, the post as its human's words, a notice, channel show (test_channels_lead.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_spawn.py"; then
-    pass "spawn --channel here: its statement, its refusals before a launch, its warnings after one, the deadline, the merge base's spawn (test_channels_spawn.py)"
-  else fail "spawn --channel here: its statement, its refusals before a launch, its warnings after one, the deadline, the merge base's spawn (test_channels_spawn.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channels_pools.py"; then
-    pass "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"
-  else fail "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channel_act.py"; then
-    pass "the channel door: a session refused, each act once a key, a create and an add cut, a devcloud host, the verdicts (test_channel_act.py)"
-  else fail "the channel door: a session refused, each act once a key, a create and an add cut, a devcloud host, the verdicts (test_channel_act.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channel_act_recovery.py"; then
-    pass "the channel door's add, remove, pin and unpin: every cut, no answer (test_channel_act_recovery.py)"
-  else fail "the channel door's add, remove, pin and unpin: every cut, no answer (test_channel_act_recovery.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channel_act_create.py"; then
-    pass "the channel door's create: every cut, a reach changed, two keys of one name, the creation lock, no answer (test_channel_act_create.py)"
-  else fail "the channel door's create: every cut, a reach changed, two keys of one name, the creation lock, no answer (test_channel_act_create.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channel_act_retire.py"; then
-    pass "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"
-  else fail "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_channel_act_bound.py"; then
-    pass "the channel door's sets 2 and 3: add, remove and create bound to the thread's session, at the door, at the carry, and past a carrier before set 3 (test_channel_act_bound.py)"
-  else fail "the channel door's sets 2 and 3: add, remove and create bound to the thread's session, at the door, at the carry, and past a carrier before set 3 (test_channel_act_bound.py)"; fi
-  if python3 -B "$SCRIPT_DIR/test_words_act.py"; then
-    pass "the words door: A1 to A9 through it, every cut of its apply, G7's refusals, nothing in a log (test_words_act.py)"
-  else fail "the words door: A1 to A9 through it, every cut of its apply, G7's refusals, nothing in a log (test_words_act.py)"; fi
-  echo
-  if "$SCRIPT_DIR/test-channels.sh"; then pass "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; else
-    fail "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)"; fi
-  if "$SCRIPT_DIR/test-channels-machines.sh"; then pass "channels across three machines: known for two holders and not a follower, a removal, a return, the last member (test-channels-machines.sh)"; else
-    fail "channels across three machines: known for two holders and not a follower, a removal, a return, the last member (test-channels-machines.sh)"; fi
+  suite "a session's home: the fold by home, each step cut at any write, messages read once and in order while it moves (test_home.py)" \
+    python3 -B "$SCRIPT_DIR/test_home.py"
+  suite "every way to a session that moved: channels, subagents, the hub's verdict, the uplink, tasks, replies, an older sminos, the check (test_home_paths.py)" \
+    python3 -B "$SCRIPT_DIR/test_home_paths.py"
+  # The declared channels (CH1 of docs/doperpowers/specs/2026-11-21-sminos-channels-ch-design.md).
+  suite "a channel id told from a project's at every door: the vectors, the kind, names, the .smns rule, an older join (test_channels.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels.py"
+  suite "the wire: the checker's breaches, a thread's channels on its member frame, a channel's follow, a real uplink over an older copy's join (test_channels_wire.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_wire.py"
+  suite "a thread's declared set: one durable operation, its statement and its reader, against a wake (test_channels_store.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_store.py"
+  suite "the set across a thread's life: the log kept equal to the record, a return, a continuation, an absorption (test_channels_life.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_life.py"
+  suite "requests on one machine: every row of the table, under the lock, the words, order and identity (test_channels_requests.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_requests.py"
+  suite "the roster, the listing and the pool: list's sections, --channel, answers, channel show and env (test_channels_roster.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_roster.py"
+  suite "names through a channel: a verb's target, a bare alias through a shared channel, every row of the id rule (test_channels_names.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_names.py"
+  suite "what a channel owes a thread: by its id, past its boundary, across every transition; daemon owed (test_channels_debt.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_debt.py"
+  suite "a channel's message pushed, woken for and held, by the thread: the last check, the boundary, receipts, the frame (test_channels_delivery.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_delivery.py"
+  suite "saying into a channel: the doors, a member and an outsider, the reply line, the refusals, chat and list, the merge base's output (test_channels_say.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_say.py"
+  suite "the lead: the verb at a terminal and its refusals, whose lead is in effect, the post as its human's words, a notice, channel show (test_channels_lead.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_lead.py"
+  suite "spawn --channel here: its statement, its refusals before a launch, its warnings after one, the deadline, the merge base's spawn (test_channels_spawn.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_spawn.py"
+  suite "a machine's notice in its pools' channels: the form, which channels, the event, the copy's two errors, queued (test_channels_pools.py)" \
+    python3 -B "$SCRIPT_DIR/test_channels_pools.py"
+  suite "the channel door: a session refused, each act once a key, a create and an add cut, a devcloud host, the verdicts (test_channel_act.py)" \
+    python3 -B "$SCRIPT_DIR/test_channel_act.py"
+  suite "the channel door's add, remove, pin and unpin: every cut, no answer (test_channel_act_recovery.py)" \
+    python3 -B "$SCRIPT_DIR/test_channel_act_recovery.py"
+  suite "the channel door's create: every cut, a reach changed, two keys of one name, the creation lock, no answer (test_channel_act_create.py)" \
+    python3 -B "$SCRIPT_DIR/test_channel_act_create.py"
+  suite "the channel door's retire: every cut, a refill, a reopening, a terminal's end, a process, lane B, no stop (test_channel_act_retire.py)" \
+    python3 -B "$SCRIPT_DIR/test_channel_act_retire.py"
+  suite "the channel door's sets 2 and 3: add, remove and create bound to the thread's session, at the door, at the carry, and past a carrier before set 3 (test_channel_act_bound.py)" \
+    python3 -B "$SCRIPT_DIR/test_channel_act_bound.py"
+  suite "the words door: A1 to A9 through it, every cut of its apply, G7's refusals, nothing in a log (test_words_act.py)" \
+    python3 -B "$SCRIPT_DIR/test_words_act.py"
+  suite "channels through the launcher: join, .smns, a verb's fact, create, add, remove, the listing, what is said into one (test-channels.sh)" \
+    "$SCRIPT_DIR/test-channels.sh"
+  suite "channels across three machines: known for two holders and not a follower, a removal, a return, the last member (test-channels-machines.sh)" \
+    "$SCRIPT_DIR/test-channels-machines.sh"
 }
 summary() {
   echo
@@ -949,18 +871,176 @@ summary() {
   fi
   exit 0
 }
-case "$SMINOS_PART" in
-  suites) run_suites; summary ;;
-  suites-a) run_suites_a; summary ;;
-  suites-b) run_suites_b; summary ;;
-  suites-c) run_suites_c; summary ;;
-  suites-d) run_suites_d; summary ;;
-  suites-move) run_suites_move; summary ;;
-  channels) run_channels; summary ;;
-esac
+if [ "$SMINOS_PART" = all ] || [[ "$SMINOS_PART" == */* ]]; then
+  list_suites
+  shard="$SMINOS_PART"
+  [ "$shard" != all ] || shard=1/1
+  mkdir "$TEST_ROOT/own"
+  # The older commits some suites run beside this code, fetched here at once where the clone is shallow: each would
+  # fetch its own, and a clone takes one such fetch at a time.
+  pins=()
+  while read -r pin; do git -C "$SCRIPT_DIR" cat-file -e "$pin^{commit}" 2>/dev/null || pins+=("$pin"); done \
+    < <(grep -ohE '\b[0-9a-f]{40}\b' "$SCRIPT_DIR"/*.py "$SCRIPT_DIR"/*.sh | grep -v '^0*$' | sort -u)
+  [ "${#pins[@]}" -eq 0 ] || git -C "$SCRIPT_DIR" fetch -q --depth=1 origin "${pins[@]}" || true
+  python3 -B "$PLUGIN_ROOT/../scripts/side_by_side.py" "$TEST_ROOT/suites" --shard "$shard" --root "$TEST_ROOT/own" \
+    ${SMINOS_JOBS:+--jobs "$SMINOS_JOBS"} \
+    --seconds "$SCRIPT_DIR/suite-seconds.json" --env "HOME={own}/home" --env "SMINOS_HOME={own}/registry" \
+    --env "STUB_STATE={own}/stub" --mkdir home/.claude/sessions --mkdir stub/agents --mkdir stub/log ||
+    fail "every suite passes"
+  summary
+fi
 
-if [[ "${SMINOS_FAMILY_ONLY:-0}" != 1 ]]; then
+# ---- what more than one section uses ------------------------------------------
+wake_inputs() { cat "$STUB_STATE/wake/inputs/$1" 2>/dev/null || true; }
+# bg_row <session> <cwd>: the engine's row of a background session as a spawn under `auto` leaves it (E8), for a
+# seat added over a made-up session: its wakes pass no flag and its turns run in that mode, as a spawned seat's do
+# (with none, a wake runs it in the default mode, which asks, and the next wake is refused for it).
+bg_row() {
+  python3 - "$HOME/.claude/jobs/${1:0:8}/state.json" "$1" "$2" <<'PY_ROW'
+import json, os, sys
+os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
+json.dump({"sessionId": sys.argv[2], "cwd": sys.argv[3], "respawnFlags": ["--permission-mode", "auto"],
+           "state": "done"}, open(sys.argv[1], "w"))
+PY_ROW
+}
+gitq() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
+# Each member gets an inbox of its own, so a test can tell who received what.
+start_inbox() { # name
+  python3 "$SCRIPT_DIR/inbox_standin.py" "$TEST_ROOT/in-$1.sock" "$TEST_ROOT/in-$1.received" &
+  EXTRA_PIDS+=("$!"); disown "$!"
+  for _ in $(seq 1 50); do [ -S "$TEST_ROOT/in-$1.sock" ] && break; sleep 0.05; done
+  : > "$TEST_ROOT/in-$1.received"
+}
+inbox() { cat "$TEST_ROOT/in-$1.received"; }
+# A frame's text inside the engine's peer envelope sminos wraps it in, less
+# a peer's reply line (test-bridge-control.sh pins both).
+UNWRAP='import re
+def unwrap(c):
+    m = re.match(r"<cross-session-message[^>\n]*>\n([\s\S]*)\n</cross-session-message>$", c)
+    return re.sub(r"\n\[To reply, (?:run in Bash|use MessageAgent with to): [^\n]*\]$", "", m.group(1)) if m else c
+'
+frames() { # name → each frame the inbox received, decoded, newlines shown as " / "
+  python3 -c "$UNWRAP"'
+import json, sys
+for l in open(sys.argv[1]):
+    if l.strip():
+        print(unwrap(json.loads(l)["message"]["content"]).replace("\n", " / "))' "$TEST_ROOT/in-$1.received" 2>/dev/null || true
+}
+bodies() { # name → each received frame's text below its header line, one frame a line
+  python3 -c "$UNWRAP"'
+import json, sys
+for l in open(sys.argv[1]):
+    if l.strip():
+        print(unwrap(json.loads(l)["message"]["content"]).split("\n", 1)[-1])' "$TEST_ROOT/in-$1.received" 2>/dev/null || true
+}
+run_in() { # dir cmd... — run, from another directory
+  local dir="$1"; shift
+  set +e; OUT="$(cd "$dir" && "$@" 2>&1)"; RC=$?; set -e
+}
+smns_id() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project"])' "$1/.smns"; }
+log_of() { cat "$SMINOS_HOME/projects/$1/log/"*.jsonl 2>/dev/null || true; }
+SMINOS_PY="$PLUGIN_ROOT/skills/sminos/scripts/sminos.py"
+json_row() { # alias field [project] → that field of the alias's row in list --json
+  "$SMINOS" list ${3:-} --json | python3 -c 'import json, sys
+rows = [d for d in json.load(sys.stdin) if d["alias"] == sys.argv[1]]
+v = rows[0].get(sys.argv[2]) if rows else "<no row>"
+print(v if isinstance(v, str) else json.dumps(v))' "$1" "$2"
+}
+# The Stop / SessionStart hook, run as the harness runs it: one JSON payload on stdin.
+HOOK="$PLUGIN_ROOT/hooks/smns-record.sh"
+# HOOK_OUT is everything it printed (the harness would inject a SessionStart
+# hook's stdout as context), HOOK_RC its exit code.
+hook_run() { # event session cwd transcript [source]
+  set +e
+  # Not a pipe, as in the stub's hook above.
+  HOOK_OUT="$(CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" 2>&1 < <(
+    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"%s","source":"%s"}' \
+      "$2" "$4" "$3" "$1" "${5:-}"))"
+  HOOK_RC=$?
+  set -e
+}
+# Transcript records as the harness stores them (the shapes the ask design and
+# a live 2.1.296 transcript record).
+cat > "$TEST_ROOT/tx.py" <<'PY_TX'
+import json, sys
+ASK = "mcp__doperpowers__AskUserQuestion"
+ASYNC_RESULT = ("Your questions are waiting for the human; this call does not wait for them. Their answer will "
+                "reach you in a later message that quotes each question. Go on with work that does not depend on it.")
+HEAD = "The human responded to your async AskUserQuestion (call %s): %s"
+path, kind, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+base = {"isSidechain": False, "uuid": args[0] if args else ""}
+if kind == "prompt":
+    rec = {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": args[1]}}
+elif kind == "asst":
+    rec = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": args[1]}]}}
+elif kind == "peer":
+    rec = {"type": "user", "origin": {"kind": "peer", "name": "other"}, "message": {"role": "user", "content":
+           '<cross-session-message from="uds:/tmp/x.sock" from-name="other">\n%s\n</cross-session-message>' % args[1]}}
+elif kind == "ask":   # uuid call async|blocking|keyless|native questions-json [tool name]
+    inp = {"questions": json.loads(args[3])}
+    if args[2] not in ("native", "keyless"):
+        inp["async"] = args[2] == "async"
+    rec = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": args[1], "name": "AskUserQuestion" if args[2] == "native" else (args[4] if len(args) > 4 else ASK), "input": inp}]}}
+elif kind == "result":   # uuid call text|ASYNC [error]
+    rec = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": args[1], "content": ASYNC_RESULT if args[2] == "ASYNC" else args[2],
+         **({"is_error": True} if args[3:] == ["error"] else {})}]}}
+elif kind == "msg":   # uuid call text [tool name] [lead text]: a message tool's call, after a text block when given
+    lead = [{"type": "text", "text": args[4]}] if len(args) > 4 else []
+    rec = {"type": "assistant", "message": {"role": "assistant", "content": lead + [
+        {"type": "tool_use", "id": args[1], "name": args[3] if len(args) > 3 else "mcp__to-human__message", "input": {"text": args[2]}}]}}
+elif kind == "deliver-att":
+    rec = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [HEAD % (args[1], args[2])],
+                                                "hookName": "tool.call", "hookEvent": "PostToolUse"}}
+elif kind == "deliver-prompt":   # uuid call text [plugin that submitted it]
+    plugin = args[3] if len(args) > 3 else "doperpowers"
+    rec = {"type": "user", "origin": {"kind": "plugin", "name": plugin}, "message": {"role": "user", "content":
+           "The %s plugin sent a message:\n" % plugin + HEAD % (args[1], args[2]) + "\n\nThis is how Claude Code "
+           "surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. "
+           "Address the message above."}}
+elif kind == "asst-part":   # uuid message-id thinking|text text: one block of a message the harness writes per block
+    block = {"type": "thinking", "thinking": args[3]} if args[2] == "thinking" else {"type": "text", "text": args[3]}
+    rec = {"type": "assistant", "message": {"id": args[1], "role": "assistant", "content": [block]}}
+elif kind == "title":
+    rec, base = {"type": "ai-title", "aiTitle": args[0]}, {}
+elif kind == "custom-title":   # what /rename writes; "" clears it
+    rec, base = {"type": "custom-title", "customTitle": args[0]}, {}
+elif kind == "sidechain":
+    rec = {"type": "assistant", "isSidechain": True, "message": {"role": "assistant", "content": [{"type": "text", "text": args[1]}]}}
+    base.pop("isSidechain")
+elif kind in ("tool", "sidechain-tool"):   # uuid [count]: an assistant record of the model's tool calls
+    calls = [{"type": "tool_use", "id": "toolu_%s_%d" % (args[0], i), "name": "Bash", "input": {"command": "true"}}
+             for i in range(int(args[1]) if len(args) > 1 else 1)]
+    rec = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Running."}] + calls}}
+    if kind == "sidechain-tool":
+        base["isSidechain"] = True
+else:
+    sys.exit("tx.py: unknown kind " + kind)
+with open(path, "a") as f:
+    f.write(json.dumps({**base, **rec}, ensure_ascii=False) + "\n")
+PY_TX
+tx() { python3 "$TEST_ROOT/tx.py" "$@"; }
+# derive: a headless internal fork answers; nothing of it stays.
+# Every derive prompt opens on the fork's frame (DERIVE_FRAME), asks the
+# question, then the summary (SUMMARY_ASK, the session-search design's §1a),
+# and closes on the lines it asks for.
+DERIVE_FRAME_NOW="You are a fork of this session, started by sminos to say what the session works on, from the conversation above. Answer from the conversation alone: it needs no tools and no files, and nothing you answer reaches the session. Notes that follow this question about the working directory, tools, MCP servers or instruction files describe this fork, not the session, which runs as before: answer as if they were not there."
+DERIVE_QUESTION_NOW="$DERIVE_FRAME_NOW"$'\n'"In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
+# A function: bash 3.2 (macOS's) reads an apostrophe in a here-document inside "$(…)" as a quote.
+summary_ask_now() { cat <<'SUMMARY_ASK'
+Then three lines that summarize this session's work now, for a session in another project that has never seen this conversation and is deciding whether to ask you about something:
+doing: the task in hand and how far it has got
+made: what you own or have produced, named so that session can find it: file and spec paths, PR and issue numbers with their repository, the decisions taken
+next: what you are waiting on, and what comes next
+Name everything by what it is, never by a label coined in this conversation (a milestone, finding or step number, a nickname for a piece of work) unless you say what it stands for. At most 200 characters a line. Write the three lines afresh each time, whether or not the line above changes.
+SUMMARY_ASK
+}
+SUMMARY_ASK_NOW="$(summary_ask_now)"
+DERIVE_PROMPT_NOW="$DERIVE_QUESTION_NOW"$'\n'"$SUMMARY_ASK_NOW"$'\nAnswer with these four lines only.'
+forks() { grep -c -- '--fork-session' "$STUB_STATE/log/calls.log" || true; }
 
+if section fleet; then
 # ---- 1) usage ----------------------------------------------------------------
 echo "usage:"
 run "$SMINOS"; assert_rc 2 "$RC" "no arguments is a usage error (exit 2)"
@@ -1560,18 +1640,6 @@ printf '{"pid":%s,"sessionId":"%s","name":"my session","kind":"interactive","sta
 
 # Wake branch (T2's M2): 'researcher' has a session but no live peer → its process started again with
 # `--bg --resume <id>` and no message, then the frame pushed to it as to a live session.
-wake_inputs() { cat "$STUB_STATE/wake/inputs/$1" 2>/dev/null || true; }
-# bg_row <session> <cwd>: the engine's row of a background session as a spawn under `auto` leaves it (E8), for a
-# seat added over a made-up session: its wakes pass no flag and its turns run in that mode, as a spawned seat's do
-# (with none, a wake runs it in the default mode, which asks, and the next wake is refused for it).
-bg_row() {
-  python3 - "$HOME/.claude/jobs/${1:0:8}/state.json" "$1" "$2" <<'PY_ROW'
-import json, os, sys
-os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
-json.dump({"sessionId": sys.argv[2], "cwd": sys.argv[3], "respawnFlags": ["--permission-mode", "auto"],
-           "state": "done"}, open(sys.argv[1], "w"))
-PY_ROW
-}
 run "$SMINOS" send --session "$R_UUID" work/researcher "again please"
 assert_rc 0 "$RC" "send to a stopped seat exits 0"
 assert_contains "$OUT" "sent to work/researcher (woken)" "a send to a stopped seat wakes it and says so"
@@ -2440,7 +2508,9 @@ assert_rc 2 "$RC" "tui without a terminal exits 2"
 assert_contains "$OUT" "sminos tui needs a terminal — for text use: sminos chart org" "and points at chart"
 cd "$WORK"
 
-fi # existing fleet tests; family-only runs skip to the focused section
+fi # fleet
+
+if section chat; then
 
 # ---- the project chat ------------------------------------------------------------
 # say and chat speak in the project the seats' cwd resolves to (fam-work, a
@@ -2450,7 +2520,7 @@ echo "project chat:"
 export SMINOS_HOME="$TEST_ROOT/family-registry"
 mkdir -p "$SMINOS_HOME" "$HOME/.claude/projects/fake-proj"
 chmod 700 "$SMINOS_HOME"
-touch "$RECEIVED"   # a family-only run starts before any frame has arrived
+touch "$RECEIVED"
 rm -f "$HOME/.claude/sessions/"*.json
 cd "$WORK"
 git -c init.defaultBranch=main init -q "$WORK"
@@ -2870,22 +2940,19 @@ assert_equals "$(field "$STALE" status)" retired "a stale push leaves the member
 "$SMINOS" remove fam/stale >/dev/null
 rm -f "$STUB_STATE/agents/eeee000e"
 # A long-held flock is not a timed lease: no second writer overtakes it at 30 s.
-if [[ "${SMINOS_FAMILY_ONLY:-0}" != 1 ]]; then
-  python3 - "$FAMLOG/testhost.human.jsonl.lock" "$TEST_ROOT/lock-ready" <<'PY_LOCK_HOLDER' & holder=$!
+python3 - "$FAMLOG/testhost.human.jsonl.lock" "$TEST_ROOT/lock-ready" <<'PY_LOCK_HOLDER' & holder=$!
 import fcntl, pathlib, sys, time
 with open(sys.argv[1], 'a') as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     pathlib.Path(sys.argv[2]).touch()
     time.sleep(31)
 PY_LOCK_HOLDER
-  for _ in $(seq 1 100); do [ -f "$TEST_ROOT/lock-ready" ] && break; sleep .05; done
-  "$SMINOS" say --in fam-work 'wait behind lock' > "$TEST_ROOT/waited-say.log" & waiter=$!
-  sleep 30.25
-  assert_not_contains "$(cat "$FAMLOG/testhost.human.jsonl")" 'wait behind lock' "writer held beyond thirty seconds is not overtaken"
-  wait "$holder"; wait "$waiter"
-  assert_contains "$(cat "$FAMLOG/testhost.human.jsonl")" 'wait behind lock' "waiting writer records after flock releases"
-fi
-
+for _ in $(seq 1 100); do [ -f "$TEST_ROOT/lock-ready" ] && break; sleep .05; done
+"$SMINOS" say --in fam-work 'wait behind lock' > "$TEST_ROOT/waited-say.log" & waiter=$!
+sleep 30.25
+assert_not_contains "$(cat "$FAMLOG/testhost.human.jsonl")" 'wait behind lock' "writer held beyond thirty seconds is not overtaken"
+wait "$holder"; wait "$waiter"
+assert_contains "$(cat "$FAMLOG/testhost.human.jsonl")" 'wait behind lock' "waiting writer records after flock releases"
 
 run "$SMINOS" retire fam/duo --purge
 assert_rc 0 "$RC" "retire --purge succeeds"
@@ -2916,47 +2983,10 @@ export SMINOS_HOME="$TEST_ROOT/project-registry"
 mkdir -m 700 "$SMINOS_HOME"
 rm -f "$HOME/.claude/sessions/"*.json
 unset CLAUDE_CODE_SESSION_ID
-gitq() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
-# Each member gets an inbox of its own, so a test can tell who received what.
-start_inbox() { # name
-  python3 "$SCRIPT_DIR/inbox_standin.py" "$TEST_ROOT/in-$1.sock" "$TEST_ROOT/in-$1.received" &
-  EXTRA_PIDS+=("$!"); disown "$!"
-  for _ in $(seq 1 50); do [ -S "$TEST_ROOT/in-$1.sock" ] && break; sleep 0.05; done
-  : > "$TEST_ROOT/in-$1.received"
-}
 live_peer() { # name session status
   printf '{"pid":%s,"sessionId":"%s","name":"%s","status":"%s","messagingSocketPath":"%s"}\n' \
     "$SOCK_PID" "$2" "$1" "$3" "$TEST_ROOT/in-$1.sock" > "$HOME/.claude/sessions/pl-$1.json"
 }
-inbox() { cat "$TEST_ROOT/in-$1.received"; }
-# A frame's text inside the engine's peer envelope sminos wraps it in, less
-# a peer's reply line (test-bridge-control.sh pins both).
-UNWRAP='import re
-def unwrap(c):
-    m = re.match(r"<cross-session-message[^>\n]*>\n([\s\S]*)\n</cross-session-message>$", c)
-    return re.sub(r"\n\[To reply, (?:run in Bash|use MessageAgent with to): [^\n]*\]$", "", m.group(1)) if m else c
-'
-frames() { # name → each frame the inbox received, decoded, newlines shown as " / "
-  python3 -c "$UNWRAP"'
-import json, sys
-for l in open(sys.argv[1]):
-    if l.strip():
-        print(unwrap(json.loads(l)["message"]["content"]).replace("\n", " / "))' "$TEST_ROOT/in-$1.received" 2>/dev/null || true
-}
-bodies() { # name → each received frame's text below its header line, one frame a line
-  python3 -c "$UNWRAP"'
-import json, sys
-for l in open(sys.argv[1]):
-    if l.strip():
-        print(unwrap(json.loads(l)["message"]["content"]).split("\n", 1)[-1])' "$TEST_ROOT/in-$1.received" 2>/dev/null || true
-}
-run_in() { # dir cmd... — run, from another directory
-  local dir="$1"; shift
-  set +e; OUT="$(cd "$dir" && "$@" 2>&1)"; RC=$?; set -e
-}
-smns_id() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["project"])' "$1/.smns"; }
-log_of() { cat "$SMINOS_HOME/projects/$1/log/"*.jsonl 2>/dev/null || true; }
-SMINOS_PY="$PLUGIN_ROOT/skills/sminos/scripts/sminos.py"
 
 # Resolution: a .smns names the project; a git repository without one is a
 # local project named after its owning repository; anything else is none.
@@ -3644,6 +3674,9 @@ assert_equals "$(grep -c '"id"' "$SMINOS_HOME/chats/$SB.jsonl.imported" 2>/dev/n
 cd "$WORK"
 rm -f "$HOME/.claude/sessions/pl-"*.json
 
+fi # chat
+
+if section family; then
 # ---- the project family ---------------------------------------------------------
 # Members are derived: a session whose latest joined/retired is joined, plus, on
 # this machine, every live harness session and every seat in the project, joined
@@ -3655,7 +3688,7 @@ mkdir -m 700 "$SMINOS_HOME"
 rm -f "$HOME/.claude/sessions/"*.json
 unset CLAUDE_CODE_SESSION_ID
 R="$TEST_ROOT/pf-repo"
-mkdir -p "$R/deep"
+mkdir -p "$R/deep" "$TEST_ROOT/nowhere" "$HOME/.claude/projects/pl-proj"
 gitq init -q "$R"
 (cd "$R" && "$SMINOS" project init --name pfdemo >/dev/null)
 gitq -C "$R" add .smns
@@ -3672,23 +3705,6 @@ events_of() { # session → its own writer file's events as "kind[:reason]" word
 for l in open(sys.argv[1]):
     e = json.loads(l)
     print(e["kind"] + (":" + e["reason"] if e.get("reason") else ""), end=" ")' "$PFLOG/testhost.$1.jsonl" 2>/dev/null || true
-}
-json_row() { # alias field [project] → that field of the alias's row in list --json
-  "$SMINOS" list ${3:-} --json | python3 -c 'import json, sys
-rows = [d for d in json.load(sys.stdin) if d["alias"] == sys.argv[1]]
-v = rows[0].get(sys.argv[2]) if rows else "<no row>"
-print(v if isinstance(v, str) else json.dumps(v))' "$1" "$2"
-}
-# The Stop / SessionStart hook, run as the harness runs it: one JSON payload on stdin.
-HOOK="$PLUGIN_ROOT/hooks/smns-record.sh"
-# HOOK_OUT is everything it printed (the harness would inject a SessionStart
-# hook's stdout as context), HOOK_RC its exit code.
-hook_run() { # event session cwd transcript [source]
-  set +e
-  HOOK_OUT="$(printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"%s","source":"%s"}' \
-    "$2" "$4" "$3" "$1" "${5:-}" | CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" "$HOOK" 2>&1)"
-  HOOK_RC=$?
-  set -e
 }
 cd "$R"
 
@@ -4826,6 +4842,9 @@ assert_equals "$(grep -c -- '--resume' "$STUB_STATE/log/calls.log" || true)" "0"
 cd "$WORK"
 rm -f "$HOME/.claude/sessions/od-"*.json
 
+fi # family
+
+if section host; then
 # ---- messages to the host and the in-charge line --------------------------------
 # A session's <message> marks and async asks reach the project's log through
 # the Stop / SessionStart hook (§4); every member has one in-charge line, set,
@@ -4858,14 +4877,6 @@ if python3 "$SCRIPT_DIR/envelope_parity.py" >"$TEST_ROOT/envelope.out" 2>&1; the
 else
   fail "the peer envelope matches the engine's serializer"; sed 's/^/    /' "$TEST_ROOT/envelope.out"
 fi
-# An inbox, as the engine serves one, writes nothing back and closes after the
-# sender's end: the suites' stand-in and send_frame are held to it.
-if python3 "$SCRIPT_DIR/test_inbox_contract.py" >"$TEST_ROOT/inbox-contract.out" 2>&1; then
-  pass "the inbox stand-in and send_frame keep the engine's receiver contract (test_inbox_contract.py)"
-else
-  fail "the inbox stand-in and send_frame keep the engine's receiver contract (test_inbox_contract.py)"
-  sed 's/^/    /' "$TEST_ROOT/inbox-contract.out"
-fi
 # The desk's canonical JSON is the hub's: DX1's shared numbers and digests pin it, with base64url and a log
 # position's shape (codes_parity.py).
 while IFS= read -r line; do
@@ -4890,64 +4901,6 @@ while IFS= read -r line; do
   esac
 done < <(python3 -B -I "$SCRIPT_DIR/project_rule_parity.py" "$PLUGIN_ROOT/skills/sminos/scripts" \
   "$SCRIPT_DIR/vectors/maws/project-rule.json" 2>&1)
-# The rule where the vectors say nothing: a worktree's walk with no stored statement, a `.git` file with no
-# `commondir` (no worktree), and `locations` kept with an empty `at`, the rule in force (test_project_rule.py).
-if python3 -B "$SCRIPT_DIR/test_project_rule.py" > "$TEST_ROOT/project-rule.out" 2>&1; then
-  pass "the rule beyond the vectors: worktrees with no statement, separate git dirs, submodules, an empty locations (test_project_rule.py)"
-else
-  fail "the rule beyond the vectors: worktrees with no statement, separate git dirs, submodules, an empty locations (test_project_rule.py)"
-  sed 's/^/    /' "$TEST_ROOT/project-rule.out"
-fi
-# `project init` and `show` beside a stored statement (§E.5): init writes the id in effect and says the file does
-# not decide; show names a .smns the statement overrides, both ids; a plain folder is `maws project add`'s.
-if python3 -B "$SCRIPT_DIR/test_project_words.py" > "$TEST_ROOT/project-words.out" 2>&1; then
-  pass "project init and show beside a stored statement: the id in effect, the overridden file, a plain folder (test_project_words.py)"
-else
-  fail "project init and show beside a stored statement: the id in effect, the overridden file, a plain folder (test_project_words.py)"
-  sed 's/^/    /' "$TEST_ROOT/project-words.out"
-fi
-# Declared locations (§E.2): known checkouts a spawn is admitted into and the presence lists; a project held,
-# registered rooted there with the hub, but where its entry says `hub: false` or it is the machine's own.
-if python3 -B "$SCRIPT_DIR/test_declared.py" > "$TEST_ROOT/declared.out" 2>&1; then
-  pass "declared locations: known checkouts, registered and held, hub: false and the machine project as today (test_declared.py)"
-else
-  fail "declared locations: known checkouts, registered and held, hub: false and the machine project as today (test_declared.py)"
-  sed 's/^/    /' "$TEST_ROOT/declared.out"
-fi
-# The idle reads (sminos 1.46.1): what an idle uplink reads again, counted in calls and never in time, so a machine's
-# load cannot fail it. Written with 1.46.1 and named by no gate until 2026-11-12.
-if python3 -B "$SCRIPT_DIR/test_idle_reads.py" > "$TEST_ROOT/idle-reads.out" 2>&1; then
-  pass "idle reads: an unchanged uplink.json never opened, a log listed again only once its directory moved, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
-else
-  fail "idle reads: an unchanged uplink.json never opened, a log listed again only once its directory moved, no getcwd outside a protected folder, one addressee index over a still log (test_idle_reads.py)"
-  sed 's/^/    /' "$TEST_ROOT/idle-reads.out"
-fi
-# The org frame's `locations` (§D, §E.3): kept with the directory in one write, a frame without them keeping the
-# held ones, each kept gen acknowledged, the hello listing them; while a welcome promises them and none is kept, a
-# session keeps its recorded project, so none moves twice.
-if python3 -B "$SCRIPT_DIR/test_locations_kept.py" > "$TEST_ROOT/locations-kept.out" 2>&1; then
-  pass "locations kept and acknowledged; the unknown state holds each session where it is recorded (test_locations_kept.py)"
-else
-  fail "locations kept and acknowledged; the unknown state holds each session where it is recorded (test_locations_kept.py)"
-  sed 's/^/    /' "$TEST_ROOT/locations-kept.out"
-fi
-# Leaving (§E.4): a followed project with no folder here that complete frames lack for the counted period leaves the
-# subscription and list --org, its log kept; disconnected or incomplete time adds nothing; a listing resets and
-# brings it back; a held project never leaves.
-if python3 -B "$SCRIPT_DIR/test_leaving.py" > "$TEST_ROOT/leaving.out" 2>&1; then
-  pass "leaving: counted connected time under complete frames, reset by a listing, never a held project (test_leaving.py)"
-else
-  fail "leaving: counted connected time under complete frames, reset by a listing, never a held project (test_leaving.py)"
-  sed 's/^/    /' "$TEST_ROOT/leaving.out"
-fi
-# daemon profile: the live uplink and daemon run profile themselves at a request riding the nudge; no look without a
-# nudge, an older process untouched and said so, names and counts only, mode 0600.
-if python3 -B "$SCRIPT_DIR/test_daemon_profile.py" > "$TEST_ROOT/daemon-profile.out" 2>&1; then
-  pass "daemon profile: a window at a nudge's request, every thread, no idle look, an older daemon said so (test_daemon_profile.py)"
-else
-  fail "daemon profile: a window at a nudge's request, every thread, no idle look, an older daemon said so (test_daemon_profile.py)"
-  sed 's/^/    /' "$TEST_ROOT/daemon-profile.out"
-fi
 # A copy that is not the pinned one fails, naming both hashes.
 mkdir -p "$TEST_ROOT/rule-pin"
 cp "$SCRIPT_DIR/vectors/maws/PIN.json" "$TEST_ROOT/rule-pin/"
@@ -4973,68 +4926,6 @@ while IFS= read -r line; do
   esac
 done < <(python3 "$SCRIPT_DIR/engine_relocated_shape.py" 2>&1)
 
-# Transcript records as the harness stores them (the shapes the ask design and
-# a live 2.1.296 transcript record).
-cat > "$TEST_ROOT/tx.py" <<'PY_TX'
-import json, sys
-ASK = "mcp__doperpowers__AskUserQuestion"
-ASYNC_RESULT = ("Your questions are waiting for the human; this call does not wait for them. Their answer will "
-                "reach you in a later message that quotes each question. Go on with work that does not depend on it.")
-HEAD = "The human responded to your async AskUserQuestion (call %s): %s"
-path, kind, args = sys.argv[1], sys.argv[2], sys.argv[3:]
-base = {"isSidechain": False, "uuid": args[0] if args else ""}
-if kind == "prompt":
-    rec = {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": args[1]}}
-elif kind == "asst":
-    rec = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": args[1]}]}}
-elif kind == "peer":
-    rec = {"type": "user", "origin": {"kind": "peer", "name": "other"}, "message": {"role": "user", "content":
-           '<cross-session-message from="uds:/tmp/x.sock" from-name="other">\n%s\n</cross-session-message>' % args[1]}}
-elif kind == "ask":   # uuid call async|blocking|keyless|native questions-json [tool name]
-    inp = {"questions": json.loads(args[3])}
-    if args[2] not in ("native", "keyless"):
-        inp["async"] = args[2] == "async"
-    rec = {"type": "assistant", "message": {"role": "assistant", "content": [
-        {"type": "tool_use", "id": args[1], "name": "AskUserQuestion" if args[2] == "native" else (args[4] if len(args) > 4 else ASK), "input": inp}]}}
-elif kind == "result":   # uuid call text|ASYNC [error]
-    rec = {"type": "user", "message": {"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": args[1], "content": ASYNC_RESULT if args[2] == "ASYNC" else args[2],
-         **({"is_error": True} if args[3:] == ["error"] else {})}]}}
-elif kind == "msg":   # uuid call text [tool name] [lead text]: a message tool's call, after a text block when given
-    lead = [{"type": "text", "text": args[4]}] if len(args) > 4 else []
-    rec = {"type": "assistant", "message": {"role": "assistant", "content": lead + [
-        {"type": "tool_use", "id": args[1], "name": args[3] if len(args) > 3 else "mcp__to-human__message", "input": {"text": args[2]}}]}}
-elif kind == "deliver-att":
-    rec = {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [HEAD % (args[1], args[2])],
-                                                "hookName": "tool.call", "hookEvent": "PostToolUse"}}
-elif kind == "deliver-prompt":   # uuid call text [plugin that submitted it]
-    plugin = args[3] if len(args) > 3 else "doperpowers"
-    rec = {"type": "user", "origin": {"kind": "plugin", "name": plugin}, "message": {"role": "user", "content":
-           "The %s plugin sent a message:\n" % plugin + HEAD % (args[1], args[2]) + "\n\nThis is how Claude Code "
-           "surfaces a prompt a plugin submits between turns — it starts this turn in the user's place. "
-           "Address the message above."}}
-elif kind == "asst-part":   # uuid message-id thinking|text text: one block of a message the harness writes per block
-    block = {"type": "thinking", "thinking": args[3]} if args[2] == "thinking" else {"type": "text", "text": args[3]}
-    rec = {"type": "assistant", "message": {"id": args[1], "role": "assistant", "content": [block]}}
-elif kind == "title":
-    rec, base = {"type": "ai-title", "aiTitle": args[0]}, {}
-elif kind == "custom-title":   # what /rename writes; "" clears it
-    rec, base = {"type": "custom-title", "customTitle": args[0]}, {}
-elif kind == "sidechain":
-    rec = {"type": "assistant", "isSidechain": True, "message": {"role": "assistant", "content": [{"type": "text", "text": args[1]}]}}
-    base.pop("isSidechain")
-elif kind in ("tool", "sidechain-tool"):   # uuid [count]: an assistant record of the model's tool calls
-    calls = [{"type": "tool_use", "id": "toolu_%s_%d" % (args[0], i), "name": "Bash", "input": {"command": "true"}}
-             for i in range(int(args[1]) if len(args) > 1 else 1)]
-    rec = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Running."}] + calls}}
-    if kind == "sidechain-tool":
-        base["isSidechain"] = True
-else:
-    sys.exit("tx.py: unknown kind " + kind)
-with open(path, "a") as f:
-    f.write(json.dumps({**base, **rec}, ensure_ascii=False) + "\n")
-PY_TX
-tx() { python3 "$TEST_ROOT/tx.py" "$@"; }
 hp_peer() { # name session nameSource kind — a running harness session in the project
   printf '{"pid":%s,"sessionId":"%s","name":"%s","nameSource":"%s","kind":"%s","status":"idle","cwd":"%s","messagingSocketPath":"%s"}\n' \
     "$SOCK_PID" "$2" "$1" "$3" "$4" "$R3" "$TEST_ROOT/in-$1.sock" > "$HOME/.claude/sessions/hp-$1.json"
@@ -5853,23 +5744,6 @@ assert_equals "$(json_row hc charge)" "interactive learning" \
 tx "$TC" custom-title ""
 assert_equals "$(json_row hc charge)" "구글 테이크아웃 Gemini 대화 기록" "an empty one clears it: the generated title again"
 
-# derive: a headless internal fork answers; nothing of it stays.
-# Every derive prompt opens on the fork's frame (DERIVE_FRAME), asks the
-# question, then the summary (SUMMARY_ASK, the session-search design's §1a),
-# and closes on the lines it asks for.
-DERIVE_FRAME_NOW="You are a fork of this session, started by sminos to say what the session works on, from the conversation above. Answer from the conversation alone: it needs no tools and no files, and nothing you answer reaches the session. Notes that follow this question about the working directory, tools, MCP servers or instruction files describe this fork, not the session, which runs as before: answer as if they were not there."
-DERIVE_QUESTION_NOW="$DERIVE_FRAME_NOW"$'\n'"In one line of at most 120 characters: what does this session work on in this project — its standing area of work, not its latest step? Name the work, not a claim to it: no session owns an area."
-# A function: bash 3.2 (macOS's) reads an apostrophe in a here-document inside "$(…)" as a quote.
-summary_ask_now() { cat <<'SUMMARY_ASK'
-Then three lines that summarize this session's work now, for a session in another project that has never seen this conversation and is deciding whether to ask you about something:
-doing: the task in hand and how far it has got
-made: what you own or have produced, named so that session can find it: file and spec paths, PR and issue numbers with their repository, the decisions taken
-next: what you are waiting on, and what comes next
-Name everything by what it is, never by a label coined in this conversation (a milestone, finding or step number, a nickname for a piece of work) unless you say what it stands for. At most 200 characters a line. Write the three lines afresh each time, whether or not the line above changes.
-SUMMARY_ASK
-}
-SUMMARY_ASK_NOW="$(summary_ask_now)"
-DERIVE_PROMPT_NOW="$DERIVE_QUESTION_NOW"$'\n'"$SUMMARY_ASK_NOW"$'\nAnswer with these four lines only.'
 HD=5f000006-0000-4000-8000-00000000005f
 TD="$TXD/$HD.jsonl"
 hp_peer hd "$HD" derived interactive
@@ -6198,7 +6072,6 @@ standin() { # session config — the session's bridge, until standin_stop
   for _ in $(seq 1 200); do [ -f "$TEST_ROOT/standin.ready" ] && break; sleep 0.05; done
 }
 standin_stop() { kill "$STANDIN_PID" 2>/dev/null || true; wait "$STANDIN_PID" 2>/dev/null || true; }
-forks() { grep -c -- '--fork-session' "$STUB_STATE/log/calls.log" || true; }
 HV=7e000001-0000-4000-8000-00000000007e
 hp_peer dbtw "$HV" user interactive
 tx "$TXD/$HV.jsonl" tool v0000001 10
@@ -6359,6 +6232,9 @@ assert_equals "$(record_of "$HW" owners source former)" "[[\"$LB_OTHER\"], \"lin
 cd "$WORK"
 rm -f "$HOME/.claude/sessions/hp-"*.json
 
+fi # host
+
+if section names; then
 # ---- charge names ----------------------------------------------------------------
 # derive names a session whose name the engine made up after what it is in
 # charge of, hands the name to the session through a pending file that
@@ -6952,6 +6828,9 @@ assert_contains "$OUT" "human → *  said here" "an operator event appended here
 cd "$WORK"
 export SMINOS_HOME="$TEST_ROOT/hp-registry"
 
+fi # names
+
+if section daemon; then
 # ---- the mirror and the daemon ----------------------------------------------------
 # A project whose .smns names a remote mirrors its log through it; one daemon
 # per machine syncs, delivers what is owed to its members, and publishes their
@@ -7800,5 +7679,5 @@ assert_rc 2 "$RC" "daemon with no verb is a usage error"
 cd "$WORK"
 unset STUB_COUNTER
 
-if [ "$SMINOS_PART" = all ]; then run_suites; run_channels; fi
+fi # daemon
 summary
