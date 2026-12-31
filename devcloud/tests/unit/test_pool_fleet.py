@@ -1,5 +1,6 @@
 """A machine that comes and goes, step by step. What a lying cloud does to it is tests/pool_growth.py's."""
 
+import dataclasses
 import http.client
 import json
 import os
@@ -269,7 +270,7 @@ class Life(Fleet):
         self.assertEqual((self.cloud.machines, [m["state"] for m in self.store.machines()]), ({}, ["gone", "gone"]))
 
     def test_where_nobody_pays_none_is_let_go_since_none_would_come_back(self):
-        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now)
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now - 3600)
         name, g = self.brought_up()
         self.assertFalse(list(self.store._run("SELECT * FROM unpaid")))         # since one started
         self.cloud.create = mock.Mock(side_effect=No("unpaid", "no billing"))
@@ -314,6 +315,37 @@ class Life(Fleet):
         self.go(100)
         self.assertEqual((self.machine()["power"]["is"], self.store._one("SELECT 1 FROM unpaid")), ("on", None))
 
+    def test_one_refusal_for_lack_of_payment_goes_for_all_of_the_bill(self):
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        self.go(5, leaving=dict(change=self.wait(name)["leave"]["change"], ok=True, kept_until=None))
+        self.go(60)
+        for other in ("second", "third"):
+            self.store._run("INSERT INTO machines(name,config,facts,power,heard,workspaces) SELECT ?,json_set(config,'$.name',?,'$.cloud.name',?),facts,power,heard,"
+                            "'[]' FROM machines WHERE name=?", other, other, other, name)
+            self.cloud.machines[other] = dataclasses.replace(self.cloud.machines[name], name=other)
+        start, self.cloud.start = self.cloud.start, mock.Mock(side_effect=No("unpaid", "no billing"))
+        self.cloud.create = mock.Mock(side_effect=No("unpaid", "no billing"))
+        waits = self.submit(needs=dict(cores=1, gb=1), on=None)
+        self.go(600)
+        self.assertEqual((self.cloud.start.call_count + self.cloud.create.call_count), 1)
+        self.assertIn("paid again", self.store.job(waits)["reason"]["text"])
+        self.now += 3600
+        self.go(60)
+        self.assertEqual((self.cloud.start.call_count + self.cloud.create.call_count), 2)      # one, to see
+        self.store._run("UPDATE unpaid SET at=?", self.now + 9e5)       # a person knows that it takes longer
+        self.now += 7200
+        self.go(60)
+        self.assertEqual((self.cloud.start.call_count + self.cloud.create.call_count), 2)
+        self.store._run("DELETE FROM unpaid")
+        self.cloud.start = start
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now - 3600)
+        self.go(100)
+        self.assertEqual(self.states(waits), ["granted"])
+        self.assertEqual([r["power"]["error"] for r in self.store._run("SELECT power FROM machines WHERE json_extract(power,'$.is')='off'") if
+                          r["power"].get("error", "").startswith("unpaid")], [])
+
     def test_with_none_to_try_one_goes_in_six_hours(self):
         name, g = self.brought_up()
         self.go(10, ended(g))
@@ -325,8 +357,8 @@ class Life(Fleet):
             self.assertTrue(self.store._pays(m))
 
     def test_a_hold_a_person_set_ahead_outlasts_what_the_cloud_answers(self):
-        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now + 9e5)
         name, g = self.brought_up()
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now + 9e5)
         self.go(10, ended(g))
         self.go(1200)
         self.assertEqual((self.machine()["power"]["is"], self.store._one("SELECT at>? later FROM unpaid", self.now)["later"]), ("on", 1))
