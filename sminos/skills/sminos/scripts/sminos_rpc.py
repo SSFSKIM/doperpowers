@@ -291,6 +291,7 @@ CONFLICTING = ("member", "peer", "fingerprint")   # a copy differing from its op
 UNFENCED = ("resume", "retire", "stop")   # run outside the bridge's launch fence: refused a remote context (O10 §G)
 RELOAD = "reload-plugins"
 RECONCILE_EVERY = 1.0     # how often claims left by a stop are looked at again
+RECOVER_AFTER = 0.5       # s: an end its bridge kept is left to the bridge's stream this long (recover_ops)
 SPAWNER_WAIT_S = 15.0
 SPAWN_TIMEOUT = 600
 VERB_TIMEOUT = 120
@@ -1528,7 +1529,7 @@ class Rpcs:
             elif kind == "op":
                 oid, pid, sid, nonce, name, text, child, op = data
                 self.op_ids[oid] = {"project": pid, "session": sid, "nonce": nonce, "at": self.clock(), "name": name,
-                                    "args": text, "child": child, "op": op}
+                                    "args": text, "child": child, "op": op, "streamed": True}
 
     def compacted(self, items):
         """The bridges' `compact` events (session, project id, event): every
@@ -1683,14 +1684,22 @@ class Rpcs:
         read from the bridge's kept file, where its child keeps a run's end
         beside the command's answer — a reload's too, when the module that
         took it survived or the engine refused it. A replaced module leaves no
-        end, so its reload is finished by its effect (`effects`)."""
+        end, so its reload is finished by its effect (`effects`). An op this
+        daemon saw answered (`streamed`) has its end on the bridge's stream
+        too, behind its start, and the file can be read before the stream's
+        reader gets there: sent from the file at once, the end would shut the
+        start out (ops_ended). So its end waits RECOVER_AFTER for the stream."""
+        now = self.clock()
+        self.ends_waiting = False
         for oid, op in list(self.op_ids.items()):
             if not op["session"] or op["nonce"] is None:
                 continue
             end = ((bridge.load_kept(op["session"]).get("rpcs") or {}).get(op["nonce"]) or {}).get("end")
             if isinstance(end, dict) and end.get("id") == oid and end.get("phase") == "end":
+                if op.get("streamed") and now - op.setdefault("kept", now) < RECOVER_AFTER:
+                    self.ends_waiting = True   # looked at again next_reconcile (next_due)
+                    continue
                 self.op_event(op["session"], op["project"], {**end, "type": EVENT_OF[op["op"]], "rpc": op["nonce"]})
-        now = self.clock()
         for oid in [o for o, op in self.op_ids.items() if now - op["at"] >= KEPT_S]:
             del self.op_ids[oid]
 
@@ -1784,10 +1793,11 @@ class Rpcs:
         """When (this clock) the uplink on the projection looks at the RPCs
         again with nothing else asking: while a claim waits for its trace, an
         outcome waits to be kept, or a reload waits for its effect, the next
-        reconciliation; None when nothing waits (results, workers and the
+        reconciliation, as while an end a bridge kept is left to its stream;
+        None when nothing waits (results, workers and the
         bridges' events wake it as they come; an op's end a bridge kept is a
         `bridge-kept` fact, which asks for a reconciliation: reconcile_soon)."""
-        if getattr(self, "claims_waiting", 1) or self.unwritten \
+        if getattr(self, "claims_waiting", 1) or self.unwritten or getattr(self, "ends_waiting", False) \
                 or any(op.get("name") == RELOAD for op in self.op_ids.values()):
             return self.next_reconcile
         return None
