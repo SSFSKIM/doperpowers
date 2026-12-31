@@ -62,6 +62,7 @@ class StandIn:
         self.answers = {"btw": btw or {"text": "Keeps the stand-in's tool working."},
                         "ask": ask or {"text": "Nothing blocking."}, **(answers or {})}
         self.cli, self.commands, self.delivered, self.cwd, self.env = cli, [], [], cwd, env
+        self.lock, self.stopped = threading.Lock(), False   # one change of child at a time, and none after stop()
         self.start_child()
 
     def start_child(self):
@@ -133,11 +134,19 @@ class StandIn:
         if how.get("reload"):
             # A reload of the module mid-op: the child is replaced, and the module after it posts the end to the
             # new child before any subscriber is back on its stream.
-            self.stop()
-            self.start_child()
+            with self.lock:
+                if self.stopped:
+                    return
+                self.end_child()
+                self.start_child()
         self.post({"type": op, "phase": "end", "id": oid, **end, "t": 0})
 
     def stop(self):
+        with self.lock:
+            self.stopped = True
+            self.end_child()
+
+    def end_child(self):
         self.proc.terminate()
         self.proc.wait(10)
 

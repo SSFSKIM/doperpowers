@@ -186,6 +186,7 @@ SOCKET_PATH_MAX = 103          # sun_path on macOS (104 with the NUL); Linux all
 BODY_MAX = 32 * 1024 * 1024
 SUBSCRIBER_BACKLOG = 10000     # a subscriber this far behind is cut off and resubscribes
 COMMAND_WAIT_MAX = 25000       # ms: under the 30 s an engine fetch waits
+ANSWER_SENT_S = 2.0             # s: the child's end waits this long for an answer the mod gave to go out to its asker
 MOVE_WAIT_MAX = 60000          # ms: a move's questions, which no fetch asks: a session on a busy machine takes its time
 AGENTS_KEPT = 200
 RPCS_KEPT = 100                # the mod's answers to commands a desk RPC sent, kept by its nonce
@@ -1067,6 +1068,7 @@ class Bridge:
         self.mod_events = 0
         self.mod_last = None
         self.waiters = {}        # command id → [threading.Event, result event]
+        self.answered = set()    # the ids of commands whose waiter has its answer and has not yet sent it on
         self.rpc_of = {}         # command id → the nonce of the desk RPC it carries (`rpc`), until answered or ended
         self.closing = threading.Event()
         self.told = False        # a stop signal came (serve's handler)
@@ -1272,16 +1274,24 @@ class Bridge:
             w.wake()
 
     def close(self):
-        """The child ends: every thread waiting on its state let go."""
+        """The child ends: every thread waiting on its state let go. An answer the mod has given goes out to its
+        asker first (the mod ends this child right after some, a reload's among them)."""
         self.closing.set()
         with self.lock:
             self._end_subscribers()
             self.changed.notify_all()
+            self.changed.wait_for(lambda: not self.answered, ANSWER_SENT_S)
         try:
             self.exports.put_nowait(None)
         except queue.Full:
             pass   # its thread is busy and finds closing set before it waits again
         self.kick()
+
+    def sent(self, cid):
+        """A command's answer went out, or its asker was gone (close)."""
+        with self.lock:
+            self.answered.discard(cid)
+            self.changed.notify_all()
 
     def wait_ready(self, seconds):
         with self.lock:
@@ -1509,6 +1519,7 @@ class Bridge:
             w = self.waiters.get(e.get("id"))
             if w is not None:
                 w[1] = e
+                self.answered.add(e["id"])
                 w[0].set()
         elif kind == MEDIA and isinstance(e.get("upload"), str) and e["upload"]:
             e["rpc"] = e["upload"]   # the upload is the RPC's nonce: the daemon names the op by it
@@ -2030,7 +2041,10 @@ class _Handler(sminos_http.Handler):
                 status, out = bridge.command(body, max(0, min(wait, most)))
             except OSError:
                 return self._send(503, {"error": "the session is gone"})
-            return self._send(status, out)
+            try:
+                return self._send(status, out)
+            finally:
+                bridge.sent(out.get("id"))
         parts = url.path.split("/")
         if len(parts) == 4 and parts[1] == "requests" and parts[2] and parts[3] == "decision":
             return self._send(*bridge.decide(unquote(parts[2]), body))

@@ -146,16 +146,27 @@ TOLD_IN_A_LOCK = ("import sys; sys.path.insert(0, sys.argv[1]); import os, signa
                   "import sminos; sminos.main()")
 
 
+# The child run so, each command's answer slow to go out (a computer under load).
+SLOW_ANSWER = ("import sys; sys.path.insert(0, sys.argv[1]); import time, sminos_bridge as b\n"
+               "send = b._Handler._send\n"
+               "def slow(self, *a):\n"
+               "    if self.path.startswith('/command'):\n        time.sleep(0.4)\n"
+               "    return send(self, *a)\n"
+               "b._Handler._send = slow\n"
+               "sys.argv = ['sminos'] + sys.argv[2:]\n"
+               "import sminos; sminos.main()")
+
+
 class Child:
     """The real child for a session, this process its mod: the hello read, the session's start and the first
-    resync posted with the hello's nonce. Each command line it writes is kept (`lines`). `no_watch`: run with
-    every watch on a file refused (NO_WATCH)."""
+    resync posted with the hello's nonce. Each command line it writes is kept (`lines`). `code`: run by this
+    program (NO_WATCH: every watch on a file refused; SLOW_ANSWER) in the CLI's place."""
 
-    def __init__(self, session=None, env=None, parent_cmd=None, no_watch=False):
+    def __init__(self, session=None, env=None, parent_cmd=None, code=None):
         self.session = session or str(uuid.uuid4())
         self.env = dict(os.environ, **(env or {}))
         self.lines = []
-        cmd = [sys.executable, "-c", NO_WATCH, str(SCRIPTS)] if no_watch else [str(CLI)]
+        cmd = [sys.executable, "-c", code, str(SCRIPTS)] if code else [str(CLI)]
         self.proc = subprocess.Popen(cmd + ["bridge", "--session", self.session], stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, text=True, env=self.env)
         hello = json.loads(self.proc.stdout.readline())
@@ -271,6 +282,26 @@ class IdleTest(Base):
         self.assertEqual(proc.wait(5), 0)
         self.assertEqual(proc.stderr.read(), "")
         self.assertFalse(os.path.exists(sock), "its socket removed: it ended by itself")
+
+    def test_an_answer_the_mod_gave_goes_out_before_the_child_ends(self):
+        """A mod that answers and at once ends its child (a reload): the asker still gets the answer."""
+        c = self.child(code=SLOW_ANSWER)
+        got = []
+
+        def ask():
+            try:
+                got.append(call(c.sock, "POST", "/command?wait=5000", {"op": "ask"}))
+            except (OSError, http.client.HTTPException) as e:
+                got.append(e)
+
+        asker = threading.Thread(target=ask)
+        asker.start()
+        asked = until(lambda: [x for x in c.lines if x.get("op") == "ask"])
+        c.post({"type": "result", "id": asked[0]["id"], "op": "ask", "ok": True, "result": {"started": True}})
+        c.proc.terminate()
+        asker.join(10)
+        self.assertEqual(got, [(200, {"id": asked[0]["id"], "ok": True, "result": {"started": True}})])
+        self.assertEqual(c.proc.wait(5), 0)
 
     def test_a_newer_child_ends_the_older_at_once(self):
         """A module reload's newer child moves its socket onto the path and says so to the older one, which
@@ -629,7 +660,9 @@ class DialogTest(Base):
         class Asked(B._Handler):
             def __init__(self, op):
                 self.path, self.op = "/command?wait=90000", op
-                self.server = type("Server", (), {"bridge": type("Bridge", (), {"command": staticmethod(lambda body, ms: (asked.append(ms), (200, {}))[1])})})
+                command = staticmethod(lambda body, ms: (asked.append(ms), (200, {}))[1])
+                bridge = type("Bridge", (), {"command": command, "sent": staticmethod(lambda cid: None)})
+                self.server = type("Server", (), {"bridge": bridge})
                 self.do_POST()
 
             def _body(self):
@@ -750,7 +783,7 @@ class DialogTest(Base):
     def test_with_no_watch_the_record_is_read_only_while_a_dialog_is_drawn(self):
         """Where no watch on the record can be had (every one refused): the 0.25 s read, for the drawn dialog
         only."""
-        c = self.child(no_watch=True)
+        c = self.child(code=NO_WATCH)
         c.write_record("waiting")
         c.raise_("toolu_p")
         time.sleep(0.6)
