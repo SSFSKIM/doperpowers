@@ -377,7 +377,8 @@ class FallbackTest(Thin):
         a, _ = self.opened("alpha", inbox=True)
         b, proc = self.opened("beta", inbox=True)
         self.refusing(b, proc)
-        with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 1), mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=a):
+        with mock.patch.multiple(sminos, DELIVERY_ATTEMPTS=1, DELIVERY_WINDOW_S=0), \
+                mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=a):
             code, out = self.cli("say", "--json", "--to", "@beta", "give up " + BIG)
         self.assertEqual(code, sminos.EXIT_PARTIAL, out)
         recipient, = json.loads(out)["recipients"]
