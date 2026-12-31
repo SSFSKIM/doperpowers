@@ -34,7 +34,7 @@ def admin(argv):
         if a.command == "token":
             print(store.token(a.role, a.name))
         elif a.command == "lost":
-            store.lost(a.machine)
+            store.lost(a.machine, plan=False)
         else:
             store.recover()
 

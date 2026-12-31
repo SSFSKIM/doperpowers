@@ -137,3 +137,13 @@ server.serve_forever()
         admin("lost", "one")
         self.assertEqual(self.states(job), ["lost"])
         self.assertIsNone(self.store.top()["recover"])
+
+    def test_cli_lost_leaves_the_waiting_jobs_to_the_server(self):
+        first = self.grant()["job"]
+        subprocess.check_call([sys.executable, "-c", """
+import sys
+from pool.coord import __main__, store
+store.Store._plan = lambda self: sys.exit('planned')
+__main__.admin(['--dir', sys.argv[1], 'lost', 'one'])
+""", self.root / "state"], cwd=_path.DEVCLOUD)
+        self.assertEqual(self.states(first), ["lost"])

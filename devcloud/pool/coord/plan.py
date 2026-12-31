@@ -301,7 +301,7 @@ def eligible(s, required, machines):
     """Hard constraints, even when a dependency or recovery prevents placement.
     A machine yet to report may fit. Project permission alone can change independently."""
     on, needs = s.get("on"), s["needs"]
-    matches, denied, too_small = [], None, None
+    matches, denied, too_small, nearest = [], None, None, 0
     for m in machines:
         if required and required != m.name or on and on not in (m.name, m.kind):
             continue
@@ -311,21 +311,24 @@ def eligible(s, required, machines):
             denied = _reason(m.name, "project", f"it takes no jobs of {s['project']}")
             continue
         f = m.facts
-        if f and too_small and needs.get("gpu") and not f["gpus"]:
-            continue        # what keeps it from a machine with a card says more
         if f and needs.get("os") and needs["os"] != f["os"]:
-            too_small = _reason(m.name, "none-fits", "wrong operating system")
+            told, text = 0, "wrong operating system"
+        elif f and needs.get("gpu") and not f["gpus"]:
+            told, text = 1, "machine too small"
         elif f and (needs["gb"] > f["gb"] - f["reserve_gb"] or needs["cores"] > f["cores"]
                     or needs.get("gpu") and not any(g["gb"] >= (needs.get("gpu_gb") or 4) for g in f["gpus"])):
-            too_small = _reason(m.name, "none-fits", "machine too small")
+            told, text = 2, "machine too small"
         elif f and f.get("share") and not f.get("line") and (needs.get("alone") or needs.get("risky")):
-            too_small = _reason(m.name, "none-fits", "the pool has only a part of it, where nothing runs --alone or --risky")
+            told, text = 3, "the pool has only a part of it, where nothing runs --alone or --risky"
         elif f and f.get("line") and not s.get("limit_s"):
-            too_small = _reason(m.name, "none-fits", "its line goes by the time each job may take: give it a --limit")
+            told, text = 3, "its line goes by the time each job may take: give it a --limit"
         elif f and (long := too_long(f.get("share"), s)):
-            too_small = _reason(m.name, "none-fits", long)
+            told, text = 3, long
         else:
             matches.append(m)
+            continue
+        if told >= nearest:         # of the machine that comes nearest to taking it: what is to be changed for that
+            nearest, too_small = told, _reason(m.name, "none-fits", text)
     return matches, None if matches else too_small or denied or _reason(required or on, "none-fits", "no eligible machine")
 
 

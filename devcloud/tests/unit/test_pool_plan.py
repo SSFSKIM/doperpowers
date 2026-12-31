@@ -96,6 +96,14 @@ class Placement(unittest.TestCase):
         d = self.decide([job(1, gpu_gb=20)], [host("a", cards=[12]), host("b")])
         self.assertEqual(d[1].reason["machine"], "a")
 
+    def test_a_refused_job_hears_what_to_change_for_the_machine_that_comes_nearest(self):
+        mac = host("mac")
+        mac.facts.update(os="macos", line=True, share={"jobs": None, "limit_s": 1200})
+        j = job(1, seconds=None)
+        j.submission["needs"]["os"] = "macos"
+        for machines in ([mac, host("b")], [host("b"), mac]):
+            self.assertIn("mac: its line goes by the time each job may take: give it a --limit", self.decide([j], machines)[1].reason["text"])
+
     def test_disappearing_gpu_does_not_lose_the_rest_of_the_grant(self):
         run = active(job(1, gb=14, gpu_gb=4), card=0)
         d = self.decide([run, job(2, gb=4)], [host()])

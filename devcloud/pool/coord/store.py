@@ -650,7 +650,9 @@ class Store(fleet.Fleet):
                       not s.get("in") and s["commit"] not in known[s["project"]], r["id"])
         self._plan()
 
-    def lost(self, machine):
+    def lost(self, machine, plan=True):
+        """End what the machine ran, and give it no more. `plan` is False outside the server, which alone knows the address that a grant names;
+        it plans at the next report."""
         with self._tx():
             m = self._machine(machine)
             cfg = dict(m["config"], state="out")
@@ -660,7 +662,10 @@ class Store(fleet.Fleet):
                 self._run("INSERT OR IGNORE INTO missing_reports VALUES(?)", machine)
             else:
                 self._lost_attempts(machine)
-            self._plan()
+            if plan:
+                self._plan()
+            elif not self._waiting():
+                self._reconciled()
 
     def _lost_attempts(self, machine):
         for row in list(self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
