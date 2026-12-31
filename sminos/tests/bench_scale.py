@@ -1245,7 +1245,7 @@ GATE_P95, GATE_CPU = 1.0, 5.0         # O14 B2 step 2: p95 per pass under 1 s, t
 # (p95 under LIVE_P95) and each within LIVE_MAX; the uplink's status file says it reconciled nothing. Quiet cost is
 # both processes' measured CPU too (EVENTS_GATE_CPU each), the calls a second its diagnostic: a loop in native code
 # or a poll moved into `daemon run` costs CPU without Python calls in the uplink.
-# The calls' window is where the pass every 60 s falls (sminos_projection's SWEEP_EVERY, counted from the uplink's start): a
+# The calls' window is where the pass every 60 s falls (sminos_uplink's backstop_every, counted from the uplink's start): a
 # warm-up or a window that misses it reads half as much, so change them with that in mind.
 # Readings on the gate's runner (ubuntu-latest, 2027-01-01, d1b7b52aa, four runs): the quiet uplink 2,753 to 2,911
 # Python-function calls a second, `daemon run` and the uplink at most 0.6 % of a core each, live p95 at most 8.1 ms.
