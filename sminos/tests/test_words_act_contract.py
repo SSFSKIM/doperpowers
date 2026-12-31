@@ -138,7 +138,8 @@ class Examples(unittest.TestCase):
         words = sminos.sibling_module("sminos_words")
         self.assertEqual(said[("running", None)], words.RUNNING_WORDS)
         self.assertEqual(said[("waking", None)], words.WAKING_WORDS)
-        self.assertEqual(said[("held", "lane")], sminos.held_line("lane"))
+        for why in ("lane", *sminos.APP_HOLDS):
+            self.assertEqual(said[("held", why)], sminos.held_line(why))
         self.assertEqual(said[("held", "cwd")], sminos.held_line("cwd", ending="else it is not delivered"))
         self.assertIn(doors.KEY_REUSED, [v.get("words") for v in verdicts])
 
@@ -150,7 +151,7 @@ class Examples(unittest.TestCase):
             with self.subTest(session=session):
                 code, out, err = run(["words", "act", "--set"], session=session)
                 self.assertEqual((code, err), (0, ""))
-                self.assertEqual(out, '{"v":1,"door":"words","set":1,"acts":["reply"]}\n')
+                self.assertEqual(out, '{"v":1,"door":"words","set":2,"acts":["reply"]}\n')
         self.assertFalse(os.path.exists(os.path.join(os.environ["SMINOS_HOME"], "doors")), "nothing written")
 
     def test_each_invalid_line_fails_the_schema_and_the_door_refuses_the_call(self):

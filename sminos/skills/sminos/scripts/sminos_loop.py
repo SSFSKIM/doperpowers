@@ -683,6 +683,7 @@ class Loop:
         self.next_pass = 0.0
         self.passes = 0
         self.identity_key = None
+        self.apps = {}
         self.backlog = set()      # projects whose first full turn the start still owes (begin)
         self.start_delivered = set()   # backlog projects with members here given their start's log turn
         self.start_owed = set()   # backlog projects whose log addresses a session with evidence here (begin)
@@ -1550,6 +1551,14 @@ class Loop:
         if self.identity_key is not None and ident != self.identity_key:
             moved |= {pid for pid, p in self.known.items() if p.hub is not None}   # a rename: rejoins (rejoin_former)
         self.identity_key = ident
+        # A declaration can change with no pid to watch (archive, or an app
+        # returning after a crash). Compare only on a new whole file.
+        apps = sminos.release_module().apps(fresh=True)
+        if apps is not self.apps:
+            for sid in apps.keys() | self.apps.keys():
+                if apps.get(sid) != self.apps.get(sid):
+                    moved.update(rows[sid]["project"] for rows in (apps, self.apps) if sid in rows)
+            self.apps = apps
         for pid in moved:
             self.dirty(pid, FULL)
         self.titles()

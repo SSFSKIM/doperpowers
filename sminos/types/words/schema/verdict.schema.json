@@ -65,7 +65,10 @@
       "protected",
       "mode",
       "failed",
-      "lane"
+      "lane",
+      "app-stop",
+      "app-fault",
+      "app"
      ],
      "type": "string"
     },
@@ -176,7 +179,7 @@
      "type": "string"
     },
     "set": {
-     "const": 1,
+     "const": 2,
      "type": "integer"
     },
     "v": {

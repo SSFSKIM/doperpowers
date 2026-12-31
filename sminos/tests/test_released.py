@@ -51,6 +51,9 @@ class Released(Rig):
         super().setUp()
         release._STATE.clear()
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        env = mock.patch.dict(os.environ, {"MAWS_USER_DATA": self.home})
+        env.start()
+        self.addCleanup(env.stop)
 
     # ------------------------------------------------------------ the rig
 
@@ -108,6 +111,85 @@ class Released(Rig):
         return proc
 
     # ------------------------------------------------------------ the member
+
+    def declare(self, rows):
+        path = os.path.join(self.home, "mawsd", "endpoint", "app-sessions.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w") as f:
+            json.dump({"version": 1, "sessions": {sid: {"app": "app", "project": self.p.id, "reason": reason}
+                                                for sid, reason in rows.items()}}, f)
+        os.replace(path + ".new", path)
+        sminos.forget_caches()
+
+    def test_app_process_end_does_not_end_a_session_or_wake_it_for_mail(self):
+        sid, proc = self.maws()
+        peer, _ = self.opened(name="alpha", charge="")
+        self.declare({sid: "stop"})
+        self.end(proc)
+        self.reconcile()
+        self.assertTrue(self.is_member(sid))
+        self.assertEqual(self.member(sid).state, "stopped")
+        self.assertNotIn("released", self.row(sid))
+        self.assertIn("stopped by its person", self.cli("list", "--stopped")[1])
+        self.assertIn("stopped by its person", self.say("@bee anyone there?", sender=peer)[1])
+        self.assertIn("stopped by its person", self.send(sid, "one more", peer)[1])
+        self.tick()
+        self.assertEqual(self.listing()["held"], [], "no signal to MAWS's automatic mail waker")
+        self.assertEqual(len(self.owed_to(sid)), 2)
+        self.assertEqual(sminos.state_wake(sid, "stopped"), ("held", "app-stop"))
+        self.assertEqual(sminos.fate_module().of_outcome(sminos.hold_outcome(threads.hold_of(sid))), ("held", ""))
+        self.reopen_maws(sid)
+        self.tick()
+        self.assertEqual(self.owed_to(sid), [])
+
+    def test_app_restates_after_a_crash_without_reviving_an_old_policy(self):
+        sid, proc = self.maws()
+        self.end(proc)
+        self.reconcile()
+        self.assertFalse(self.is_member(sid))
+        before, _ = records.set_policy(sid, lambda access, shares: ("private", []))
+        self.declare({sid: "fault"})
+        self.reconcile()
+        self.assertTrue(self.is_member(sid))
+        self.assertEqual(records.read(sid), before)
+        self.assertIn("engine", self.cli("list", "--stopped")[1])
+        self.declare({})
+        self.reconcile()
+        self.assertFalse(self.is_member(sid), "archive ends the membership")
+
+    def test_app_hold_until_the_inbox_answers(self):
+        sid, proc = self.maws()
+        peer, _ = self.opened(name="alpha", charge="")
+        self.declare({sid: "stop"})
+        self.end(proc)
+        self.reconcile()
+        self.say("@bee a pending message", sender=peer)
+        _, starting = self.live(sid=sid, name="bee", inbox=False)
+        self.tick()
+        self.assertEqual(len(self.owed_to(sid)), 1, "a pid is not an inbox")
+        self.end(starting)
+        self.reopen_maws(sid)
+        self.tick()
+        self.assertEqual(len(self.inbox(sid)), 1)
+        self.assertEqual(self.owed_to(sid), [])
+
+    def test_person_stop_overrides_an_old_release_even_for_mail(self):
+        sid, peer = self.released()
+        self.declare({sid: "stop"})
+        self.assertIn("stopped by its person", self.say("@bee are you there", sender=peer)[1])
+        self.tick()
+        self.assertEqual(self.listing()["held"], [])
+        self.assertNotIn("released", self.row(sid))
+
+    def test_app_statement_is_not_for_another_project_or_lane(self):
+        sid, proc = self.maws()
+        self.end(proc)
+        self.reconcile()
+        self.declare({sid: "ended"})
+        self.assertFalse(release.app_hold(sid, self.project_of(self.repo("elsewhere"))))
+        records.set_controller(sid, "A")
+        self.reconcile()
+        self.assertFalse(self.is_member(sid))
 
     def test_released_it_stays_a_member_stopped_and_released(self):
         sid, _ = self.released()
@@ -468,8 +550,18 @@ class ReleasedThread(Released):
     def test_release_is_refused_inside_a_session_and_for_lane_a(self):
         pass   # the base class's case
 
+    def test_no_three_day_end_for_an_app_session(self):
+        sid, proc = self.maws()
+        self.declare({sid: "stop"})
+        self.end(proc)
+        self.reconcile()
+        self.beyond_expiry(sid)
+
     def test_no_three_day_end_for_a_released_thread(self):
         sid, _ = self.released()
+        self.beyond_expiry(sid)
+
+    def beyond_expiry(self, sid):
         tid = threads.thread_of(sid)["thread"]
         env = {"SMINOS_THREAD_END_AFTER": "3600", "SMINOS_THREAD_END_EVERY": "600"}
         with mock.patch.dict(os.environ, env), mock.patch.object(sminos, "agents_json", return_value=[]):

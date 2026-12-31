@@ -666,8 +666,9 @@ def publish_state(project, view, record, hold=None, only=None):
             # For a session that is a thread now (its joined in effect names one; an adopted seat stopped
             # before its adoption included), whatever stamped the state before. Only when lifecycle will stamp
             # what it writes, and so add the value: a write that could not carry it is not made, every tick.
-            if last in sminos.HELD_STATES and m.thread and (published.get("wake") or None, published.get("why") or "") \
-                    != sminos.state_wake(m.session, last) and sminos.threads_module().stamp(m.session):
+            if last in sminos.HELD_STATES and (m.thread and sminos.threads_module().stamp(m.session) or
+                    last == "stopped" and sminos.release_module().app_hold(m.session, project)) and \
+                    (published.get("wake") or None, published.get("why") or "") != sminos.state_wake(m.session, last):
                 n += len(sminos.lifecycle(project, m.session, "state", required=False,
                                           state=m.state, machine=sminos.host_name()))
             continue
@@ -1874,7 +1875,7 @@ def sweep_threads(running=None, only=None, grace=None, absent=None, ending_ok=Tr
                         sminos.wake_lapsed(tid, cur)
             if ending_pass and t.get("stopped") and now - (sminos._ts_epoch(t["stopped"]) or now) > after \
                     and (threads.thread_of(cur) or {}).get("thread") == tid \
-                    and sminos.sibling_module("sminos_release").mark_of(cur) is None:   # MAWS ends a release
+                    and not sminos.release_module().keeps(None, cur):   # MAWS ends its own sessions
                 # The session's canonical record alone is ended (thread_of); one the Task Board keeps (D7) is said
                 # and never asked about.
                 why = sminos.sibling_module("sminos_tasks").keeps(tid, after, now, board)
