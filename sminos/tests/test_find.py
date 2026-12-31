@@ -12,7 +12,9 @@ its acceptance 5, 6 and 6a).
 - The corpus: list --org's rows, live and stopped, never the caller, a
   retired or ended member (but with --all), a project that has left this
   machine, or a session withdrawn from this machine's view; every field
-  capped, and a prompt over budget refused before any call.
+  capped. One larger than a call's budget is asked in parts side by side,
+  every session in exactly one, and those they name are ranked by one call
+  more; past FIND_PARTS_MAX it is refused before any call.
 - The answer: shorts checked against the corpus (an unknown one dropped and
   counted, a repeat dropped, five at most), each match its row, why,
   summary and reach lines; none is exit 4; a malformed answer, a crash or a
@@ -102,12 +104,13 @@ class Finding(Machine):
         return code, out.getvalue(), err.getvalue()
 
     def answered(self, text, *argv):
-        """`find <argv>` with the model answering `text`: (exit, stdout, stderr, the prompts it was asked)."""
+        """`find <argv>` with the model answering `text`, or text(prompt): (exit, stdout, stderr, the prompts it was
+        asked)."""
         prompts = []
 
         def ask(prompt, **kw):
             prompts.append(prompt)
-            return FORK.ForkAnswer(text, "model", {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}, False)
+            return FORK.ForkAnswer(text(prompt) if callable(text) else text, "model", {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}, False)
         with mock.patch.object(FORK, "ask_model", ask):
             code, out, err = self.run_cli("find", *argv)
         return code, out, err, prompts
@@ -302,20 +305,65 @@ class Corpus(Finding):
         self.assertTrue(entry.startswith("[%s] long — %s on beta; idle (interactive); repo@%s" % (
             sid[:8], self.p.name, "b" * 64)), entry)
 
-    def test_a_question_that_tips_the_prompt_over_budget_starts_nothing(self):
-        self.remote(alias="someone")
-        _, _, _, prompts = self.answered(NONE, "short question")
-        budget = len(prompts[0]) + 100
-        with mock.patch.object(sminos, "FIND_PROMPT_MAX", budget):
-            code, out, err, prompts = self.answered(NONE, "short question")
-            self.assertEqual(code, 4, out + err)
-            self.assertEqual(len(prompts), 1, "within the budget, asked")
-            code, out, err, prompts = self.answered(NONE, "q" * 2500)
-        self.assertEqual(code, 1, out + err)
-        self.assertEqual(prompts, [], "no call")
-        self.assertEqual(err, "sminos: find: the prompt is %d characters, over find's budget of %d; narrow it with "
-                              "--project / --machine / --here / --channel, or list --org <words>\n"
-                              % (budget - 100 - len("short question") + 1000, budget))
+    def in_parts(self, answer, calls=3, sessions=7):
+        """find over `sessions` sessions with a budget that holds about sessions / calls of them a call."""
+        sids = [self.remote(alias="worker-%d" % i) for i in range(sessions)]
+        _, _, _, [whole] = self.answered(NONE, "q")
+        rest = len(sminos.find_prompt([], "q"))
+        with mock.patch.object(sminos, "FIND_PROMPT_MAX", rest + (len(whole) - rest) // calls + 40):
+            got = self.answered(answer, "q")
+            self.budget = sminos.FIND_PROMPT_MAX
+        return sids, got
+
+    @staticmethod
+    def held(prompt, sids):
+        return [s for s in sids if "[%s]" % s[:8] in prompt]
+
+    def test_a_directory_over_the_budget_is_asked_in_parts_and_what_they_name_is_ranked_once(self):
+        def answer(prompt):
+            shorts = [line[1:9] for line in prompt.split("\n") if line.startswith("[")]
+            # A part names its first two; the ranking call, asked over fewer than all, puts the last first.
+            named = shorts[::-1] if len(shorts) > 3 else shorts[:2]
+            return json.dumps({"matches": [{"short": "[%s]" % s, "why": "fits"} for s in named], "note": ""})
+        sids, (code, out, err, prompts) = self.in_parts(answer)
+        self.assertEqual(code, 0, out + err)
+        *parts, ranked = prompts
+        self.assertGreater(len(parts), 1)
+        self.assertTrue(all(len(p) <= self.budget for p in parts), [len(p) for p in parts])
+        self.assertEqual(sorted(s for p in parts for s in self.held(p, sids)), sorted(sids), "each session in one part")
+        named = [s for p in parts for s in self.held(p, sids)[:2]]
+        self.assertCountEqual(self.held(ranked, sids), named, "the ranking reads those the parts named, no other")
+        self.assertEqual(out.count("why: fits"), min(len(named), sminos.FIND_MATCHES_MAX))
+
+    def test_one_part_alone_naming_a_session_is_the_answer_and_none_is_no_match(self):
+        def answer(prompt):
+            if not self.sid or "[%s]" % self.sid[:8] not in prompt:
+                return NONE
+            return json.dumps({"matches": [{"short": self.sid[:8], "why": "fits"}], "note": ""})
+        self.sid = ""
+        sids, (code, _, err, prompts) = self.in_parts(answer)
+        self.assertEqual(code, 4, err)
+        asked = len(prompts)
+        self.sid = sids[-1]
+        with mock.patch.object(sminos, "FIND_PROMPT_MAX", max(map(len, prompts))):
+            code, out, err, prompts = self.answered(answer, "q")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(prompts), asked, "nothing to rank")
+        self.assertIn(sids[-1][:8], out)
+
+    def test_a_part_that_fails_fails_the_whole(self):
+        def answer(prompt):
+            return "no JSON here" if "worker-0 " in prompt else NONE
+        _, (code, out, err, _) = self.in_parts(answer)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the model's answer holds no JSON object; " + sminos.FIND_KEYWORDS, err)
+
+    def test_a_directory_past_every_call_starts_nothing(self):
+        with mock.patch.object(sminos, "FIND_PARTS_MAX", 2):
+            _, (code, out, err, prompts) = self.in_parts(NONE, calls=4)
+        self.assertEqual((code, out, prompts), (1, "", []), "no call")
+        self.assertRegex(err, r"^sminos: find: the directory is \d+ characters, over find's budget of 2 calls of \d+; narrow "
+                              r"it with --project / --machine / --here / --channel, or list --org <words>\n$")
 
     def test_the_question_is_capped_at_a_thousand_characters(self):
         self.remote(alias="someone")
@@ -655,12 +703,12 @@ class ScopeFilters(Finding):
         self.assertIn("[%s] retired-one" % retired_sid[:8], prompts[0])
         self.assertNotIn("[%s]" % beta_sid[:8], prompts[0])
 
-        # Narrowing runs BEFORE FIND_PROMPT_MAX: unfiltered fails budget, --project q succeeds
+        # Narrowing runs BEFORE FIND_PROMPT_MAX: unfiltered is over what one call holds, --project q within it
         _, _, _, full_prompts = self.answered(NONE, "q?")
         _, _, _, narrow_prompts = self.answered(NONE, "q?", "--project", q.name)
         self.assertLess(len(narrow_prompts[0]), len(full_prompts[0]))
         mid_budget = (len(narrow_prompts[0]) + len(full_prompts[0])) // 2
-        with mock.patch.object(sminos, "FIND_PROMPT_MAX", mid_budget):
+        with mock.patch.object(sminos, "FIND_PROMPT_MAX", mid_budget), mock.patch.object(sminos, "FIND_PARTS_MAX", 1):
             c_full, _, _, p_full = self.answered(NONE, "q?")
             self.assertEqual((c_full, p_full), (1, []), "unfiltered exceeds budget and calls nothing")
             c_narrow, _, err_n, p_narrow = self.answered(NONE, "q?", "--project", q.name)
