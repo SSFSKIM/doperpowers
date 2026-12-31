@@ -43,10 +43,10 @@ describe('the line above the prompt (§8.3)', () => {
     expect(await band(empty)).toBe('beneath')
   })
 
-  test('with no surface the page is unreachable and the command reads them; answers owed across a stop go with the next message', async () => {
+  test('with no surface the page is unreachable and the command reads them; answers owed across a stop await delivery', async () => {
     expect(linesOf(await band(await startedWith({ open: open(3), surface: null })))).toEqual(['3 open questions · the page is unreachable: sminos sheet show 5eed0000'])
-    expect(linesOf(await band(await startedWith({ open: open(3), owedAcrossStop: 2 })))).toEqual([`3 open questions · ${LINK} · 2 answers go with your next message`])
-    expect(linesOf(await band(await startedWith({ owedAcrossStop: 2 })))).toEqual(['2 answers go with your next message'])
+    expect(linesOf(await band(await startedWith({ open: open(3), owedAcrossStop: 2 })))).toEqual([`3 open questions · ${LINK} · 2 answers awaiting delivery`])
+    expect(linesOf(await band(await startedWith({ owedAcrossStop: 2 })))).toEqual(['2 answers awaiting delivery'])
   })
 
   test("not under the sheet, or in a MAWS-run session, the sheet draws no line", async () => {

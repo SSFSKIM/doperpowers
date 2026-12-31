@@ -297,6 +297,31 @@ class Once(Asks):
 
 
 class Answers(Asks):
+    def test_an_answer_before_the_bridge_is_ready_does_not_spin_at_endpoint_speed(self):
+        sid, _ = self.live()
+        self.no_bridge.add(sid)
+        r = self.reply(sid)
+        link = self.link()
+        [ask] = self.ask(link)
+        self.answer(link, ask, "words")
+        self.assertEqual(self.ask(link), [])
+        self.assertIsNone(self.outcome(r))
+        self.no_bridge.remove(sid)
+        with mock.patch.object(time, "monotonic", return_value=time.monotonic() + 12):
+            [again] = self.ask(link)
+            self.answer(link, again, "words")
+        self.assertEqual(self.outcome(r), "sent")
+
+    def test_while_the_inbox_is_still_starting_a_reply_waits_without_spinning_or_counting(self):
+        sid, proc = self.maws()
+        r = self.reply(sid)
+        link = self.link()
+        [ask] = self.ask(link)
+        self.peer_set(proc, messagingSocketPath=os.path.join(self.home, "gone.sock"))
+        self.answer(link, ask, "words")
+        self.assertEqual(self.stored(r)["attempts"], 0)
+        self.assertEqual(self.ask(link), [])
+
     def test_sixty_one_unanswered_asks_count_nothing(self):
         sid, _ = self.live()
         r = self.reply(sid)
@@ -340,6 +365,19 @@ class Answers(Asks):
         self.assertEqual(self.outcome(r), "ended")
         self.answer(link, ask, "words")
         self.assertEqual((self.bridge, self.inbox(sid)), ([], []))
+
+    def test_a_failed_reply_settled_does_not_delay_the_next_reply_to_its_session(self):
+        sid, _ = self.live()
+        self.no_bridge.add(sid)
+        first, second = self.reply(sid, "first"), self.reply(sid, "second")
+        link = self.link()
+        [ask] = self.ask(link)
+        with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 1), mock.patch.object(sminos, "DELIVERY_WINDOW_S", 0):
+            self.answer(link, ask, "words")
+        self.assertEqual(self.outcome(first), "failed")
+        [next_ask] = self.ask(link)
+        self.assertEqual(next_ask["reply"]["key"], second["key"])
+        self.assertEqual(self.ask(link), [], "one ask out for the session")
 
     def test_the_second_reply_is_asked_once_the_first_is_settled(self):
         sid, _ = self.live()

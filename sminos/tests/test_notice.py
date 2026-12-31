@@ -783,7 +783,7 @@ class Receipts(ReceiptRig):
         sid, _ = self.live_member()
         e = self.board(sid, "[tasks v2] fails")
         with mock.patch.object(sminos, "holder_push", return_value="failed:the inbox is gone"), \
-                mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 2):
+                mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 2), mock.patch.object(sminos, "DELIVERY_WINDOW_S", 0):
             self.deliver(sid)
             self.assertIsNone(self.receipts(sid), "owed still: no receipt")
             self.deliver(sid)

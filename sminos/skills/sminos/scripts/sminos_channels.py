@@ -4174,7 +4174,7 @@ def normalize(o):
     cleared = {}
     for w, entry in record.items():
         if entry["pending"] is not None and not _past({"writer": w, "seq": entry["pending"]}, boundary):
-            cleared[w] = {k: v for k, v in entry.items() if k != "pushed"}
+            cleared[w] = {k: v for k, v in entry.items() if k not in ("pushed", "firstFailure")}
             cleared[w].update(pending=None, attempts=0)
     if cleared:
         record.update(cleared)

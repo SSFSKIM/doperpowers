@@ -785,7 +785,7 @@ class Verbs(unittest.TestCase):
         self.assertIn("q1", [q["id"] for q in st["questions"]])
         self.assertEqual(st["verdicts"][k1]["verdict"], "retracted")
         self.assertEqual(out["view"]["owedAcrossStop"], 1)
-        self.assertFalse(out["view"]["ready"][0]["wakes"])
+        self.assertTrue(out["view"]["ready"][0]["wakes"])
 
     def test_two_surfaces_answer_one_question(self):
         """Acceptance 19's first half: the first line applied wins, the second reads closed."""
@@ -1089,7 +1089,7 @@ class Packing(unittest.TestCase):
         st = built([{"question": "Old %d?" % i} for i in range(1, 62)])
         st, _, _ = drained(st, answers(range(1, 61), lambda i: ("Old answer %d. " % i * 200)[:2000]), "start")
         old = step_module.envelope(st, "main", WHERE, UTC)
-        self.assertTrue(old["more"] and not old["wakes"], "sixty old answers fill an envelope and wake nothing")
+        self.assertTrue(old["more"] and old["wakes"], "sixty old answers fill a waking envelope")
         st, _, _ = drained(st, answers([61], lambda i: "fresh"))
         e = step_module.envelope(st, "main", WHERE, UTC)
         self.assertIn("page-00000061", e["keys"])
@@ -1135,12 +1135,12 @@ def main_ready(st, runner):
 class MawsRunPacking(unittest.TestCase):
     """Under runner `maws` the step composes the main conversation's envelope too, and packs it with the batches that
     hold an answer first, so a ring finds an answer while one is pending (MAWS's C5, F8 and F33). A terminal
-    session's order, a subagent's envelope and `envelope` called alone stay C2's."""
+    must also reach the answer or the idle route never opens."""
 
     def tearDown(self):
         os.environ["SMINOS_HOME"] = os.path.join(BASE, "s")
 
-    def test_b4b_after_a_resume_the_answer_accepted_last_leads_the_envelope_under_maws_and_not_in_a_terminal(self):
+    def test_b4b_after_a_resume_the_answer_accepted_last_leads_the_envelope_in_both_runners(self):
         st = built([{"question": "Keep %d?" % i} for i in range(1, 222)])
         st = left_pending(st, dismissals(range(1, 221)))
         st, _, _ = drained(st, answers([221], lambda i: "yes"), "start")
@@ -1152,8 +1152,8 @@ class MawsRunPacking(unittest.TestCase):
         self.assertEqual(len(maws["keys"]), 200)
         self.assertEqual(maws["keys"][1:], ["page-d%07d" % i for i in range(1, 200)])
         terminal = main_ready(st, "terminal")
-        self.assertEqual(terminal["keys"], ["page-d%07d" % i for i in range(1, 201)], "C2's order: accepted first")
-        self.assertEqual(block_of(terminal["text"])["answered"], [])
+        self.assertEqual(terminal, maws)
+        self.assertTrue(terminal["wakes"])
         self.assertEqual(step_module.envelope(st, "main", WHERE, UTC)["keys"], terminal["keys"], "envelope alone: C2's")
 
     def test_b4b_a_batch_too_long_for_one_envelope_is_cut_with_its_answer_in_it_under_maws(self):
@@ -1164,7 +1164,7 @@ class MawsRunPacking(unittest.TestCase):
         self.assertEqual(maws["keys"], ["page-00000202"] + ["page-d%07d" % i for i in range(1, 200)])
         self.assertTrue(maws["more"])
         terminal = main_ready(st, "terminal")
-        self.assertEqual(terminal["keys"], ["page-d%07d" % i for i in range(1, 201)], "C2's cut: in order")
+        self.assertEqual(terminal, maws)
 
     def test_an_envelope_of_answers_and_dismissals_that_fits_is_the_same_text_in_both_runners(self):
         """The published `terminal` example: an ended subagent's answer, named with its asker and its question, an

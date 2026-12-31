@@ -61,7 +61,7 @@ class Sent(test_released.Released):
         sid, _ = self.maws(inbox=True)
         peer, _ = self.opened(name="alpha", charge="")
         with mock.patch.object(sminos, "push_event", return_value="failed: its inbox is gone"), \
-                mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 2):
+                mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 2), mock.patch.object(sminos, "DELIVERY_WINDOW_S", 0):
             # recorded for a deliverer, as a send is on a machine whose endpoint decides its delivery
             sminos.record_message(self.p, sid, "bee", "human", None, SECRET, "0d693340", deliver=False)
             sminos.deliver_next(self.p, self.member(sid))
@@ -113,7 +113,7 @@ class Replied(test_words_reply.Rig):
         self.deliver(refused, "refuse")
         given_up = self.reply(sid, SECRET)
         self.no_bridge.add(sid)
-        with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 1):
+        with mock.patch.object(sminos, "DELIVERY_ATTEMPTS", 1), mock.patch.object(sminos, "DELIVERY_WINDOW_S", 0):
             self.assertTrue(self.deliver(given_up, "words").startswith("failed:"))
         late = self.reply(sid, SECRET)
         with mock.patch.object(doors, "clock", return_value=time.time() + doors.KEPT - 60):

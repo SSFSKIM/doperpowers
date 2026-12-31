@@ -182,6 +182,7 @@ WORDS_TIMES = "SMINOS_WORDS_TIMES"
 # no period above wakes it (WORDS_EVERY paces a channel request's retry and CHECKOUTS_EVERY a presence's reads).
 FOLLOWUPS = 3             # reacts a react's own asks run at once, in a row, before they wait RETRY_FIRST
 ASK_FIRST, ASK_MOST = 5.0, 40.0   # an ask whose push was held back is made again after the first, doubling up to the last
+FAIL_FIRST, FAIL_MOST = 1.0, 10.0   # push failed before hand-over, often while the bridge is still starting
 RETRY_FIRST = 0.5         # an owed scope runs again after this, doubling while it stays unclean, up to the backstop
 SUBS_EVERY = POLL         # while a desk subscription is open, it is pumped at least this often (its own timers)
 SYNC_WAIT = 5.0           # s a fresh read of a project's members (a subscribe, an RPC's check) waits for the feed
@@ -1008,7 +1009,7 @@ class Link:
         self.requests_failing = {}  # CH1: channel id → the failure of its requests' pass as last said (ask_requests)
         self.request_words = {}     # CH1: a request's event_key → (the endpoint's word, its binding): ask_requests'
         self.ask_retry = {}         # an ask's key → when (monotonic) it may be made again, its last push held back,
-        self.ask_waits = {}         # and the interval before that (answered)
+        self.ask_waits = {}         # stream → (head writer, sequence, retry interval) (answered)
         self.request_retry = {}     # CH1: a request's event_key → when (monotonic) it may be asked again
         self.words_kept = {}        # CH2's M6: a kept word's word_key → until when (monotonic) it is good: its event
         #                             is asked about nothing more meanwhile (ask_messages); forgotten at the deadline
@@ -1397,7 +1398,9 @@ class Link:
         self.press_said.discard(("silent", held["reply"]))
         # The word is for the event asked about, by its identity, never for whatever its key names now (a key
         # forgotten and published again while the ask was out is another reply).
-        sminos.deliver_reply(held["reply"], frame["verdict"], asked=(held["event"]["writer"], held["event"]["seq"]))
+        outcome = sminos.deliver_reply(held["reply"], frame["verdict"],
+                                       asked=(held["event"]["writer"], held["event"]["seq"]))
+        self.answered(held, outcome)
 
     def request_answered(self, held, verdict):
         """The endpoint's word on a channel's request (CH1's M7, §6), whichever
@@ -2782,17 +2785,32 @@ class Link:
             self.revoked_due = True   # the next react tries again
             raise
 
+    def ask_delayed(self, key, event, now):
+        """One outstanding ask per stream, but only the same head inherits a failed push's wait and deadline."""
+        last = self.ask_waits.get(key)
+        if last is not None and last[:2] != (event["writer"], event["seq"]):
+            self.ask_waits.pop(key)
+            self.ask_retry.pop(key, None)
+        return self.ask_retry.get(key, 0.0) > now
+
     def answered(self, held, outcome):
-        """What a verdict's push came to. One held back (sminos_arrival: the session's queue full, or a message
-        sent again while no process runs it) would be asked about, answered and held again at the endpoint's speed:
-        its key is asked about again after an interval that doubles from ASK_FIRST up to ASK_MOST."""
+        """A failed or held push, replies included, would otherwise be asked about again at the endpoint's speed.
+        Each key has its own retry deadline. Retry failures sooner: the bridge may be about to come up."""
         key = held["key"]
-        if isinstance(outcome, str) and outcome.startswith("held:"):
-            wait = min(ASK_MOST, 2 * self.ask_waits.get(key, ASK_FIRST / 2))
-            self.ask_waits[key], self.ask_retry[key] = wait, time.monotonic() + wait
+        # "recorded" settles a log event, but a reply still waits for its inbox (G15).
+        missing = held.get("t") == "press?" and outcome == "recorded"
+        if missing or isinstance(outcome, str) and outcome.startswith(("held:", "failed")):
+            first, most = (ASK_FIRST, ASK_MOST) if outcome.startswith("held:") else (FAIL_FIRST, FAIL_MOST)
+            event = held["event"]
+            last = self.ask_waits.get(key)
+            wait = first if last is None else min(most, 2 * last[2])
+            self.ask_waits[key] = (event["writer"], event["seq"], wait)
+            self.ask_retry[key] = time.monotonic() + wait
         else:
             self.ask_waits.pop(key, None)
-        self.upload_soon(held["project"].id)   # its outcome goes up on the next pass
+            self.ask_retry.pop(key, None)
+        if held.get("t") != "press?":   # a reply is no log's; it has no outcome to upload
+            self.upload_soon(held["project"].id)   # its outcome goes up on the next pass
 
     def ask_words(self, known, only=None):
         """The words pass (RL10, O12 M6), after the react's upload pass, so an
@@ -2860,7 +2878,7 @@ class Link:
                     key = (pid, sid, e["writer"])
                     if key in self.asked or sminos.hold_for(sid):   # held (M3); queue_asks asks it last, afresh
                         continue
-                    if self.ask_retry.get(key, 0.0) > now:
+                    if self.ask_delayed(key, e, now):
                         continue
                     if isinstance(e.get("verified"), dict) and (revoked is None or rl10.event_revoked(e, revoked)):
                         if revoked is not None:
@@ -3293,7 +3311,7 @@ class Link:
             # A session that lives on another machine since its move: the endpoint here judges the reply still, by the
             # owners it left with (the session move's X1), and it is passed on; no row or frame of it is asked for.
             left = sminos.home_module().left_for(sid) is not None
-            if key in self.asked or not left and sminos.hold_for(sid):
+            if key in self.asked or self.ask_delayed(key, r["event"], time.monotonic()) or not left and sminos.hold_for(sid):
                 continue
             project = known.get(pid)
             if left and project is not None:

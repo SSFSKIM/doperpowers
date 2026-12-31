@@ -550,6 +550,9 @@ class Delivery(unittest.TestCase):
             self.deliver()
             self.assertIsNone(self.outcome_of(e), "a failure still retried is not settled: no outcome yet")
             self.deliver()
+            self.assertIsNone(self.outcome_of(e), "reaching the attempt limit during startup is not enough")
+            with mock.patch.object(time, "time", return_value=time.time() + 601):
+                self.deliver()
         o = self.outcome_of(e)
         self.assertEqual(o["outcome"], "failed")
         self.assertIn("the socket refused", o["reason"])

@@ -666,7 +666,8 @@ class Units(unittest.TestCase):
         """Its answer would be held back alike and the ask made again at the endpoint's speed."""
         link, uplink = self.waiting_link()
         link.ask_waits, link.upload_soon = {}, lambda pid: None
-        held = {"key": ("p1", "s1", "w"), "project": types.SimpleNamespace(id="p1")}
+        held = {"key": ("p1", "s1", "w"), "project": types.SimpleNamespace(id="p1"),
+                "event": {"writer": "w", "seq": 1}}
         waits = []
         for _ in range(5):
             link.answered(held, "held:20 messages wait unread in it")
@@ -674,8 +675,10 @@ class Units(unittest.TestCase):
         self.assertEqual(waits, [5, 10, 20, 40, 40])
         link.ask_retry[held["key"]] = time.monotonic() + 0.2
         self.assertLess(link.wait_for(), 0.3)
-        link.answered(held, "sent")
+        self.assertFalse(link.ask_delayed(held["key"], {"writer": "w", "seq": 2}, time.monotonic()),
+                         "the next head doesn't inherit its predecessor's deadline")
         self.assertEqual(link.ask_waits, {}, "the next hold begins again")
+        link.answered(held, "sent")
 
     def test_a_write_in_a_channel_this_machine_left_asks_a_scan(self):
         import sminos

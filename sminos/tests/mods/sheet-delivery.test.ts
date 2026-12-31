@@ -37,7 +37,7 @@ const AFTER = '2099-01-01T00:00:00.000Z'
 /** An answer (or dismissal) pending for `recipient`, accepted before any Stop unless the test says otherwise. */
 const out = (key: string, id: string, over: Partial<Out> = {}): Out => ({ key, id, kind: 'answer', recipient: 'main', acrossStop: false, acceptedAt: BEFORE, ...over })
 
-const wakes = (o: Out) => o.kind === 'answer' && !o.acrossStop
+const wakes = (o: Out) => o.kind === 'answer'
 
 /** An envelope in I7's form for `outs`: a head, a line an answer, the block last. */
 function envelopeOf(outs: readonly Out[], recipient: Recipient, more = false): string {
@@ -243,16 +243,12 @@ describe('the routes (I9)', () => {
     expect(contextOf(await h.call('Read', {}))).toEqual([envelopeOf([out('k1', 'q1', { kind: 'dismiss' })], 'main')])
   })
 
-  test("what is owed across a stop and a fresh answer, before any prompt, leave together on the fresh answer's idle turn", async () => {
+  test('an answer owed at resume starts its own turn, without waiting for a prompt', async () => {
     const rec = record([out('old', 'q1')])
     const h = sheetOn({ step: rec.script })
     await h.ready('resume')
     await h.hop()
-    expect(h.submits).toEqual([])
-    await answered(h, rec, out('fresh', 'q2'))
-    await h.hop()
-    expect(h.submits).toHaveLength(1)
-    expect(h.submits[0]).toContain('"keys":["fresh","old"]')
+    expect(h.submits).toEqual([envelopeOf(rec.pending, 'main')])
   })
 })
 
@@ -691,7 +687,8 @@ describe('a reservation, checked again at the hop (I9)', () => {
 
   test('a session change before the idle hop: the hop submits nothing for the session left', async () => {
     const rec = record()
-    const h = await started(rec)
+    const cleared = record()
+    const h = await started(rec, { step: (e, n) => (e.session === S1 ? rec : cleared).script(e, n) })
     await answered(h, rec, out('k1', 'q1'))
     await h.classicStart('clear', '5eed0000-0000-4000-8000-0000000000c2')
     await h.settle()

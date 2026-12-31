@@ -1841,19 +1841,34 @@ class Sheet(LB.Live):
         self.check("stopped: show lists a stopped session's questions; answer prints queued; retract takes one back",
                    "q13" in opened and "q14" in opened and ka.get("state") == "queued" and kb.get("state") == "queued" and r.returncode == 0,
                    "open %s; %s %s; retract exit %s %s" % (opened, ka, kb, r.returncode, r.stdout.strip()[:120]))
+        key, retracted = ka.get("key", "-"), kb.get("key", "-")
         resumed = self.open("resumed", args=["--resume", sid], env={"SMINOS_QUESTION_SHEET": "1"})
-        since = len(self.rows(sid))
-        time.sleep(6)
-        started = [x for x in self.rows(sid)[since:] if x.get("type") == "assistant"]
-        self.say("resumed", "Reply with only: ok.")
+
+        def delivered():
+            # An empty pending list alone could mean the start hasn't drained the queue yet.
+            closed = self.state(sid)["closed"].get("q13", {})
+            return closed.get("key") == key and closed.get("deliveredAt") and self.carrying(sid, key)
+
+        try:
+            wait_for("the resumed sheet's own delivery before any prompt", 120, delivered)
+        except TimeoutError:
+            pass
         self.idle(resumed)
-        rows = self.carrying(sid, ka.get("key", "-"))
-        dropped = self.carrying(sid, kb.get("key", "-"))
-        self.check("stopped: resumed, the first prompt carries the answer with its two times, and not the one taken back; "
-                   "no turn started by itself",
-                   [k for k, _, _ in rows] == ["prompt.submit"] and "while this session was stopped" in rows[0][1]
-                   and "rings" in rows[0][1] and not dropped and not started,
-                   "rows %r; retracted's rows %d; turns before the prompt %d" % ([t[:240] for _, t, _ in rows], len(dropped), len(started)))
+        rows, dropped = self.carrying(sid, key), self.carrying(sid, retracted)
+        landed = bool(delivered())
+        self.check("stopped: before any prompt the resumed sheet delivers the answer once with its two times",
+                   landed and [k for k, _, _ in rows] == ["plugin"] and ACROSS_STOP.search(rows[0][1])
+                   and "Saturn" in rows[0][1] and "rings" in rows[0][1] and not dropped,
+                   "rows %r; retracted's rows %d; landed %s" % ([(k, t[:240]) for k, t, _ in rows], len(dropped), landed))
+        if landed:
+            since = len(self.rows(sid))
+            self.say("resumed", "Reply with only: ok.")
+            wait_for("the later prompt's reply", 120, lambda: self.replies(sid, since))
+            self.idle(resumed)
+            later = self.carrying(sid, key)
+            self.check("stopped: a later prompt delivers neither the answer again nor the retracted one",
+                       later == rows and not self.carrying(sid, retracted),
+                       "delivery routes after the prompt: %r" % [k for k, _, _ in later])
         # The project log (M6, I12): the question went at its call; its answer, accepted while the session was
         # stopped, goes once the resumed start applied it (the mod's projection, or the Stop hook's record).
         src = "sheet:%s:q13" % sid

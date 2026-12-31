@@ -1245,13 +1245,13 @@ function deliver(port: Port, gen: Gen) {
 }
 
 /**
- * Whether a pending key wakes the session: an answer not owed across a stop
+ * Whether a pending key wakes the session: an answer, even across a stop
  * (I9). The view lists the first 200 pending; a key past them is taken to
  * wake, as its envelope does.
  */
 function isWaking(view: View | undefined, key: string): boolean {
   const outcome = view?.pending.find((o) => o.key === key)
-  return outcome === undefined || (outcome.kind === 'answer' && !outcome.acrossStop)
+  return outcome === undefined || (outcome.kind === 'answer' && !outcome.held)
 }
 
 /**
@@ -3260,6 +3260,60 @@ async function hasKeptAsk($: EngineInterface): Promise<boolean> {
   return read?.value !== undefined
 }
 
+/**
+ * Last resort for a terminal whose probe never answered. Mirror resolve_record and the continued-in check in
+ * sminos_sheet.probe: even the keeper on disk can be a predecessor before the successor adopts. Read in ranges
+ * (the host refuses a read over 4 MiB); only ASCII fields matter, not text split at a character boundary.
+ * File growth is enough to order a drain: the step itself judges lines, offsets and the keeper under its lock.
+ */
+async function diskProbe($: EngineInterface, session: string, transcript: () => Promise<string | undefined>): Promise<Probe> {
+  const none: Probe = { record: false, open: 0, pending: 0, queued: 0, surface: null, surfaces: 0, remotes: 0 }
+  const unknown = (why: string): Probe => ({ ...none, role: 'unknown', unknown: why })
+  const root = `${sheet.home}/sheet`
+  const pointer = `${root}/.keepers/${session}`
+  const read = async (path: string, offset: number, size: number) => {
+    const text = await $.fs.read(path, { offset, length: Math.min(READ_LIMIT, size - offset) })
+    if (!text) throw new Error('short read')
+    return text
+  }
+  try {
+    const storage = (await $.fs.exists(pointer)) ? (await $.fs.read(pointer)).trim() : session
+    if (!SESSION_ID.test(storage)) return unknown('invalid sheet pointer')
+    const dir = `${root}/${storage}`
+    const path = `${dir}/state.json`
+    const size = (await $.fs.stat(path)).size
+    let text = ''
+    for (let i = 0; i < size; i += READ_LIMIT) text += await read(path, i, size)
+    const state: unknown = JSON.parse(text)
+    if (!isRecord(state) || state.session !== storage) return unknown('invalid sheet record')
+    const keeper = state.keeper ?? storage
+    if (keeper !== session || state.fallback != null) return { ...none, role: 'predecessor', storage, keeper: String(keeper) }
+    if (!Array.isArray(state.questions) || !Array.isArray(state.pending)) return unknown('invalid sheet counts')
+    const grown = async (file: string, cursor: unknown) =>
+      (await $.fs.exists(file)) && (await $.fs.stat(file)).size > (isRecord(cursor) && typeof cursor.offset === 'number' ? cursor.offset : 0)
+    const queued = (await grown(`${dir}/inbox.jsonl`, state.inbox)) || (await grown(`${dir}/press.jsonl`, state.press))
+    if (!queued && !state.questions.length && !state.pending.length) return none
+    const own = await transcript()
+    if (!own?.endsWith(`/${session}.jsonl`)) return unknown('no transcript for the keeper')
+    const end = (await $.fs.stat(own)).size
+    let tail = ''
+    for (let i = 0; i < end; i += READ_LIMIT) {
+      const lines = (tail + (await read(own, i, end))).split('\n')
+      tail = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.includes('"continued-in"')) continue
+        const row: unknown = JSON.parse(line)
+        if (!isRecord(row) || row.type !== 'continued-in' || row.sessionId !== session) continue
+        const successor = row.continuedInSessionId
+        if (typeof successor === 'string' && SESSION_ID.test(successor) && successor !== session) return { ...none, role: 'predecessor', storage, successor }
+      }
+    }
+    return { ...none, record: true, role: 'keeper', storage, open: state.questions.length, pending: state.pending.length, queued: Number(queued) }
+  } catch (error) {
+    return unknown(`record or transcript unreadable: ${message(error)}`)
+  }
+}
+
 /** What the choice reads for a session (I8), each read only where the table needs it; `source` and `transcript` are the caller's. */
 function choiceReads($: EngineInterface, port: Port, session: string, source: ChoiceReads['source'], transcript: () => Promise<string | undefined>): Omit<ChoiceReads, 'kept' | 'hasKeptAsk'> {
   return {
@@ -3281,6 +3335,7 @@ function choiceReads($: EngineInterface, port: Port, session: string, source: Ch
     near: () => isNear(port, session, transcript),
     todayAsks: async () => todayHeld(port, await transcript()),
     probe: (remote, move, within) => probeOf(port, session, remote, move, within),
+    fromDisk: () => diskProbe($, session, transcript),
     clock: { now: () => port.now(), sleep: (ms) => new Promise<void>((resolve) => port.later(ms, () => resolve())) },
   }
 }

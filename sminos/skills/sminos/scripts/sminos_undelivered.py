@@ -8,7 +8,7 @@ tells that surface:
     {"v": 1, "undelivered": [{"session", "key" | "id", "outcome", "why", "at"}]}
 
 `key` names a reply of the words door, by its line's own; `id` a message `sminos send` recorded, by the `id:` it
-printed. `outcome`: `failed` (given up after DELIVERY_ATTEMPTS, or lost past its last copy), `ended` (the session's
+printed. `outcome`: `failed` (given up after both delivery bounds, or lost past its last copy), `ended` (the session's
 thread ended first, or it was gone when the message came to be delivered), `expired` (never deliverable in the days a reply is kept) or `refused` (this machine's endpoint
 or its reach refused it). `why` is a fixed or a delivery's own reason, never the message's text.
 

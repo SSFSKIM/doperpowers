@@ -424,11 +424,14 @@ writeFileSync('$work/s2.jsonl', [
   JSON.stringify({ type: 'attachment', attachment: { type: 'hook_additional_context', content: [\`[sheet v1] The human answered questions on your sheet.\nq1 "First?" → their text: "answer 1"\n\${delivered}\`], hookName: 'tool.call', hookEvent: 'PostToolUse' } }),
   JSON.stringify({ type: 'user', origin: { kind: 'composer' }, message: { role: 'user', content: \`[sheet v1] The human answered questions on your sheet.\n\${quoted2}\` } }),
 ].join('\n') + '\n')
+// A new process has no reservation from the earlier drain.
+sheetForTests.set(port, { shape: 1, choice: 'sheet', runner: 'terminal', session: S2 }, HOME)
 const context = await sheetForTests.sessionStarted(port, 'resume', S2, '$work/s2.jsonl')
 const s2 = JSON.parse(readFileSync(\`\${HOME}/sheet/\${S2}/state.json\`, 'utf8'))
 check('the delivered answer landed; the quoted one is still owed, across the stop', s2.pending.map((o: { key: string }) => o.key).join() === 'kb000002' && s2.pending[0].acrossStop === true && s2.closed.q1?.deliveredAt !== undefined, s2.pending)
 check("the start's context lists only what is still owed", typeof context === 'string' && context.includes('q2 (revision 1)') && !context.includes('q1 (revision 1)'), context)
-check('nothing went by a route while the start searched', submitted.length === 0 && hops.length === 0, { submitted, hops: hops.length })
+check('only after the search, the remaining answer reserves an idle hop', submitted.length === 0 && hops.length === 1, { submitted, hops: hops.length })
+hops.splice(0)
 
 // The search prints compact evidence, a row's kind and keys, newest first and each key once: a recent row behind more
 // than 4 MiB of older matches is its first line, and an output cut at 4 MiB still holds it. A human's prompt quoting a
@@ -466,30 +469,23 @@ check('an output cut short still holds the newest rows', searchedKeys(cut.split(
 check('the evidence is compact: a small part of what it searched', evidence.length < bigSize / 10, [evidence.length, bigSize])
 check('a transcript with no envelope exits 1', spawnSync('perl', landedSearchArgs('$work/none.jsonl').slice(1)).status === 1)
 
-// A fresh answer after two hundred owed across a stop that fill an envelope: the composer packs it first, so the
-// envelope the mod takes wakes and goes by the idle route, from the hop.
+// Two hundred answers owed across a stop fill a waking envelope, submitted from the hop.
 const S3 = '5eed0000-0000-4000-8000-00000000c3b3'
 await sheetForTests.sessionStarted(port, 'startup', S3, '$work/none.jsonl')
-for (let c = 0; c < 11; c++) {
-  const n = c < 10 ? 20 : 1
+for (let c = 0; c < 10; c++) {
+  const n = 20
   await call(\`toolu_c\${c}\`, { ask: Array.from({ length: n }, (_, i) => ({ question: \`Old \${c * 20 + i + 1}?\` })) })
 }
 for (let b = 0; b < 4; b++) {
   sminos(['sheet', 'put', '--session', S3, '--no-wait'], Array.from({ length: 50 }, (_, i) => JSON.stringify({ v: 1, key: \`old-\${String(b * 50 + i + 1).padStart(4, '0')}\`, kind: 'answer', id: \`q\${b * 50 + i + 1}\`, revision: 1, text: 'old', by: 'cli' })).join('\n') + '\n')
 }
 await sheetForTests.sessionStarted(port, 'resume', S3, '$work/none.jsonl')
-hops.splice(0)
 const owed = sheetForTests.sheet().gen?.held
-check('two hundred owed across the stop, none of them waking', owed?.owedAcrossStop === 200 && owed.ready[0]?.wakes === false, owed && { owed: owed.owedAcrossStop, ready: owed.ready.map((r) => [r.keys.length, r.wakes]) })
-sminos(['sheet', 'put', '--session', S3, '--no-wait'], JSON.stringify({ v: 1, key: 'fresh-0201', kind: 'answer', id: 'q201', revision: 1, text: 'fresh', by: 'cli' }) + '\n')
-await sheetForTests.drain(port, sheetForTests.sheet().gen!)
-const fresh = sheetForTests.sheet().gen?.held?.ready[0]
-// Its keys stand in the order of the ids (I7): the fresh answer's, q201's, last.
-check('the first envelope holds the fresh answer and wakes; more follows', fresh !== undefined && fresh.keys.includes('fresh-0201') && fresh.wakes && fresh.more && fresh.keys.length < 201, fresh && { last: fresh.keys.at(-1), n: fresh.keys.length, wakes: fresh.wakes, more: fresh.more })
+check('two hundred owed across the stop, waking', owed?.owedAcrossStop === 200 && owed.ready[0]?.wakes === true, owed && { owed: owed.owedAcrossStop, ready: owed.ready.map((r) => [r.keys.length, r.wakes]) })
 check('the idle route waits for the hop', submitted.length === 0 && hops.length === 1, hops.length)
 hops.splice(0).forEach((fn) => fn())
 await new Promise((resolve) => setTimeout(resolve, 10))
-check('from the hop, the idle route submits that envelope', submitted.length === 1 && submitted[0] === fresh?.text, submitted.map((t) => t.slice(0, 80)))
+check('from the hop, the idle route submits that envelope', submitted.length === 1 && submitted[0] === owed?.ready[0]?.text, submitted.map((t) => t.slice(0, 80)))
 
 // M5: the result's parser on every published stored call (grammar/result.examples.json), and each draws a row.
 const examples = JSON.parse(readFileSync('$root/types/sheet/grammar/result.examples.json', 'utf8')) as { input: Record<string, unknown>; result: string; parsed: unknown }[]

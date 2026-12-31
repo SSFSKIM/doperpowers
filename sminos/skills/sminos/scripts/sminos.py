@@ -772,9 +772,10 @@ class Project(NamedTuple):
 SMNS = ".smns"
 # The conversation `chat` shows.
 CHAT_KINDS = ("say", "human")
-# A push that failed before anything was written is retried this many times,
-# then settled with a line in $SMINOS_HOME/daemon.log.
+# A starting process can answer at its inbox well before its bridge is ready.
+# Give up only after both bounds, measured from the first failed push, not the age of the message.
 DELIVERY_ATTEMPTS = 60
+DELIVERY_WINDOW_S = 600
 PUSHED = ("sent", "woken", "sent?", "woken?")
 # A delivery to a `gate` process (O12 M4b) handed to its inbox with a
 # receipt, or waiting for it: owed until the receipt's admission, no attempt
@@ -4692,6 +4693,8 @@ def delivered_entries(d):
             out[str(w)] = {"settled": settled,
                            "pending": pending if type(pending) is int else None,
                            "attempts": int(v.get("attempts") or 0)}
+            if type(pending) is int and type(v.get("firstFailure")) in (int, float):
+                out[str(w)]["firstFailure"] = v["firstFailure"]
             pushed = v.get("pushed")
             if isinstance(pushed, list) and len(pushed) == 2 and type(pushed[0]) is int and pushed[0] == pending \
                     and pushed[1] in PUSHED:
@@ -4961,7 +4964,7 @@ def settled_sent(project, session, e, alias):
     return "sent to %s (%s)" % (alias, said) if pushed else "recorded %s for %s: %s" % (event_ref(e), alias, said)
 
 
-def _entry(settled, pending=None, attempts=0, revoked=(), pushed=None, held=()):
+def _entry(settled, pending=None, attempts=0, revoked=(), pushed=None, held=(), first_failure=None):
     """A writer's delivery entry as written: of its revoked seqs, those
     directly above the settled prefix are passed by it (none is owed, so the
     prefix moves over them in order), the rest kept; `revoked` only when it
@@ -4973,6 +4976,8 @@ def _entry(settled, pending=None, attempts=0, revoked=(), pushed=None, held=()):
     while marked and marked[0] == settled + 1 and marked[0] != pending:
         settled = marked.pop(0)
     w = {"settled": settled, "pending": pending, "attempts": attempts}
+    if attempts and first_failure is not None:
+        w["firstFailure"] = first_failure
     if pushed is not None:
         w["pushed"] = pushed
     if marked:
@@ -5020,15 +5025,28 @@ def delivered_settle(project, session_uuid, writer, seq):
     _delivered_write(project, session_uuid, record)
 
 
-def delivered_fail(project, session_uuid, writer, seq):
-    """Note a failed attempt at the writer's next owed event; returns the count."""
+def delivery_exhausted(entry):
+    """Whether the push just counted is past both bounds for this one delivery."""
+    return entry["attempts"] >= DELIVERY_ATTEMPTS and time.time() - entry["firstFailure"] >= DELIVERY_WINDOW_S
+
+
+def failure_since(entry):
+    """Old entries without a clock start theirs on the next failure. A clock that moved back starts anew too."""
+    at = time.time()
+    since = entry.get("firstFailure")
+    return since if type(since) in (int, float) and 0 < since <= at else at
+
+
+def delivered_fail(project, session_uuid, writer, seq, *, details=False):
+    """Note a failed attempt at the writer's next owed event; returns the count, or the entry with its clock."""
     record = _writable(project, session_uuid)
     w = _next_check(record, writer, seq)
     _check_unfenced(w, writer, seq)
     attempts = w["attempts"] + 1 if w["pending"] == seq else 1
-    record[writer] = _entry(w["settled"], seq, attempts, w.get("revoked", ()), held=w.get("held", ()))
+    record[writer] = _entry(w["settled"], seq, attempts, w.get("revoked", ()), held=w.get("held", ()),
+                            first_failure=failure_since(w))
     _delivered_write(project, session_uuid, record)
-    return attempts
+    return record[writer] if details else attempts
 
 
 def delivered_pushed(project, session_uuid, writer, seq, outcome):
@@ -5040,7 +5058,7 @@ def delivered_pushed(project, session_uuid, writer, seq, outcome):
         record = _writable(project, session_uuid)
         w = _next_check(record, writer, seq)
         record[writer] = _entry(w["settled"], seq, w["attempts"] if w["pending"] == seq else 0,
-                                w.get("revoked", ()), [seq, outcome], w.get("held", ()))
+                                w.get("revoked", ()), [seq, outcome], w.get("held", ()), w.get("firstFailure"))
         _delivered_write(project, session_uuid, record)
     except OSError as err:
         daemon_log("delivery: the push of %s:%d to %s could not be noted (%s): a later pass pushes it again" % (
@@ -5058,7 +5076,7 @@ def delivered_handoff(project, session_uuid, writer, seq, outcome="sent?"):
     if outcome == "sent?":
         _check_unfenced(w, writer, seq)
     record[writer] = _entry(w["settled"], seq, w["attempts"] if w["pending"] == seq else 0,
-                            w.get("revoked", ()), [seq, outcome], w.get("held", ()))
+                            w.get("revoked", ()), [seq, outcome], w.get("held", ()), w.get("firstFailure"))
     _delivered_write(project, session_uuid, record, durable=True)
 
 
@@ -5069,7 +5087,7 @@ def delivered_handoff_clear(project, session_uuid, writer, seq):
     pushed = w.get("pushed")
     if isinstance(pushed, list) and len(pushed) == 2 and pushed[0] == seq:
         record[writer] = _entry(w["settled"], w["pending"], w["attempts"],
-                                w.get("revoked", ()), None, w.get("held", ()))
+                                w.get("revoked", ()), None, w.get("held", ()), w.get("firstFailure"))
         _delivered_write(project, session_uuid, record)
 
 
@@ -5093,7 +5111,8 @@ def delivered_held(project, session_uuid, writer, seq, thread=None):
         return
     held = dict(w.get("held", {}))
     held[seq] = chosen
-    record[writer] = _entry(w["settled"], w["pending"], w["attempts"], w.get("revoked", ()), w.get("pushed"), held)
+    record[writer] = _entry(w["settled"], w["pending"], w["attempts"], w.get("revoked", ()), w.get("pushed"), held,
+                            w.get("firstFailure"))
     _delivered_write(project, session_uuid, record)
 
 
@@ -5248,7 +5267,8 @@ def delivered_revoke(project, session_uuid, writer, seq):
     if w["pending"] == seq:
         record[writer] = _entry(w["settled"], None, 0, revoked, held=w.get("held", ()))
     else:
-        record[writer] = _entry(w["settled"], w["pending"], w["attempts"], revoked, w.get("pushed"), w.get("held", ()))
+        record[writer] = _entry(w["settled"], w["pending"], w["attempts"], revoked, w.get("pushed"), w.get("held", ()),
+                                w.get("firstFailure"))
     _delivered_write(project, session_uuid, record)
     return True
 
@@ -9616,7 +9636,7 @@ def deliver_next(project, member, due=False, owing=None, log=None, paced=None):
     the settlement: per writer, push the owed events in seq order, settling
     each, and stop that writer at the first failure (it stays pending, retried
     by the next call, and is settled with a daemon.log line after
-    DELIVERY_ATTEMPTS). Returns {"delivered", "pending", "outcomes"}, and
+    both delivery bounds). Returns {"delivered", "pending", "outcomes"}, and
     on a cut-over machine "gated" (below).
 
     The machine's policy is the boundary here, for every caller: on a
@@ -9845,7 +9865,7 @@ def _failure(outcome):
 
 def _conclude(project, member, session, e, outcome, outside, owing=None):
     """A push's outcome, settled as deliver_next settles it; whether it
-    settled. A failure under DELIVERY_ATTEMPTS stays pending; one past it is
+    settled. A failure within either delivery bound stays pending; one past both is
     given up with a daemon.log line and settled. An outside-origin event is
     settled only once its outcome is kept: else it stays pending and the
     next pass records it again — a push noted, so never made twice. The
@@ -9870,11 +9890,12 @@ def _conclude(project, member, session, e, outcome, outside, owing=None):
             # A push that failed before its text reached a session (an inbox write, a receipt's push) across a
             # hand-off, a removal or an end: the thread's no more, so no attempt of its is counted.
             raise PassLost()
-        if delivered_fail(project, key, position(e), e["seq"]) < DELIVERY_ATTEMPTS:
+        failed = delivered_fail(project, key, position(e), e["seq"], details=True)
+        if not delivery_exhausted(failed):
             fates.note(project, session, e, "there")
             return False
         daemon_log("gave up delivering %s (%s) to %s after %d attempts: %s" % (
-            event_ref(e), project.name, session, DELIVERY_ATTEMPTS, outcome))
+            event_ref(e), project.name, session, failed["attempts"], outcome))
     if owing is None and outside and outcome != outcomes.REFUSED_REACH \
             and not outcomes.record(project, e, recipient(e, session), outcome, member):
         if outcome in PUSHED:
@@ -10683,7 +10704,7 @@ def refusal_logged(project, session, e):
 def words_unanswered(project, member, event, why, log=None):
     """The endpoint gave no verdict on a words-gated event in time (O12 M6):
     a failed attempt, as a failed push is (delivered_fail; given up after
-    DELIVERY_ATTEMPTS), when it is still its writer's first owed. The
+    both delivery bounds), when it is still its writer's first owed. The
     attempts, or None. For a session this machine holds now (held: it
     stopped while asked about) no attempt is counted: 0. `log` as
     _verdict_choice's."""
@@ -10750,11 +10771,12 @@ def reply_sender(e, words):
 
 
 NOTE_OPENING = "A note from sminos on this machine, not from the sender above: "   # after LINE_START
+REPLY_LATE_S = 300
 REPLY_WRITTEN = "message above was written on %s at %s UTC, and reached this session when it could be delivered."
 
 
 def reply_note(e, line=None):
-    """G10's closing paragraph for a reply's event: when its words were written, `press.at` to the minute in UTC,
+    """G10's closing paragraph for a late reply: when its words were written, `press.at` to the minute in UTC,
     or the door's own time (`ts`) where the press's is later (compared as the strings they are). `line`: a wake's
     line the same push carries (sminos_wake.line_text), which then opens the one paragraph. A press time that
     does not read leaves `line` as it is."""
@@ -10762,7 +10784,8 @@ def reply_note(e, line=None):
     at, ts = str(press.get("at") or ""), str(e.get("ts") or "")
     when = ts if ts and at > ts else at
     m = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}):[0-9]{2}(?:\.[0-9]+)?Z", when)
-    if m is None:
+    pressed = _ts_epoch(when) if m else None
+    if pressed is None or time.time() - pressed < REPLY_LATE_S:
         return line
     written = REPLY_WRITTEN % (m.group(1), m.group(2))
     return "%s The %s" % (line, written) if line else "%s%sthe %s" % (LINE_START, NOTE_OPENING, written)
@@ -11074,7 +11097,7 @@ def _reply_concluded(project, session, r, outcome):
     """G15's table: what a reply becomes of its delivery's outcome. `refused-words`, `ended`, `expired`, `sent` and
     `woken` settle so, `sent?` and `woken?` settle `sent?`; a receipt awaiting its admission stays owed, its mark
     kept; a failure before anything was written stays owed, unmarked, one attempt counted, and is settled `failed`
-    at DELIVERY_ATTEMPTS; anything else (a hold, nothing handed over) stays owed, unmarked, nothing counted. The
+    after both delivery bounds; anything else (a hold, nothing handed over) stays owed, unmarked, nothing counted. The
     outcome."""
     words, key = words_module(), r["key"]
     if outcome in ("sent", "woken", "ended", "expired", sibling_module("sminos_outcomes").REFUSED_WORDS):
@@ -11084,9 +11107,10 @@ def _reply_concluded(project, session, r, outcome):
     elif outcome == HOLDER_AWAITING:
         pass
     elif outcome.startswith("failed"):
-        if words.count_attempt(key) >= DELIVERY_ATTEMPTS:
+        failed = words.count_attempt(key)
+        if delivery_exhausted(failed):
             daemon_log("gave up delivering reply %s (%s) to %s after %d attempts: %s" % (
-                key, project.name, session, DELIVERY_ATTEMPTS, outcome))
+                key, project.name, session, failed["attempts"], outcome))
             _reply_settle(project, session, r, "failed", _failure(outcome))
     else:
         words.unmark(key)
