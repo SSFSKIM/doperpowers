@@ -95,7 +95,7 @@ The corpus is `list --org`'s own scope and rows, never a wider read: the project
 
 Because it is built from `project_rows`, `find` sees what `list --org` sees and nothing more. That includes per-session visibility: a session whose owner withdrew this machine's view of it (`unlisted`, `sminos_visibility`) is out of `project_rows` here, so out of `list --org` and out of the corpus, and its summary never reaches the model. The summary it adds is in the same project logs every enrolled machine already reads.
 
-Every field an entry draws is free text some writer chose — a set line or a spawn's brief can be any length, and a summary written by another machine's sminos is only known to be non-empty — so `find_entry` normalizes every interpolated string (control characters dropped, whitespace runs collapsed to one space) and caps each: the in-charge line and each summary line at `CORPUS_FIELD_MAX` (200) characters; the alias, kind, machine, project name, repository and branch at `CORPUS_NAME_MAX` (64); each channel name at 64, at most ten of them. The question gets the same treatment, capped at `CORPUS_FIELD_MAX` × 5 (1,000). The size check is on the assembled prompt, question included: over `FIND_PROMPT_MAX` (400,000 characters) it is refused before any call, `sminos: find: the prompt is <n> characters, over find's budget of 400000; narrow it with list --org <words>`, exit 1. The figure is a conservative character budget, set well below the small model's context window as characters usually count against it, not a token guarantee. Splitting is not built (Delegated unknowns).
+Every field an entry draws is free text some writer chose — a set line or a spawn's brief can be any length, and a summary written by another machine's sminos is only known to be non-empty — so `find_entry` normalizes every interpolated string (control characters dropped, whitespace runs collapsed to one space) and caps each: the in-charge line and each summary line at `CORPUS_FIELD_MAX` (200) characters; the alias, kind, machine, project name, repository and branch at `CORPUS_NAME_MAX` (64); each channel name at 64, at most ten of them. The question gets the same treatment, capped at `CORPUS_FIELD_MAX` × 5 (1,000). The size check is on one call's assembled prompt, question included: `FIND_PROMPT_MAX` (400,000 characters), a conservative character budget, set well below the small model's context window as characters usually count against it, not a token guarantee. A corpus larger than that is asked in parts (§3b); past `FIND_PARTS_MAX` (8) parts it is refused before any call, exit 1, with the flags that narrow it.
 
 Each entry is a block of plain text:
 
@@ -109,6 +109,8 @@ Each entry is a block of plain text:
 the summary's three lines only when it has one, `channels:` only when it is in any (by name). About 150 tokens a session: 165 sessions today, about 25k tokens.
 
 ### 3b. The call
+
+A corpus over one call's budget (§3a) is cut into the fewest parts of about one size, each session whole and in one part, and every part is asked side by side; when more than one names a session, one more call over the entries they named ranks them, within what is left of the timeout. A part that fails fails the whole. Built 2027-01-01, when the org's directory with `--all` reached 443,723 characters and every such `find` was refused.
 
 One call through a new `sminos_fork.ask_model(prompt, *, model, effort, timeout)`: `claude -p --safe-mode --no-session-persistence --session-id <minted> --model haiku --effort medium --tools "" --output-format json`, the prompt on standard input, the working directory `$SMINOS_HOME`, started as an internal process. `ask_model` shares `headless_fork`'s machinery — the start gate, the internal marker, the `SMNS_INTERNAL` environment, the timeout, the JSON result read from the last `{` line of stdout, the cleanup of a transcript the engine wrote anyway under the minted id and of the marker — by extracting that machinery into one helper both call, `run_internal`, so the two never drift.
 
@@ -201,7 +203,7 @@ What 3a protected on the sminos side holds for the new `find` by construction (�
 ## Delegated unknowns
 
 - **The hub carries the new field.** The MAWS hub (`apps/desk-hub`) shows no filter on log event kinds or fields: session-plane kinds are listed (`SESSION_KINDS`), log events are not. Resolved by acceptance 7: a summary written on the MacBook shows on the mini.
-- **The corpus outgrowing its budget.** At about 150 tokens a session, `FIND_PROMPT_MAX` (§3a) holds a couple of thousand sessions; past it `find` refuses with a clear message. When the org nears it, `find` splits the corpus and asks the parts in parallel, as `query-transcript --all` asks segments. Not built now.
+- **The corpus outgrowing its budget.** Resolved 2027-01-01: asked in parts (§3b).
 - **Effort and latency.** `--effort medium` is the starting point; acceptance 8 measures the call's time on the real corpus. M2's check on the MacBook against a copy of its home: the CI question 45 s on a cold copy; warm runs about 24 s, about 11 s of it building the corpus (the reconciliation `list --org` does) and about 17 s the model call. The corpus build, not only the effort, is the lever if the mini runs over. A slower-than-60-second answer, or poor ranking, moves the effort.
 
 ## Acceptance

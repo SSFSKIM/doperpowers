@@ -174,8 +174,8 @@ shared log, optional lead, and machine pool.
     sminos words    act [--set]                           # the door for the owner's replies from a surface
     sminos find     <question..> [--org] [--project P,..] [--machine M,..] [--here] [--state W,..]
                    [--channel C]... [--all] [--json]
-                   # semantic Haiku search over project members (default --org, narrowed by scope filters before
-                   budget check); best five first with why, summary, and reach; exit 4 when none fits
+                   # semantic Haiku search over project members (default --org, narrowed by scope filters
+                   first; asked in parts when large); best five first with why, summary, and reach; exit 4 when none fits
     sminos who      [<commit|PR>] [--session S] | @<short|project/alias|alias> | --thread <name>
                    # identify the session behind a commit, PR, tag, or thread name
     sminos fate     [<project>/<ref>] [--json]            # how far a message of this session is known to have
@@ -24943,13 +24943,14 @@ def channel_sections(a, projects, words, me):
 
 # `find "<question>"` (docs/doperpowers/specs/2026-11-23-sminos-session-search-design.md, §3): one call to a
 # small model over a corpus of list --org's rows. Every interpolated field is free text some writer chose, so each
-# is normalized and capped; the budget is on the assembled prompt, a conservative character count well below the
-# model's context window, not a token guarantee.
+# is normalized and capped; the budget is on one call's prompt, a conservative character count well below the
+# model's context window, not a token guarantee. A directory larger than that is asked in parts (find_parts).
 CORPUS_FIELD_MAX = 200          # the in-charge line, each summary line, the `why` read back
 CORPUS_NAME_MAX = 64            # an alias, kind, machine, project name, repository, branch, channel name
 CORPUS_CHANNELS_MAX = 10        # channel names an entry lists
 FIND_QUESTION_MAX = CORPUS_FIELD_MAX * 5
 FIND_PROMPT_MAX = 400_000
+FIND_PARTS_MAX = 8              # calls side by side: past that, the caller narrows the directory
 FIND_MATCHES_MAX = 5
 FIND_KEYWORDS = "list --org <words> lists the sessions some words match"   # what a failed find points to (§3e)
 FIND_PROMPT = (
@@ -25069,6 +25070,56 @@ def find_prompt(entries, question):
     return FIND_PROMPT % ("\n\n".join(entries), question)
 
 
+def find_parts(entries, question):
+    """The corpus's blocks as the fewest runs of about one size whose
+    prompts each keep to FIND_PROMPT_MAX; a block is never cut."""
+    room = FIND_PROMPT_MAX - len(find_prompt([], question))
+    sizes = [len(e) + 2 for e in entries]
+    n = max(1, -(-sum(sizes) // max(room, 1)))
+    while n < len(entries):
+        parts, at, share = [[] for _ in range(n)], 0, sum(sizes) / n
+        for e, size in zip(entries, sizes):
+            parts[min(int(at / share), n - 1)].append(e)
+            at += size
+        if all(len(find_prompt(part, question)) <= FIND_PROMPT_MAX for part in parts):
+            return parts
+        n += 1
+    return [[e] for e in entries] or [[]]
+
+
+def find_asked(entries, question, timeout):
+    """(matches, note), as parse_find reads them, from one call over the
+    corpus; or, when that is over FIND_PROMPT_MAX, from a call for each of
+    its parts side by side and, when more than one part named a session, one
+    more over the entries they named, which ranks them within what is left
+    of `timeout`. A part that fails fails the whole: its sessions would be
+    missing without a word."""
+    import concurrent.futures   # here: every other verb would pay for it at its start
+    fork, end = sibling_module("sminos_fork"), time.monotonic() + timeout
+
+    def ask(some, within=timeout):
+        return parse_find(fork.ask_model(find_prompt(some, question), timeout=within).text)
+    parts = find_parts(entries, question)
+    if len(parts) > FIND_PARTS_MAX:
+        die("find: the directory is %d characters, over find's budget of %d calls of %d; narrow it with --project / "
+            "--machine / --here / --channel, or list --org <words>"
+            % (sum(map(len, entries)), FIND_PARTS_MAX, FIND_PROMPT_MAX), 1)
+    if len(parts) == 1:
+        return ask(parts[0])
+    with concurrent.futures.ThreadPoolExecutor(len(parts)) as pool:
+        answers = list(pool.map(ask, parts))
+    named = [matches for matches, _ in answers if matches]
+    if len(named) < 2:
+        return next((a for a in answers if a[0]), answers[0])
+    shorts = {find_short(it) for matches in named for it in matches}
+    return ask([e for e in entries if e[1:].split("]", 1)[0].lower() in shorts], max(1.0, end - time.monotonic()))
+
+
+def find_short(item):
+    """The short a match names, its brackets and tag sign taken off."""
+    return item["short"].strip().strip("[]@").lower()
+
+
 def first_json_object(text):
     """The first JSON object in `text` (a code fence or words around it
     are passed over), or None."""
@@ -25117,12 +25168,12 @@ def find_lines(project, m, why):
 
 def cmd_find(a):
     """`find <question…> [--all] [--json]`: the sessions best placed to
-    answer a question in plain words, from one call to a small model over
-    the corpus (find_corpus, find_entry); each short the model names is
+    answer a question in plain words, from a small model asked over
+    the corpus (find_corpus, find_entry, find_asked); each short the model names is
     checked against the corpus (one it does not hold dropped and counted, a
     repeat dropped), five at most, printed in the model's order with why,
     its summary and how to reach it. Exit 0 with a match, 4 with none, 1
-    when the call or its answer fails or the prompt is over budget (§3e:
+    when a call or its answer fails or the corpus is over budget (§3e:
     no keyword fallback; list --org <words> is the keyword filter)."""
     question = corpus_text(" ".join(a.question), FIND_QUESTION_MAX)
     if not question:
@@ -25141,22 +25192,16 @@ def cmd_find(a):
 def _find_answers(a, question, timeout):
     corpus = find_corpus(os.environ.get("CLAUDE_CODE_SESSION_ID", ""), a.all, a=a)
     entries = [find_entry(p, m) for p, m in corpus]
-    prompt = find_prompt(entries, question)
-    if len(prompt) > FIND_PROMPT_MAX:
-        die("find: the prompt is %d characters, over find's budget of %d; narrow it with --project / --machine / --here / --channel, or list --org <words>"
-            % (len(prompt), FIND_PROMPT_MAX), 1)
-    fork = sibling_module("sminos_fork")
     try:
-        answer = fork.ask_model(prompt, timeout=timeout)
-        named, note = parse_find(answer.text)
-    except (fork.ForkFailed, FindFailed) as e:
+        named, note = find_asked(entries, question, timeout)
+    except (sibling_module("sminos_fork").ForkFailed, FindFailed) as e:
         die("find: %s; %s" % (getattr(e, "reason", None) or e, FIND_KEYWORDS), 1)
     by_short = {}
     for p, m in corpus:
         by_short.setdefault(m.short, (p, m))
     found, dropped, seen = [], 0, set()
     for item in named:
-        short = item["short"].strip().strip("[]@").lower()
+        short = find_short(item)
         if short not in by_short:
             dropped += 1
         elif short not in seen:
