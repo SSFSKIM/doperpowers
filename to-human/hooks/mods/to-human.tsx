@@ -6,7 +6,7 @@ import { labelOf, registerFolds } from './folds'
 import { BYTES_MAX, blockImages } from './images'
 import { ALL_KEY, CANCEL_KEY, NEXT_KEY, READ_KEY, REPLY_KEY, entryOf, newInbox, registerInbox, rememberReplyTarget, unreadOf } from './inbox'
 import type { Inbox } from './inbox'
-import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, REPLY_COMPONENT, blockOf, isMadeUp, readMessage, readRelayed, readReply, relayedRow, rowKey } from './message'
+import { FINAL_ANSWER, MESSAGE_TOOL, RELAYED, RELAYED_COMPONENT, REPLY_COMPONENT, TO_HUMAN_STYLE, blockOf, isMadeUp, readMessage, readRelayed, readReply, relayedRow, rowKey } from './message'
 import type { RelayedData } from './message'
 import { SPAWN_THREAD, registerSpawned } from './spawned'
 
@@ -2087,6 +2087,18 @@ async function place($: EngineInterface, view: View, search: (list: string) => s
   }
 }
 
+/** Whether the session runs under the to-human output style; false where the style could not be read. */
+async function hasStyle($: EngineInterface, signal: AbortSignal): Promise<boolean> {
+  try {
+    return (await $.config.list()).some((row) => row.key === 'outputStyle' && row.value === TO_HUMAN_STYLE)
+  } catch (error) {
+    if (!signal.aborted) {
+      $.ui.log(`to-human: the output style could not be read (${String(error)})`, { to: 'debug' })
+    }
+    return false
+  }
+}
+
 /** Whether the conversation holds a marked assistant message, a message sent through the tool, or a subagent's relayed one. */
 async function sentMark($: EngineInterface, signal: AbortSignal): Promise<boolean> {
   const isSent = (use: { tool: string; input: unknown; isError?: true }) =>
@@ -2119,14 +2131,14 @@ async function placeSession($: EngineInterface, view: View, signal: AbortSignal)
 }
 
 /**
- * Reads, under one dispatch, whether the session has sent a mark (`onMark`
- * runs as soon as one is found, the conversation answering well before the
- * transcript's search) and where its rows stand; false when that dispatch
+ * Reads, under one dispatch, whether the view is on (`onMark` runs as soon as
+ * the style or a mark says so, both answering well before the transcript's
+ * search) and where its rows stand; false when that dispatch
  * was aborted before the read finished, which leaves it for another to make.
  * Rows that stopped waiting for it are asked for again.
  */
 async function startUp($: EngineInterface, view: View, signal: AbortSignal, onMark: () => void): Promise<boolean> {
-  const marked = sentMark($, signal).then((isMarked) => {
+  const marked = hasStyle($, signal).then((isStyled) => isStyled || sentMark($, signal)).then((isMarked) => {
     if (isMarked) {
       onMark()
       if (view.isPastWait) {
@@ -2183,7 +2195,7 @@ function untilAborted(promise: Promise<unknown>, signal: AbortSignal): Promise<v
 
 /**
  * What the module reads once, before its first answer: whether the session
- * has sent a mark, and where its rows stand. A module that starts over in a
+ * runs under the style or has sent a mark, and where its rows stand. A module that starts over in a
  * running session (an update the reload applied, a `/reload-plugins`) is
  * asked about every row the transcript holds at once. Answered as the engine
  * draws them until a mark turned up, and only then folded, the rows off the
@@ -2201,7 +2213,9 @@ function untilAborted(promise: Promise<unknown>, signal: AbortSignal): Promise<v
  * and where no redraw cuts it short. A row asked about before that begins one
  * under its own dispatch, which a redraw of the row cuts short: the hooks
  * still waiting read again under their own. `$.session.messages()` starts at
- * the last compaction, so a mark sent only before one is not found.
+ * the last compaction, so a mark sent only before one is not found: a session
+ * that compacted, sent nothing since and started again would draw raw, which
+ * is why the style is asked first.
  */
 async function started($: EngineInterface, view: View, signal: AbortSignal, onMark: () => void) {
   if (view.isStarted || view.isPastWait) {
@@ -2625,10 +2639,11 @@ async function dumpView($: EngineInterface, view: View, state: { isFolding: bool
 }
 
 /**
- * Registers the view. Nothing changes until the session's first marked
- * assistant message, whether the module finds it in the conversation when it
- * starts or draws it later, so a session without the output style draws as
- * the engine does; from then on, assistant messages fold to their marks and
+ * Registers the view. It is on from the start in a session under the to-human
+ * output style, and in any other from its first marked assistant message,
+ * whether the module finds it in the conversation when it starts or draws it
+ * later (a session that left the style keeps its report), so a session that
+ * never had the style draws as the engine does. While it is on, assistant messages fold to their marks and
  * the working record (unmarked messages, tool calls and their results) folds
  * behind buttons, until a row is unfolded by its button or the whole
  * transcript by the band above the prompt. Agent spawns and their failures
