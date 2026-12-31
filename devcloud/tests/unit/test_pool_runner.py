@@ -308,6 +308,8 @@ class Jobs(standin.Case):
             self.skipTest("only a control group's bound can be moved")
         self.machine()
         grows = "python3 -c 'import time; held = []\nfor _ in range(40): held.append(bytearray(10 << 20)); time.sleep(.2)'"
+        # Held at its most for a while: it is measured less often where measuring is slow (Supervisor.watch).
+        grows = grows[:-1] + "\ntime.sleep(4)'"
         end = self.run_job(1, grows, self.c.state({"a": "1"}), needs={"gb": 0.25})["end"]
         self.assertEqual((end["exit"], end["peak_gb"] > 0.35), (0, True), end)
 
@@ -1225,7 +1227,7 @@ class Store(unittest.TestCase):
             (served / "9-1/out/bin").mkdir(parents=True, exist_ok=True)
             (served / f"9-1/out/bin/{n}").write_bytes(os.urandom(2 << 20))
         server = outputs.Server(("127.0.0.1", 0), served, "key")
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         r = self.runner()
@@ -1265,7 +1267,7 @@ class Store(unittest.TestCase):
         (tree / "tool").chmod(0o755)
         (tree / "noise").write_bytes(os.urandom(3 << 20))
         server = outputs.Server(("127.0.0.1", 0), self.base / "attempts", "key")
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"{server.url}/out/1-1/"

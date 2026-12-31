@@ -29,7 +29,8 @@ pass() { echo "  [PASS] $1"; }
 SID=1a000001-0000-4000-8000-000000000001
 PAYLOAD="{\"session_id\":\"$SID\",\"cwd\":\"$T/dir\",\"transcript_path\":\"$T/none.jsonl\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}"
 run() { # [env...] — the hook's stdout for PAYLOAD, its stderr in $T/err, its exit in RC
-  OUT="$(printf '%s' "$PAYLOAD" | env "$@" "$HOOK" 2>"$T/err")"; RC=$?
+  # Not a pipe: where the hook ends without reading, pipefail would report the printf's end as the hook's.
+  OUT="$(env "$@" "$HOOK" 2>"$T/err" < <(printf '%s' "$PAYLOAD"))"; RC=$?
 }
 
 echo "a machine not enrolled:"

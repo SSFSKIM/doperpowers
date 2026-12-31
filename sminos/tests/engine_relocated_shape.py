@@ -3,12 +3,12 @@ directory the way sminos.launch_cwd reads it (§1c of the org directory's
 design): the producer stamps `{type: "relocated", sessionId, relocatedCwd}`
 when it moves a session (`/cd`, EnterWorktree), and the engine's own reader
 takes the tail's latest `relocated` row's `relocatedCwd`, else the head's
-first `cwd`. Read from the engine binary itself — the JavaScript it runs is
-plain text inside it — found as the real user's `~/.local/bin/claude`
+first `cwd`. Read from the engine binary itself, where the JavaScript it runs
+is plain text inside it, found as the real user's `~/.local/bin/claude`
 resolved (never $HOME's, which the suites replace), or $SMINOS_ENGINE.
 
 Prints `ok <what>` or `FAIL <what>` per check, or one `SKIP <why>` line and
-exits 0 where no engine is installed (CI). Exits 1 on a failed check: the
+exits 0 where no engine is installed (CI) or its JavaScript is compiled. Exits 1 on a failed check: the
 engine changed shape, and launch_cwd would fall back to the first row's cwd
 for every relocated session — sessions would stop following `/cd` and
 EnterWorktree, never move to where their shell is (see launch_cwd)."""
@@ -20,6 +20,8 @@ import sys
 
 PRODUCER = re.compile(rb'\{type:"relocated",(?:sessionId:[\w$.]+,)?relocatedCwd:[\w$.]+(?:,sessionId:[\w$.]+)?\}')
 READER = re.compile(rb'[\w$]+\([\w$]+\.tail,"relocated","relocatedCwd"\)\?\?[\w$]+\([\w$]+\.head,"cwd"\)')
+
+TEXT = re.compile(rb'\{type:"[a-z_-]+",')   # an object literal, as PRODUCER's: none, and the JavaScript is not there as text
 
 
 def engine():
@@ -35,7 +37,7 @@ def main():
         return 0
     with open(path, "rb") as f:
         data = f.read()
-    if b"CLAUDE_CODE_SESSION_ID" not in data:
+    if not TEXT.search(data):   # compiled, as 2.1.354 to 2.1.358 are: only its string constants are left to read
         print("SKIP %s does not hold the engine's JavaScript as text: the relocated shape is not checked" % path)
         return 0
     failed = 0

@@ -533,7 +533,7 @@ class FakeSession:
             self.endpoint.launch = self.launch
             self.server = _Server(path, _Handler)
             self.server.endpoint = self.endpoint
-            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
             seed = self.seed()
         self.cut = dict(seed)
         if real:
@@ -593,7 +593,7 @@ class FakeSession:
             self.server = _Server(tmp, _Handler)
             self.server.endpoint = self.endpoint
             os.replace(tmp, os.path.join(d, self.session + ".sock"))
-            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.resync()
 
     def post(self, events):

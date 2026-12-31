@@ -429,10 +429,11 @@ class Tell(Board):
         self.assign(sid, "needed", agent=True)
         standin = self.bridge(sid, results={"tell": {"sent": True}})
         self.assertEqual(self.act("decline", "t2", "--reason", NOTE)["told"], "next-start")
-        d = os.path.join(sminos.root(), "session-records")
-        os.makedirs(d, exist_ok=True)
-        sminos.write_json(os.path.join(d, sid + ".json"),
-                          {"owners": ["@machine"], "origin": {"kind": "maws"}, "source": "hook", "basis": "hook"})
+        path = os.path.join(sminos.root(), "session-records", sid + ".json")
+        # The bridge states the session's lane on its record once: over the one written here, this session would be
+        # lane A's.
+        self.assertTrue(wait_for(lambda: (sminos.json_at(path) or {}).get("controller")))
+        sminos.write_json(path, {"owners": ["@machine"], "origin": {"kind": "maws"}, "source": "hook", "basis": "hook"})
         self.assertEqual(self.act("done", "t1")["told"], "now")
         self.assertEqual(self.told(standin), [])
         self.assertIn(self.form("C", "marked t1 done"), self.received(received)[0])

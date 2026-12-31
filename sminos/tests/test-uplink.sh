@@ -203,6 +203,7 @@ at = lambda line: datetime.datetime.strptime(line.split(" ", 1)[0], "%Y-%m-%dT%H
 print("never" if j is None else "%.2f" % (at(lines[j]) - at(lines[i])).total_seconds())
 PY
 }
+reconnected() { [ "$(gap "$1")" != never ]; }   # its uplink says it is connected only once the endpoint had its hello
 started_in() { grep -Fc "daemon run started (pid $1," "$DLOG" || true; }
 # An uplink whose supervisor died while it started: the supervisor names
 # itself at spawn, so a parent gone before the uplink could look (orphaned in
@@ -891,6 +892,7 @@ assert_contains "$(cat "$T/run-code-rl10.out")" "its code changed: restarting in
 if [[ "$NEW_UP" != "$UP" ]] && dead "$UP" && grep -Fq "uplink: stopped (pid $UP)" "$DLOG" && imported sminos_jobs "$NEW_UP"; then
   pass "RL10: its uplink ($UP) ended on its SIGTERM, and a new one ($NEW_UP) runs the new code"; else
   fail "RL10: its uplink ended on its SIGTERM, and a new one runs the new code"; echo "    uplink $UP -> '$NEW_UP'"; fi
+until_true 100 reconnected "$RUNC" || true
 assert_within "$(gap "$RUNC")" 5 "RL10: the uplink is back on a new connection within seconds of the restart"
 UP="$NEW_UP"
 HELLOS="$(ep_hellos)"
@@ -912,6 +914,7 @@ if [[ -n "$AT" ]] && python3 -c 'import sys; sys.exit(float(sys.argv[1]) < float
   pass "RL10: once, after the pull's last script"; else fail "RL10: once, after the pull's last script"; echo "    at '$AT', pulled $PULLED"; fi
 if [[ "$NEW_UP" != "$UP" ]] && dead "$UP" && imported sminos_uplink "$NEW_UP"; then
   pass "RL10: a new uplink ($NEW_UP) on the pull's code"; else fail "RL10: a new uplink on the pull's code"; echo "    uplink $UP -> '$NEW_UP'"; fi
+until_true 100 reconnected "$RUNC" || true
 assert_within "$(gap "$RUNC")" 5 "RL10: back on a new connection within seconds"
 run "$SMINOS" daemon status
 assert_contains "$OUT" "daemon: running (pid $RUNC " "RL10: the restarted loop holds the run lock again"

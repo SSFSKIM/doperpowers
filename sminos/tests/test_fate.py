@@ -510,6 +510,7 @@ class Told(Pair):
             self.assertEqual(sorted(d["withheld"][e["writer"]])[-2:], [old["seq"], e["seq"]])
         self.turn("ma")
         self.assertEqual(self.told(), [], "sent before this machine kept fates")
+        time.sleep(0.002)   # a message's time is cut to the millisecond: one sent in the same one reads as from before
         with mock.patch.object(home_rig.Two, "takes", lambda *_: False):
             self.say("m-2", to=ghost)
             self.up("ma")

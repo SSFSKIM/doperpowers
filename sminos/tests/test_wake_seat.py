@@ -423,7 +423,9 @@ class Human(Wakers):
         code, out = self.cli("spawn", "fresh", "the task")   # and one spawned is registered by its own id
         self.assertEqual(code, 0, out)
         s = next(x for x in sminos.seats() if x["alias"] == "fresh")
-        self.assertEqual((s["current"][:8], self.job(s["short"])["sessionId"]), (s["short"], s["current"]))
+        self.assertEqual(s["current"][:8], s["short"])
+        # The engine's row goes by the process's first id for 0.6 s, which may outlast the spawn.
+        self.assertTrue(wait_for(lambda: self.job(s["short"])["sessionId"] == s["current"]), self.job(s["short"]))
 
     def test_an_unreadable_row_answered_with_a_copy_is_woken_again_with_no_flag_and_the_next_passes_none(self):
         tid, sid = self.human_thread()

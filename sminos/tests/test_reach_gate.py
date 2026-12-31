@@ -213,7 +213,8 @@ class Paths(Rig):
         self.assertEqual(launched, [SEATED], "woken once, for the admitted message")
         [got] = self.inbox(SEATED)
         self.assertIn("come in", got, "then pushed it, as to a live session")
-        self.assertEqual(len(self.reach_asks(ep)), 2)
+        self.assertEqual(len(self.reach_asks(ep, self.seq("keep out"))), 1)
+        self.assertTrue(self.reach_asks(ep, self.seq("come in")), "asked at each try until its push is made")
 
     def test_a_legacy_holders_direct_push(self):
         self.live(SENDER, "sender")

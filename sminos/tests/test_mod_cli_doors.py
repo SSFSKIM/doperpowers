@@ -157,7 +157,7 @@ class ModCliDoorsTest(unittest.TestCase):
         rc, out, err = self.run_cli(
             "spawn", "--thread", "--alias", "worker-a", "--within", "10", "--", "-",
             stdin_text="Investigate bug #1",
-            extra_env={"SMINOS_THREAD_ACK_GRACE": "0.8"},
+            extra_env={"SMINOS_THREAD_ACK_GRACE": "4"},   # the thread-ack below is a command of its own: it must fit
         )
         self.assertEqual(rc, 0, msg=f"out={out!r} err={err!r}")
         res = json.loads(out.strip())
@@ -169,7 +169,7 @@ class ModCliDoorsTest(unittest.TestCase):
         # Immediately after fast return, record is pending-ack
         rec = sat.read(rid)
         self.assertEqual(rec["answer"], "pending-ack")
-        self.assertIn("ack_deadline", rec)
+        deadline = rec["ack_deadline"]
 
         # Mod runs thread-ack -> transitions to call
         rc2, _, err2 = self.run_cli("thread-ack", rid)
@@ -179,7 +179,7 @@ class ModCliDoorsTest(unittest.TestCase):
         self.assertNotIn("ack_deadline", rec2)
 
         # Wait past ack_grace and run duty(): NO SPAWN_MARK message emitted!
-        time.sleep(1.0)
+        time.sleep(max(0.0, deadline - time.time()) + 0.2)
         sat.duty()
         events = [e for e in sminos.log_read(self.proj) if e.get(sminos.SPAWN_MARK) == rid]
         self.assertEqual(events, [])
@@ -1050,7 +1050,7 @@ class ModCliDoorsTest(unittest.TestCase):
 
     def test_registry_and_spawn_qualify_reserved_alias(self):
         rc, out, err = self.run_cli("spawn", "--thread", "--alias", "here", "--within", "10", "--", "-",
-                                    stdin_text="test", extra_env={"SMINOS_THREAD_ACK_GRACE": "0.8"})
+                                    stdin_text="test", extra_env={"SMINOS_THREAD_ACK_GRACE": "10"})
         self.assertEqual(rc, 0, out + err)
         result = json.loads(out)
         self.assertEqual(self.run_cli("thread-ack", result["request"])[0], 0)
