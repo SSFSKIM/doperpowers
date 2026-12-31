@@ -128,6 +128,24 @@ NO_WATCH = ("import sys; sys.path.insert(0, sys.argv[1]); import sminos_waiter a
             "import sminos; sminos.main()")
 
 
+# The child run so, its main thread sent a stop signal in the moment between taking the state's lock and the block it
+# took it for (Python runs a handler there).
+TOLD_IN_A_LOCK = ("import sys; sys.path.insert(0, sys.argv[1]); import os, signal, threading, sminos_bridge as b\n"
+                  "class Lock:\n"
+                  "    def __init__(self, lock):\n        self.lock, self.sent = lock, False\n"
+                  "    def __enter__(self):\n"
+                  "        self.lock.acquire()\n"
+                  "        if threading.current_thread() is threading.main_thread() and not self.sent \\\n"
+                  "                and callable(signal.getsignal(signal.SIGTERM)):\n"
+                  "            self.sent = True\n            os.kill(os.getpid(), signal.SIGTERM)\n"
+                  "    def __exit__(self, *_):\n        self.lock.release()\n"
+                  "init = b.Bridge.__init__\n"
+                  "def held(self, *a):\n    init(self, *a)\n    self.lock = Lock(self.lock)\n"
+                  "b.Bridge.__init__ = held\n"
+                  "sys.argv = ['sminos'] + sys.argv[2:]\n"
+                  "import sminos; sminos.main()")
+
+
 class Child:
     """The real child for a session, this process its mod: the hello read, the session's start and the first
     resync posted with the hello's nonce. Each command line it writes is kept (`lines`). `no_watch`: run with
@@ -243,6 +261,16 @@ class IdleTest(Base):
         took = time.monotonic() - began
         self.assertTrue(gone, "the child ended and removed its socket")
         self.assertLess(took, 2.0, "within %.3f s" % took)
+
+    def test_a_stop_as_it_takes_its_lock_leaves_the_lock_free_and_ends_it(self):
+        """A handler that raised there left the lock held for good, and the child's own end waiting for it."""
+        proc = subprocess.Popen([sys.executable, "-B", "-c", TOLD_IN_A_LOCK, str(SCRIPTS), "bridge", "--session",
+                                 str(uuid.uuid4())], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (proc.kill(), proc.communicate()))
+        sock = json.loads(proc.stdout.readline())["socket"]
+        self.assertEqual(proc.wait(5), 0)
+        self.assertEqual(proc.stderr.read(), "")
+        self.assertFalse(os.path.exists(sock), "its socket removed: it ended by itself")
 
     def test_a_newer_child_ends_the_older_at_once(self):
         """A module reload's newer child moves its socket onto the path and says so to the older one, which

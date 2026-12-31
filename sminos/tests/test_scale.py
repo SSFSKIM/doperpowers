@@ -1036,7 +1036,7 @@ class BenchOpensOnRl10(unittest.TestCase):
         self.assertEqual(len(warm), 5, "every live session after the warm-up")
         for o in opens:
             self.assertEqual(o["outcome"], "transcript-only (no bridge socket)", o)
-            self.assertGreater(o["E"], 0)
+            self.assertGreaterEqual(o["E"], 0)   # to the millisecond: a small one may come within half of one
         large = [o for o in opens if o["size"] == "large"]
         self.assertTrue(all(o["rows"] == 600 for o in large), large)
         self.assertIn(large[0]["build"], ("cold", "warm"),

@@ -86,8 +86,9 @@ class RunScrubbedTest(unittest.TestCase):
 
     def test_forwards_sigterm_to_the_command(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
-        child = (f"import signal, sys, time\n"
-                 f"signal.signal(signal.SIGTERM, lambda *a: (print('final {SPLIT}', flush=True), sys.exit(0)))\n"
+        # os.write: a signal that comes while `up` is still being printed may not print through the same buffer.
+        child = (f"import os, signal, time\n"
+                 f"signal.signal(signal.SIGTERM, lambda *a: (os.write(1, b'final {SPLIT}\\n'), os._exit(0)))\n"
                  f"print('up', flush=True)\n"
                  f"while True: time.sleep(0.05)\n")
         (tmp / "child.py").write_text(child)
