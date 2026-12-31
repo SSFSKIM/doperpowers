@@ -170,7 +170,7 @@ in daemon.log; a run whose uplink writes no such status file fails it. The
 gate's run, as the `sminos-idle` gate makes it:
 
     python3 bench_scale.py run <scripts-dir> --preset macbook --words 0 --working 30 \
-        --warmup 60 --seconds 10 --pycalls 60 --idle-gate
+        --warmup 30 --seconds 10 --pycalls 30 --idle-gate
 """
 
 import os.path, runpy  # noqa: E401 — devcloud kept out first (T1's M5), from this file's own directory, -I too
@@ -1245,8 +1245,10 @@ GATE_P95, GATE_CPU = 1.0, 5.0         # O14 B2 step 2: p95 per pass under 1 s, t
 # (p95 under LIVE_P95) and each within LIVE_MAX; the uplink's status file says it reconciled nothing. Quiet cost is
 # both processes' measured CPU too (EVENTS_GATE_CPU each), the calls a second its diagnostic: a loop in native code
 # or a poll moved into `daemon run` costs CPU without Python calls in the uplink.
-# Readings on the gate's runner (ubuntu-latest, 2026-12-14, f442e64cd): the quiet uplink 3,586 Python-function calls a
-# second, `daemon run` and the uplink 0.9 % of a core each over the 10 s window, live p50 4.4 ms, max 6.3 ms.
+# The calls' window is where the pass every 60 s falls (sminos_loop's SWEEP_EVERY, counted from the uplink's start): a
+# warm-up or a window that misses it reads half as much, so change them with that in mind.
+# Readings on the gate's runner (ubuntu-latest, 2027-01-01, d1b7b52aa, four runs): the quiet uplink 2,753 to 2,911
+# Python-function calls a second, `daemon run` and the uplink at most 0.6 % of a core each, live p95 at most 8.1 ms.
 EVENTS_GATE_PYTHON = 8000
 EVENTS_GATE_CPU = 4.0       # % of a core, each of `daemon run` and the uplink (the polling uplink's was 14.6 %, M0)
 LIVE_CHANGES, LIVE_P95, LIVE_MAX = 20, 0.05, 0.5

@@ -419,7 +419,7 @@ SMINOS_PART="${SMINOS_PART:-all}"
 SECTIONS="fleet chat family host names daemon"
 section() { [ "$SMINOS_PART" = "$1" ]; }
 case "$SMINOS_PART" in
-  all | [1-9]/[1-9]) ;;
+  all | [1-9]*/[1-9]*) ;;
   *) if [[ "$SMINOS_PART" == *" "* || " $SECTIONS " != *" $SMINOS_PART "* ]]; then
        echo "SMINOS_PART is all, K/N, or one of: $SECTIONS" >&2; exit 2; fi ;;
 esac
