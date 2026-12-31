@@ -123,9 +123,9 @@ gates:
     timeout: 10
     paths: ["sminos/**", ".github/ci-kit.yml"]
 
-  # The sminos plugin's mods (the bridge, the ask, the address), installed as the mods gate is. Then the question
-  # sheet's C1 stub (tests/output-styles/question_sheet.py): test-sheet-step.sh, above, holds its schema to the
-  # module's, and test-question-sheet-logic.py its entry rules and the evals' logic, against a fake client built of
+  # The sminos plugin's mods (the bridge, the ask, the address), installed as the mods gate is. And the question
+  # sheet's C1 stub (tests/output-styles/question_sheet.py): test-sheet-step.sh, among the mods', holds its schema to
+  # the module's, and test-question-sheet-logic.py its entry rules and the evals' logic, against a fake client built of
   # the Anthropic SDK's types (no model call).
   - name: sminos-mods
     run: |
@@ -338,7 +338,7 @@ gates:
     # Fast checks of the repo as a whole: the lint script's own test, doc
     # cross-references, the version bump (per plugin), the review engine, the
     # Codex manifests and the Claude marketplace's plugins, the runner that
-    # shares suites out over gates.
+    # shares suites out over gates, and what this file promises of the gates.
     run: |
       bash tests/shell-lint/test-lint-shell.sh
       bash tests/skill-links/test-cross-doc-refs.sh
