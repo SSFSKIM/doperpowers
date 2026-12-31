@@ -38,7 +38,7 @@ cleanup() {
   for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
   for pid in ${PIDS[@]+"${PIDS[@]}"}; do wait "$pid" 2>/dev/null || true; done
   for _ in $(seq 1 60); do pgrep -f "$T/" >/dev/null 2>&1 || break; sleep 0.05; done
-  rm -rf "$T"
+  rm -rf "$T" || true   # a helper on its way out may still write there: no failure of the suite
 }
 trap cleanup EXIT
 
@@ -191,7 +191,9 @@ assert_equals "$(test -s "$SMINOS_HOME/projects/$MPID/receipts/gamma.human.jsonl
   "it has no append receipt"
 run "$SMINOS" say --in mirrored "@mc said here"
 assert_equals "$RC" 0 "an operator say from gamma's terminal exits 0"
-assert_contains "$OUT" "mc: recorded; the endpoint decides its delivery" "is left to the endpoint's verdict"
+# Said while it is owed; the uplink may have had it asked and delivered before the verb looked again, which it then says.
+SAID="$(sed -nE 's/^mc: (recorded; the endpoint decides its delivery|taken by another delivery.*|sent \(delivered by a concurrent delivery\))$/left/p' <<<"$OUT")"
+assert_equals "${SAID:-$OUT}" left "is left to the endpoint's verdict"
 said_in() { grep -q "said here" "$T/mc.received"; }
 until_true 400 said_in || true
 assert_equals "$(said_in && echo delivered)" delivered "and delivered by the uplink on its verdict"

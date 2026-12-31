@@ -1260,7 +1260,7 @@ class Words(WordsRig):
         self.uplink()
         r = sminos_cli("send", "--session", S1, "--", S1, "refuse me", cwd=self.hp.root)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("the endpoint decides its delivery", r.stdout)
+        self.assertRegex(r.stdout, "the endpoint decides its delivery|taken by another delivery")
         wait_for(lambda: self.settled(self.hp, S1, "testhost/human") == 1)
         time.sleep(0.5)
         self.assertEqual((self.bridge, self.inbox(S1)), ([], []))

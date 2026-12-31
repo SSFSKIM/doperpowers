@@ -43,7 +43,7 @@ EXTRA_PIDS=()
 cleanup() {
   [ -n "$SOCK_PID" ] && kill "$SOCK_PID" 2>/dev/null || true
   for pid in ${EXTRA_PIDS[@]+"${EXTRA_PIDS[@]}"}; do kill "$pid" 2>/dev/null || true; done
-  rm -rf "$TEST_ROOT"
+  rm -rf "$TEST_ROOT" || true   # a helper on its way out may still write there: no failure of the suite
 }
 trap cleanup EXIT
 
