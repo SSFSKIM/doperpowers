@@ -2838,6 +2838,8 @@ export function registerToHuman(on: On) {
       // A cleared conversation keeps no row yet; a resumed one's are listed by its file.
       view.isWhole = e.source === 'clear'
       if (e.source === 'clear') {
+        // The new conversation holds no mark, and the style may have been left since the start.
+        hasSeenMark = hasSeenMark && (await hasStyle($, next.signal))
         // Resume and fork retain tool-use IDs that results and notifications can refer to before the call redraws.
         spawns.clear()
         unsent.clear()
