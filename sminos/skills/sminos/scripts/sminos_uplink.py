@@ -4210,7 +4210,7 @@ def take_lock():
 
 
 PARENT = [0]   # the `daemon run` this uplink ends with (cmd_uplink), its Watch's exit watch
-WAKES = []     # the wake of the connection being served (serve): a SIGTERM's handler wakes it
+WAKES = []     # the wake of the connection being served (serve): a SIGTERM wakes it (stop_on)
 
 
 def supervisor():
@@ -4392,6 +4392,27 @@ def cmd_probe(_a):
     print("welcomed as %s of org %s: this machine is cut over" % (identity["name"], identity["org"]))
 
 
+def stop_on(signals, halt):
+    """One of `signals` sets `halt` and wakes the connection being served, so that a serve waiting for its next item
+    (on the projection, with no poll) looks up now. A thread does it, told by a byte the signal writes: a handler
+    runs on the main thread wherever that is, and both take a lock the main thread may hold there (the queue's as
+    it takes a frame, the event's as it waits), which would wait for itself for good."""
+    r, w = os.pipe()
+    os.set_blocking(w, False)
+
+    def told():
+        while os.read(r, 1)[0] not in signals:   # the byte is the signal's number, any signal's with a handler
+            pass
+        halt.set()
+        for wake in list(WAKES):
+            wake()
+
+    threading.Thread(target=told, name="stop", daemon=True).start()
+    signal.set_wakeup_fd(w, warn_on_full_buffer=False)
+    for sig in signals:
+        signal.signal(sig, lambda *_: None)
+
+
 def cmd_uplink(_a):
     """The uplink's process: one connection at a time, reconnecting with
     backoff (from 1 s, doubling to a minute, reset by a welcome), until
@@ -4418,13 +4439,7 @@ def cmd_uplink(_a):
     halt = threading.Event()
     # SIGTERM from its supervisor; SIGINT from a terminal's ^C, which reaches a
     # foreground `daemon run`'s whole process group.
-    def stopped(*_):
-        halt.set()
-        for wake in WAKES:
-            wake()   # a serve waiting for its next item (on the projection, with no poll) looks up now
-
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, stopped)
+    stop_on((signal.SIGTERM, signal.SIGINT), halt)
 
     def ended():
         return halt.is_set() or os.getppid() != parent
