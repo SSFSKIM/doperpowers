@@ -187,6 +187,77 @@ class Wakers(Engine):
 # ------------------------------------------------------------ a thread its human opened, by direct call
 
 
+class Press(Wakers):
+    """RW10 G8: a person's press starts without a message under the thread's lock."""
+
+    def start(self, sid, resume=False):
+        import sminos_rpc
+        return sminos_rpc.start_terminal(self.p.id, sid, resume)
+
+    def test_press_checks_why_before_launching(self):
+        tid, sid = self.human_thread()
+        self.assertEqual(self.start(sid), {"step": "undelivered", "why": "ended-unexplained"})
+        self.row(sid, {"state": "stopped", "detail": "stopped", "lastTerminalAt": 123})
+        self.assertEqual(self.start(sid), {"step": "undelivered", "why": "stopped"})
+        self.edit(tid, launch={"cwd": os.path.join(self.home, "missing")})
+        self.assertEqual(self.start(sid, True)["why"], "cwd")
+        self.edit(tid, launch={"cwd": self.root})
+        self.row(sid, {"respawnFlags": ["--permission-mode", "plan"]})
+        self.assertEqual(self.start(sid, True)["why"], "mode")
+        os.unlink(wake.transcript_file(sid))
+        self.assertEqual(self.start(sid, True)["why"], "transcript")
+        self.assertFalse(self.resumes(sid))
+
+    def test_press_failure_is_the_machines_sentence_and_no_words_are_left_for_later(self):
+        tid, sid = self.human_thread()
+        self.switch("barrier")
+        with mock.patch.dict(os.environ, {"SMINOS_LAUNCH_TIMEOUT": "1"}):
+            refused = self.start(sid, True)
+        self.assertEqual(refused["why"], "start-failed")
+        self.assertIn("timed out", refused["said"])
+        self.assertNotIn(self.home, refused["said"])
+        self.assertFalse([e for e in self.log() if e.get("to")])
+
+    def test_press_wakes_a_spawned_seat_only_once_and_waits_for_its_bridge(self):
+        from sminos_press import start, bridge
+        seat = self.seat()
+        sid = seat["current"]
+        self.row(sid, {**wake.row_of(sid), "state": "done", "detail": "last turn's answer"})  # retired at idle
+        live = {"ready": True, "session": sid, "launch": "this-job"}
+        with mock.patch.object(bridge, "probe", side_effect=lambda path: live if self.record(sid) else None):
+            self.assertEqual(start(self.p.id, sid, False), {"launch": "this-job"})
+            self.assertEqual(start(self.p.id, sid, False), {"launch": "this-job"})
+        self.assertEqual(len(self.resumes(sid)), 1)
+        self.assertNotIn("line", self.waking(seat["seat_id"], sid), "an agent who writes later did not wake it")
+
+    def test_press_a_terminal_reopened_after_a_failed_background_job(self):
+        from sminos_press import stopped
+        tid, sid = self.human_thread()
+        self.row(sid, {"state": "failed"})
+        self.assertIsNone(stopped(threads.get(tid), sid))
+        _, proc = self.session(sid=sid, kind="interactive")
+        sminos.record_session(self.p, sid, wake.transcript_file(sid), "SessionStart", source="resume")
+        self.end(proc)
+        self.assertEqual(stopped(threads.get(tid), sid), "ended-unexplained")
+
+    def test_press_a_worker_killed_while_its_supervisor_is_up(self):
+        from sminos_press import stopped
+        tid, sid = self.human_thread()
+        self.row(sid, {"state": "crashed", "detail": "SIGKILL (137); respawning", "tempo": "idle"})
+        self.assertIsNone(stopped(threads.get(tid), sid))
+
+    def test_press_halt_and_a_crash_are_not_a_persons_stop(self):
+        from sminos_press import stopped
+        seat = self.seat()
+        sid = seat["current"]
+        self.assertIsNone(stopped(threads.thread_of(sid), sid))
+        self.assertTrue(self.wake(sid).live)
+        self.assertEqual(self.cli("halt", "@w")[0], 0)
+        self.assertIsNone(stopped(threads.thread_of(sid), sid))
+        self.row(sid, {"state": "stopped", "detail": "stopped", "lastTerminalAt": 234})
+        self.assertEqual(stopped(threads.thread_of(sid), sid), "stopped")
+
+
 class Human(Wakers):
     def test_a_first_wake_runs_with_its_last_turns_flags_where_its_human_opened_it_and_keeps_its_name(self):
         tid, sid = self.human_thread()

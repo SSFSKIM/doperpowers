@@ -3217,6 +3217,94 @@ class ChecksOnRl10(unittest.TestCase):
     def seq_of(self, rpc):
         return self.ledger()[rpc["opId"]]["send_seq"]
 
+    def test_waking_is_one_live_send_and_rechecks_after_start(self):
+        sid = self.bridged.sid
+        args = {"session": sid, "text": "my unsaved sentence", "resume": True}
+        allowed = [False]
+        checks = []
+
+        def check(press, launch):
+            self.assertEqual(launch, LAUNCH)
+            self.assertFalse(self.mod.ops("deliver"))
+            checks.append(press["opId"])
+            return allowed[0]
+
+        self.here.can_send = check
+        self.here.live.pop(sid, None)
+        with mock.patch.object(rpcs, "start_terminal", create=True, return_value={"launch": LAUNCH}) as start:
+            denied = self.remote("send.waking", args, context=False)
+            self.refused(denied, "grade")
+            self.assertFalse(self.mod.ops("deliver"))
+            allowed[0] = True
+            pressed = self.remote("send.waking", args, context=False)
+            o = self.outcome(pressed)
+            self.assertEqual(o, rpcs.done({"entered": True, "uuid": self.mod.entered[-1]}))
+            again = self.remote("send.waking", args, op=pressed["opId"], context=False)
+            self.assertEqual(self.outcome(again), o)
+            self.assertEqual([c["text"] for c in self.mod.ops("deliver")], [args["text"]])
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(checks, [denied["opId"], pressed["opId"]])
+            self.assertNotIn(args["text"], json.dumps(self.ledger()))
+            self.assertEqual(self.started().query(pressed["opId"])["outcome"], o)
+
+    def test_waking_releases_the_next_send_at_handover_not_confirmation(self):
+        sid = self.bridged.sid
+        self.here.can_send = lambda press, launch: True
+        waiting, release = threading.Event(), threading.Event()
+        outcome = rpcs.DeliveryStream.outcome
+
+        def delayed(stream, seq, until):
+            if not waiting.is_set():
+                waiting.set()
+                release.wait(10)
+            return outcome(stream, seq, until)
+
+        with mock.patch.object(rpcs, "start_terminal", return_value={"launch": LAUNCH}), \
+                mock.patch.object(rpcs.DeliveryStream, "outcome", delayed):
+            first = self.remote("send.waking", {"session": sid, "text": "first"}, context=False)
+            try:
+                self.assertTrue(waiting.wait(5))
+                second = self.remote("send", {"session": sid, "text": "second"})
+                self.assertTrue(wait_for(lambda: len(self.mod.ops("deliver")) == 2, 2))
+            finally:
+                release.set()
+            for rpc in (first, second):
+                self.assertTrue(self.outcome(rpc)["result"]["entered"])
+            self.assertEqual([c["text"] for c in self.mod.ops("deliver")], ["first", "second"])
+
+    def test_waking_refusals_never_deliver_or_launch_for_malformed_words(self):
+        sid = self.bridged.sid
+        args = {"session": sid, "text": "never in a log"}
+        self.here.can_send = lambda *_: True
+        with mock.patch.object(rpcs, "start_terminal", create=True, return_value={
+                "step": "undelivered", "why": "mode"}) as start:
+            for bad in (dict(args, text="/clear"), dict(args, resume="yes"), dict(args, agentId="else")):
+                self.refused(self.remote("send.waking", bad, context=False), "bad-shape")
+            self.refused(self.remote("send.waking", args), "bad-shape")
+            start.assert_not_called()
+            asked = self.remote("send.waking", args, context=False)
+            self.assertEqual(self.outcome(asked), rpcs.done({"step": "undelivered", "why": "mode"}))
+            self.assertEqual(self.started().query(asked["opId"])["outcome"], self.outcome(asked))
+            self.assertFalse(self.mod.ops("deliver"))
+
+    def test_waking_cut_before_and_after_handover(self):
+        sid = self.bridged.sid
+        op = new_op()
+        self.claim(op, "send.waking", sid, self.clock[0], send_seq=1)
+        self.r = self.started()
+        self.assertEqual(self.r.query(op)["outcome"], rpcs.done({"step": "undelivered", "why": "busy"}))
+        self.here.can_send = lambda *_: True
+        with mock.patch.object(rpcs, "start_terminal", create=True, return_value={"launch": LAUNCH}):
+            asked = self.remote("send.waking", {"session": sid, "text": "one row"}, context=False)
+            got = self.outcome(asked)
+            self.assertTrue(got["result"]["entered"])
+            op = asked["opId"]
+            e = self.ledger()[op]
+            del e["outcome"]
+            self.r.ledger.change(op, e)
+            self.assertEqual(self.started().query(op)["outcome"], got)
+            self.assertEqual(len(self.mod.ops("deliver")), 1)
+
     def test_s_a_send_enters_once_and_a_reseal_is_answered_from_the_ledger(self):
         """A person's message goes in as the bridge's `deliver`, idle (a
         prompt of its own) or while a turn runs (a row), keyed by a writer no
@@ -3851,6 +3939,26 @@ class UplinkOnRl10(unittest.TestCase):
         path = os.path.join(os.environ["SMINOS_HOME"], "daemon", rpcs.LEDGER_FILE)
         self.assertTrue(wait_for(lambda: (rpcs.read_ledger(path).get(rpc["opId"]) or {}).get("acked"), 15),
                         "the ack is kept")
+
+    def test_waking_asks_again_after_the_start_on_the_same_link(self):
+        for allowed in (False, True):
+            before = len(self.mod.ops("deliver"))
+            press = self.rpc("send.waking", {"session": self.sid, "text": "live words", "resume": True})
+            def for_this(f):
+                return f.get("opId") == press["opId"] and f["t"] in ("wake?", "rpc-result")
+            ask = self.ep.wait(for_this, timeout=10)
+            self.assertEqual(ask["t"], "wake?", ask)
+            self.assertEqual((ask["session"], ask["launch"], ask["nonce"]), (self.sid, LAUNCH, press["nonce"]))
+            self.assertNotIn("live words", json.dumps(ask))
+            self.assertEqual(len(self.mod.ops("deliver")), before)
+            self.ep.send({"t": "wake", "id": ask["id"], "allow": allowed})
+            got = self.outcome(press)
+            if allowed:
+                self.assertTrue(got["result"]["entered"], got)
+            else:
+                self.assertEqual(got["error"]["code"], "grade")
+            self.assertEqual(len(self.mod.ops("deliver")), before + int(allowed))
+            self.ack(press)
 
     def test_a_steer_and_its_refusals_reach_the_endpoint(self):
         self.mod.turn = "turn-a"

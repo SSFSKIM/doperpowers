@@ -335,31 +335,38 @@ def resolve_target_ref_hint(target_name):
     return ref if isinstance(ref, str) and PEER_REF_RE.fullmatch(ref) else ""
 
 
-def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S):
+def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S, *, source_ref=None, caller="", wait=True):
     """Recovery after an ambiguous mid-flight failure for pinned `(target_ref, op_id, op_created)` (Spec C4).
 
     Returns:
       ("done", outcome)
       ("refused", code, message)
-      ("not-executed", reason)  — ONLY after atomic `peer-tombstone` succeeded (`ok: True`)
       ("unknown", reason)       — whenever status cannot be proven terminal
     """
     if not isinstance(target_ref, str) or not PEER_REF_RE.fullmatch(target_ref):
         return ("unknown", "no pinned targetRef available for recovery")
-    deadline = time.monotonic() + RECOVER_IN_PROGRESS_S
+
+    def ask(kind):
+        with PeerDoorClient(timeout=timeout) as door:
+            # A different sender would be asking an empty ledger (peer:<sender>:<opId>).
+            if source_ref and door.welcome.get("ref") != source_ref:
+                raise PeerDoorError("changed", "the sending machine changed")
+            # Older doors ignore caller on recovery, even though they honor it on peer-rpc.
+            # Each ask opens a new door: mawsd may restart between query and tombstone.
+            caps = door.welcome.get("capabilities")
+            if caller and not (isinstance(caps, list) and "peer-caller" in caps):
+                raise PeerDoorError("unsupported", "update this machine's mawsd to check the calling session")
+            return door.request({"t": kind, "targetRef": target_ref, "opId": op_id, "opCreated": op_created,
+                                 **({"caller": {"session": caller}} if caller else {}),
+                                 "timeoutMs": int(timeout * 1000)}, timeout=timeout)
+
+    deadline = time.monotonic() + (RECOVER_IN_PROGRESS_S if wait else 0)
     while True:
         try:
-            with PeerDoorClient(timeout=timeout) as door:
-                q = door.request({
-                    "t": "peer-query",
-                    "targetRef": target_ref,
-                    "opId": op_id,
-                    "opCreated": op_created,
-                    "timeoutMs": int(timeout * 1000),
-                }, timeout=timeout)
+            q = ask("peer-query")
         except PeerDoorError as e:
             return ("unknown", "peer-query failed (%s): %s" % (e.code, e.message))
-        if q.get("opId", op_id) != op_id or q.get("targetRef", target_ref) != target_ref:
+        if q.get("opId") != op_id or q.get("targetRef") != target_ref:
             return ("unknown", "peer-query replied for another operation")
         if q.get("t") == "peer-error":
             return ("unknown", "peer-query error (%s): %s" % (q.get("code"), q.get("message")))
@@ -374,31 +381,25 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S):
                 err = out.get("error") or {}
                 return ("refused", q.get("code") or err.get("code") or "refused",
                         q.get("message") or err.get("message") or "refused by target")
-            return ("unknown", "peer-query returned refused without durable outcome (%r)" % (q,))
+            return ("unknown", "peer-query returned refused without a durable outcome")
         if st == "in-progress":
             if time.monotonic() >= deadline:
                 return ("unknown", "operation %s is still in-progress on %s" % (op_id, target_ref))
             time.sleep(1.5)
             continue
         if st == "not-received":
-            # Atomic tombstone required before treating the op as definitely unexecuted (Spec C4)!
+            # Fence a late arrival, but peer replies name the machine, not its ledger.
+            # A replacement ledger cannot disprove execution under the very same ref.
             try:
-                with PeerDoorClient(timeout=timeout) as door:
-                    t = door.request({
-                        "t": "peer-tombstone",
-                        "targetRef": target_ref,
-                        "opId": op_id,
-                        "opCreated": op_created,
-                        "timeoutMs": int(timeout * 1000),
-                    }, timeout=timeout)
+                t = ask("peer-tombstone")
             except PeerDoorError as e:
                 return ("unknown", "peer-tombstone failed (%s): %s" % (e.code, e.message))
-            if t.get("opId", op_id) != op_id or t.get("targetRef", target_ref) != target_ref:
+            if t.get("opId") != op_id or t.get("targetRef") != target_ref:
                 return ("unknown", "peer-tombstone replied for another operation")
             if t.get("t") not in ("peer-result", "peer-tombstoned"):
                 return ("unknown", "unexpected peer-tombstone reply")
             if t.get("ok") is True and t.get("state") in ("tombstoned", None):
-                return ("not-executed", "op %s confirmed not-received and tombstoned on %s" % (op_id, target_ref))
+                return ("unknown", "a late copy is blocked, but an earlier result may have been lost")
             if t.get("state") in ("done", "failed") and isinstance(t.get("outcome"), dict):
                 return ("done", t.get("outcome"))
             if t.get("state") == "refused" and isinstance(t.get("outcome"), dict):
@@ -408,18 +409,19 @@ def recover_peer_op(target_ref, op_id, op_created, timeout=QUERY_TIMEOUT_S):
             if t.get("state") == "in-progress" and time.monotonic() < deadline:
                 time.sleep(1.5)
                 continue
-            return ("unknown", "peer-tombstone did not confirm absence (%r)" % (t,))
+            return ("unknown", "peer-tombstone did not confirm absence")
         return ("unknown", "peer-query returned state %r" % (st,))
 
 
 def _extract_outcome(outcome):
     """Unpack sminos_rpc's {state: 'done', result: ...} or {state: 'failed', error: {code, message}}."""
-    if not isinstance(outcome, dict):
-        return False, "failed", "malformed outcome from target"
-    if outcome.get("state") == "done":
-        return True, "", outcome.get("result") or {}
-    err = outcome.get("error") or {}
-    return False, str(err.get("code") or "failed"), str(err.get("message") or "remote operation failed")
+    if outcome.get("state") == "done" and isinstance(outcome.get("result"), dict):
+        return True, "", outcome["result"]
+    err = outcome.get("error")
+    if outcome.get("state") not in ("failed", "refused") or not isinstance(err, dict) or not err.get("code"):
+        return False, "unknown", "malformed outcome from target"
+    code = "unknown" if err.get("uncertain") or err["code"] == "unconfirmed" else str(err["code"])
+    return False, code, str(err.get("message") or "remote operation failed")
 
 
 def _peer_error_words(target, code, message):
@@ -448,9 +450,26 @@ def _target_ref(target, expected=None):
     return ref
 
 
+def sending_ref():
+    ref = (rl10.cutover() or {}).get("ref")
+    if not isinstance(ref, str) or not PEER_REF_RE.fullmatch(ref):
+        sminos.die("no current machine ref for this machine: nothing was sent", 1)
+    return ref
+
+
 def unknown_words(op_id, target_ref, message):
-    return ("outcome unknown for opId %s on targetRef %s: %s. Check AgentRegistry({ scope: \"org\" }) "
-            "before trying again" % (op_id, target_ref, message))
+    # MAWS recognizes a lost StopThread answer by "outcome unknown for".
+    return ("outcome unknown for opId %s on targetRef %s: %s. Ask about this operation with `sminos peer-result %s`"
+            % (op_id, target_ref, message, op_id))
+
+
+def recover_result(identity, session, *, wait=True):
+    kind, value, *rest = recover_peer_op(**identity, caller=session, wait=wait)
+    if kind == "done":
+        return _extract_outcome(value)
+    if kind == "refused":
+        return False, value, rest[0]
+    return False, kind, value
 
 
 def _dispatch(name, args, project, session, identity, timeout):
@@ -465,6 +484,8 @@ def _dispatch(name, args, project, session, identity, timeout):
     sent = False
     try:
         with PeerDoorClient(timeout=timeout) as door:
+            if identity.get("source_ref") and door.welcome.get("ref") != identity["source_ref"]:
+                return False, "changed", "nothing was sent: the sending machine changed"
             sent = True
             reply = door.request(frame, timeout=timeout)
     except PeerDoorError as e:
@@ -472,13 +493,8 @@ def _dispatch(name, args, project, session, identity, timeout):
             return False, e.code, "nothing was sent: %s" % e.message
         reply = {"state": "unknown"}
     if (reply.get("state") == "unknown" or reply.get("code") in AMBIGUOUS_CODES
-            or reply.get("targetRef", target_ref) != target_ref or reply.get("opId", op_id) != op_id):
-        kind, value, *rest = recover_peer_op(**identity)
-        if kind == "done":
-            return _extract_outcome(value)
-        if kind == "refused":
-            return False, value, rest[0]
-        return False, kind, value
+            or reply.get("targetRef") != target_ref or reply.get("opId") != op_id):
+        return recover_result(identity, session)
     if isinstance(reply.get("outcome"), dict):
         return _extract_outcome(reply["outcome"])
     code = reply.get("code") or reply.get("state") or "unknown"
@@ -539,12 +555,14 @@ def spawn_on(a, track=None, thread=None, *, op_id=None, op_created=None, target_
                 args["remote"] = remote
 
     identity = {"op_id": op_id or "peer-" + secrets.token_hex(16), "op_created": op_created or sminos.now(ms=True),
-                "target_ref": _target_ref(target, target_ref)}
+                "target_ref": _target_ref(target, target_ref), "source_ref": sending_ref()}
     track.update(identity)
     if on_dispatch:
         on_dispatch(identity)
     track["reaching"] = target
-    ok, code, payload = _dispatch("peer.spawn", args, project, session, identity, RPC_TIMEOUT_S)
+    requests = sminos.sibling_module("sminos_agent_threads")
+    call = ("peer.spawn", args, project, session, identity, RPC_TIMEOUT_S)
+    ok, code, payload = requests.checked_answer({}, _dispatch(*call)) if on_dispatch else requests.direct_peer(*call)
     if not ok:
         if code in ("unknown", "interrupted"):
             track["unknown"] = True
@@ -576,13 +594,15 @@ def stop_remote(target_machine, mode, session, thread_id="", project="", force=F
     if not project or not thread_id or not sminos.UUID_RE.fullmatch(session):
         sminos.die("%s: a remote stop needs a pinned project, thread and session" % mode, 1)
     target_ref = _target_ref(target_machine)
-    identity = {"op_id": "peer-" + secrets.token_hex(16), "op_created": sminos.now(ms=True), "target_ref": target_ref}
+    identity = {"op_id": "peer-" + secrets.token_hex(16), "op_created": sminos.now(ms=True),
+                "target_ref": target_ref, "source_ref": sending_ref()}
     args = {"mode": mode, "session": session, "thread": thread_id}
     if force:
         args["force"] = True
     if purge:
         args["purge"] = True
-    ok, code, payload = _dispatch("peer.stop", args, project, caller_session, identity, STOP_RPC_TIMEOUT_S)
+    requests = sminos.sibling_module("sminos_agent_threads")
+    ok, code, payload = requests.direct_peer("peer.stop", args, project, caller_session, identity, STOP_RPC_TIMEOUT_S)
     if not ok:
         if code in ("unknown", "interrupted"):
             payload = unknown_words(identity["op_id"], target_ref, payload)
@@ -935,8 +955,9 @@ def _exec_stop(payload):
                 locks, fresh = sminos.locked_fresh(seat, "halt", sid)
                 try:
                     recheck(fresh)
-                    sminos._halt_pinned(fresh, sid, force=args.get("force", False), expected_thread=tid, guard=recheck)
-                    if sminos.process_holds(sid) != (False, True):
+                    paused = sminos._halt_pinned(fresh, sid, force=args.get("force", False), expected_thread=tid,
+                                                 guard=recheck)
+                    if paused is False or sminos.process_holds(sid) != (False, True):
                         raise PeerRefusal("unknown", "could not confirm the session stopped")
                 finally:
                     sminos.unlock(locks)

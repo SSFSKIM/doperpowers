@@ -71,6 +71,7 @@ const ENV_TIMEOUT_MS = 90_000
 const SEARCH_TIMEOUT_MS = 150_000
 const STOP_TIMEOUT_MS = 120_000
 const LINK_TIMEOUT_MS = 30_000
+const PEER_RESULTS = 'For a remote operation, `sminos peer-result` lists this session’s requests.'
 
 /** The engine's words for a subagent it has no transcript of, and an id of the form it gives one. */
 const NO_TRANSCRIPT = /No transcript found for agent ID/
@@ -117,6 +118,7 @@ type SpawnOutcome = {
   cwd?: string
   worktree?: string
   machine?: string
+  machineRef?: string
   channels?: string[]
   note?: string
   unreachable?: string
@@ -148,7 +150,9 @@ export function formatSpawnOutcome(o: SpawnOutcome): { result: string } | { deny
     if (o.address) {
       parts.push(`Use StopThread({ target: "${o.address}", mode: "halt" | "retire" }) to halt or retire it.`)
     }
-    return { result: parts.join(' ') }
+    // A hint for MAWS to join to its own authorized listing, never lookup by alias or short id.
+    const hint = o.address && o.machineRef && o.session ? `\n[sminos: started ${o.machineRef}/${o.session}]` : ''
+    return { result: parts.join(' ') + hint }
   }
   if (o.outcome === 'accepted') {
     return {
@@ -239,7 +243,8 @@ export async function runSpawnThread($: EngineInterface, e: SpawnThreadInput, si
     outcome = JSON.parse(line) as SpawnOutcome
   } catch {
     const said = combinedOutput(r, `exit ${r.exitCode}`)
-    return { deny: `SpawnThread: outcome could not be parsed (${said}). Check AgentRegistry before retrying.` }
+    const next = e.host ? PEER_RESULTS : 'Check AgentRegistry before retrying.'
+    return { deny: `SpawnThread: outcome could not be parsed (${said}). ${next}` }
   }
 
   // Two-phase fast-return ack: only confirm synchronous delivery if this hook has not been aborted.
@@ -996,14 +1001,15 @@ export async function runStopThread($: EngineInterface, e: StopThreadInput) {
   if (r.exitCode === 0) {
     return { result: combinedOutput(r, `${mode} completed`) }
   }
-  return { deny: combinedOutput(r, `StopThread failed (exit ${r.exitCode})`) }
+  return { deny: combinedOutput(r, `StopThread: outcome unknown for ${target} (exit ${r.exitCode}). ${PEER_RESULTS}`) }
 }
 
 // ------------------------------------------------------------------ registration
 
 function failClosedResult(name: string, error: { kind?: string; message?: string }) {
+  const hint = name === SPAWN_THREAD_TOOL || name === STOP_THREAD_TOOL ? ` ${PEER_RESULTS}` : ''
   return {
-    deny: `${name} failed: ${error.message ?? (error.kind === 'timeout' ? 'timed out' : 'unexpected hook error')}`,
+    deny: `${name} failed: ${error.message ?? (error.kind === 'timeout' ? 'timed out' : 'unexpected hook error')}${hint}`,
   }
 }
 

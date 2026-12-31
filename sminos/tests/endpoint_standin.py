@@ -758,7 +758,7 @@ class Endpoint:
                "device": "dev-1", "created": now, "nonce": b64url(os.urandom(16)), "opId": b64url(os.urandom(18)),
                "opCreated": now, "args": args, "fingerprint": b64url(os.urandom(32))}
         sid = args.get("session") if isinstance(args, dict) else None
-        if name != "spawn" and isinstance(sid, str):
+        if name not in ("spawn", "send.waking") and isinstance(sid, str):
             launch = (self.members.get(sid) or {}).get("launch")
             rpc["context"] = {"lane": "A", "session": sid, **({"launch": launch} if launch is not None else {})}
         rpc.update(fields)

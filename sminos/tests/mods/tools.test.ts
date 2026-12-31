@@ -266,6 +266,11 @@ describe('registerTools hooks', () => {
 })
 
 describe('SpawnThread', () => {
+  test('a lost remote answer without an id points to the caller’s operations, not a retry by name', async () => {
+    const { $ } = mockEngine({ proc: [{ exitCode: 1, stdout: '' }] })
+    expect(denyOf(await runSpawnThread($, { prompt: 'Work', host: 'mini' }))).toContain('sminos peer-result')
+  })
+
   test('fast-return started sends thread-ack and returns formatted address', async () => {
     const { $, runs } = mockEngine({
       proc: [
@@ -1054,6 +1059,13 @@ describe('AgentRegistry, ListEnv, SearchThreads, StopThread', () => {
 
     const badScope = await runSearchThreads(eng.$, { query: 'auth', scope: 'bogus' })
     expect(denyOf(badScope)).toContain("no project or channel 'bogus'")
+  })
+
+  test('a lost StopThread answer without an id reads as unknown to MAWS and points to recovery', async () => {
+    const { $ } = mockEngine({ proc: [{ exitCode: 1 }] })
+    const text = denyOf(await runStopThread($, { target: '@w1' }))
+    expect(text).toContain('outcome unknown for')
+    expect(text).toContain('sminos peer-result')
   })
 
   test('StopThread rejects flags for the wrong mode even when set to false', async () => {

@@ -304,8 +304,9 @@ class Connection:
 # `ownership`: an `ownership? {id, session}` is answered with what is held here of whose that session is, one that has
 # ended included (sminos_records.ownership); an sminos without it passes the ask by, unanswered.
 # `ownerships`: the same for a bounded group, plus whether other engine stores are known here.
+# `send.waking`: one live wake and bridge send, after a second verdict (`wake?`) on this connection.
 CAPABILITIES = ("audience", "record", "locations", "channels", "peer-rpc", "ledger-name", "moved", "sends-entered",
-                "ownership", "ownerships")
+                "ownership", "ownerships", "send.waking")
 
 
 def hello_frame(token, version, policy, ledger=None):

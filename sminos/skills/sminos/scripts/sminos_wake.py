@@ -95,6 +95,12 @@ def row_of(session):
     return json.loads(json.dumps(row))
 
 
+def job_stamp(session):
+    """Identifies one end, even when the engine has no lastTerminalAt."""
+    key = _stat(os.path.join(sminos.session_config_dir(session), "jobs", session[:8], "state.json"))
+    return list(key) if key else None
+
+
 def row_options(row):
     """The row's `respawnFlags`, [] when it has none (or none of strings)."""
     flags = row.get("respawnFlags") if isinstance(row, dict) else None

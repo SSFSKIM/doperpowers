@@ -213,6 +213,12 @@ had entered and no longer is in answers `unconfirmed` (send_since): it may
 have been read and acted on. The ledger's own entry stays as it was
 answered, and no second `rpc-result` goes up.
 
+`send.waking` (MAWS RW10 G8) names the engine session, not a launch. It
+claims before starting anything and starts with no words. The endpoint
+judges the right again against the resulting launch before the ordinary
+`send` hand-over. A claim lacking that second mark after a restart proves
+the words never went; a marked one has a send's trace. Neither runs again.
+
 Checks 1-6 and the ledger's lookup run on the uplink's main thread, which
 alone may call sminos (its caches are module globals); the digest, the kind,
 the claim, and the execution run on a worker of their own, since a bridge
@@ -278,6 +284,7 @@ SHA256_RE = re.compile(r"[0-9a-f]{64}")
 OP_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")   # an opId: a file name and an alias seed (MW5's mod takes 1-128)
 PEER_REF_RE = re.compile(r"[A-Za-z0-9_-]{8,128}")
 PEER_RPCS = ("peer.spawn", "peer.stop")
+WAKING = "send.waking"    # local endpoint only; not published to the hub’s desk
 REMOTE_KEPT = ("member", "device", "peer", "fingerprint", "context", "proof")   # an RL10 RPC's fields its entry keeps
 BINDING = ("member", "device", "peer", "fingerprint", "target")   # who sent an RL10 op and what it acts on (O12 M7)
 CONFLICTING = ("member", "peer", "fingerprint")   # a copy differing from its op in one of these is another operation
@@ -489,6 +496,10 @@ def context_refusal(rpc):
     session carries `{lane: 'A', session: args.session, launch}`), or None.
     A spawn acts on the machine and carries none; nor does a record act,
     which changes the session's record whatever launch runs it (RECORD)."""
+    if rpc["rpc"] == WAKING:
+        if "context" in rpc or not all(is_text(rpc.get(k)) for k in ("opId", "member", "device", "fingerprint")):
+            return "a waking send names its owner and operation, not a launch"
+        return None
     if rpc["rpc"] == "spawn" or rpc["rpc"] in RECORD or rpc["rpc"] in PEER_RPCS:
         return None
     c = rpc.get("context")
@@ -921,7 +932,7 @@ class Rpcs:
         # A copy from here on: what the checks normalize is not the RPC as it came.
         args = dict(rpc["args"]) if isinstance(rpc.get("args"), dict) else {}
         rpc = {**rpc, "args": args}
-        if name not in RL10_RPC_NAMES and name not in PEER_RPCS:
+        if name not in RL10_RPC_NAMES and name not in PEER_RPCS and name != WAKING:
             return self.refuse_loose(rpc, "unsupported", "no RPC %r on this machine" % (name,))
         if rpc.get("machine") != self.machine:
             return self.refuse_loose(rpc, "wrong-machine", "this is %s, not %s" % (self.machine, rpc.get("machine")))
@@ -983,7 +994,9 @@ class Rpcs:
         # held from here on, so a copy arriving while the worker is still
         # inside `plan` is checked against it, and the claim or the refusal
         # the worker keeps is built from it.
-        if name == "send":
+        if name == WAKING:
+            facts["can_send"] = here.can_send
+        if name in ("send", WAKING):
             # Its place among the session's sends, in the order the frames
             # arrived, kept on disk before any worker runs (O9 §E).
             try:
@@ -1248,6 +1261,8 @@ class Rpcs:
         sid = args["session"]
         if name in RECORD:
             return lambda: record_change(name, sid, args, rpc.get("proof"))
+        if name == WAKING:
+            return lambda: self.send_waking(rpc, facts)
         launch = rpc["context"]["launch"]
         if name in UNFENCED:
             raise Refused("unsupported", "%s is not offered to a remote caller: it runs outside the bridge's launch "
@@ -1316,6 +1331,26 @@ class Rpcs:
             if e is None or "outcome" in e:
                 return
             self.ledger.change(op, {**e, **fields})
+
+    def send_waking(self, rpc, facts):
+        """After the claim, in this session's send order. Nothing but the
+        last bridge command gets the words; no log or retry queue does."""
+        op, args, seq = op_of(rpc), rpc["args"], facts["seq"]
+        sid = args["session"]
+        with contextlib.ExitStack() as turn:
+            turn.enter_context(self.sends.turn(sid, seq))
+            answer = start_terminal(rpc["project"], sid, args.get("resume", False))
+            if answer.get("step") == "undelivered":
+                return done(answer)
+            launch = answer["launch"]
+            if not facts["can_send"](rpc, launch):
+                raise Refused("grade", "not allowed to send")
+            try:
+                self.note(op, {"posting": launch})
+            except OSError:
+                return done({"step": "undelivered", "why": "busy"})
+            # send releases the turn after posting, before it waits for entry.
+            return send(bridge.endpoint(sid), sid, args["text"], op, seq, launch, turn.pop_all())
 
     def exec_peer_spawn(self, op, args, project):
         return run_peer_exec("--exec-spawn", {"op": op, "project": project, "args": args}, SPAWN_TIMEOUT)
@@ -1876,6 +1911,22 @@ def admit_peer(name, args, project, p):
     raise Refused("unsupported", "unsupported peer RPC %r" % (name,))
 
 
+def start_terminal(project, sid, resume):
+    """Isolate a wake's engine and project reads from the uplink's caches.
+    A timeout or a lost answer is safe: that process can't deliver."""
+    try:
+        run = subprocess.run([sys.executable, "-B", os.path.join(sminos.SCRIPT_DIR, "sminos_press.py"),
+                              project, sid, "resume" if resume else "send"], capture_output=True, text=True,
+                             timeout=SPAWN_TIMEOUT, env=sminos.sibling_module("sminos_peer").clean_exec_env())
+        answer = json.loads(last_line(run.stdout))
+        if run.returncode == 0 and isinstance(answer, dict) and (
+                is_text(answer.get("launch")) or answer.get("step") == "undelivered"):
+            return answer
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return {"step": "undelivered", "why": "start-failed", "said": "the session starter did not answer"}
+
+
 def run_peer_exec(flag, payload, timeout):
     """Run an isolated peer preflight or executor with its JSON payload on stdin."""
     peer_mod = sminos.sibling_module("sminos_peer")
@@ -1967,6 +2018,11 @@ def peer_stopped(op, e):
         if result.get("purged") is e["purge"]:
             return done(result)
         return None
+    # The process could have stopped for another reason. Without a
+    # matching pause marker the cut remains unconfirmed.
+    waking = sminos.threads_module().waking(fresh_t, sid)
+    if "halt" not in waking or waking["halt"] != sminos.wake_module().job_stamp(sid):
+        return None
     enrolled = sminos.enrollment()
     return done({"mode": mode, "thread": tid, "session": sid, "alias": seat["alias"], "purged": False,
                  "machine": enrolled["machine"] if enrolled else sminos.host_name()})
@@ -2021,7 +2077,10 @@ def shape(name, args, member):
 
     if name == "steer":
         need(is_text(args.get("text")), "text is the steer's text")
-    elif name == "send":
+    elif name in ("send", WAKING):
+        if name == WAKING:
+            need(set(args) <= {"session", "text", "resume"} and type(args.get("resume", False)) is bool,
+                 "a waking send takes only the session, text and a resume flag")
         t = args.get("text")
         need(is_text(t), "text is the message's text")
         need(len(t) <= SEND_TEXT_MAX, "text is at most %d characters" % SEND_TEXT_MAX)
@@ -2483,7 +2542,8 @@ def send_since(op, e, view):
     `submitted`, and one that had entered, whose row an Esc may have rewound
     past (bridge._refused). As it was where the child kept nothing of it, or
     is an older one, which keeps none that entered."""
-    if (view.get("outcome") or {}).get("state") != "done" or e.get("rpc") != "send" \
+    if (view.get("outcome") or {}).get("state") != "done" or e.get("rpc") not in ("send", WAKING) \
+            or (e.get("rpc") == WAKING and not e.get("posting")) \
             or type(e.get("send_seq")) is not int:
         return view
     kept = bridge.load_kept(e["session"])
@@ -2860,7 +2920,9 @@ def trace(op, e):
     if e.get("rpc") == "media" and e.get("session"):
         answered = (bridge.load_kept(e["session"]).get("rpcs") or {}).get(op)
         return (media_held(answered, e) if isinstance(answered, dict) else None), STEER_TRACE_S
-    if e.get("rpc") == "send" and e.get("session"):
+    if e.get("rpc") == WAKING and not e.get("posting"):
+        return done({"step": "undelivered", "why": "busy"}), 0
+    if e.get("rpc") in ("send", WAKING) and e.get("session"):
         answered = (bridge.load_kept(e["session"]).get("rpcs") or {}).get(op)
         seq = e.get("send_seq")
         outcome = delivery_answered(answered, e["session"], seq) if isinstance(answered, dict) and type(seq) is int \

@@ -137,9 +137,14 @@ class Producer:
                 and endpoint["pid"] > 1 and isinstance(endpoint.get("build"), str)
                 and (endpoint["build"] == "endpoint-standin" or re.fullmatch("[0-9a-f]{16}", endpoint["build"])),
                 "unverified-endpoint")
+        # MAWS attests the pid and file digest via machine.sock. Newer
+        # hosts use their separate daemon.status version+commit on RL10.
+        if "descriptor" in endpoint:
+            require(endpoint["build"] != "endpoint-standin" and isinstance(endpoint["descriptor"], str)
+                    and re.fullmatch(r"\S+\+\S+", endpoint["descriptor"]), "unverified-endpoint")
         require(self.rl10.resolve() == self.rl10, "wrong-binding")
         data = json.loads(self.rl10.read_bytes())
-        require(all(data[k] == endpoint[k] for k in ("pid", "build"))
+        require(data["pid"] == endpoint["pid"] and data["build"] == endpoint.get("descriptor", endpoint["build"])
                 and Path(data["socket"]).resolve() == self.rl10.with_suffix(".sock"), "wrong-endpoint")
         return data
 
@@ -170,8 +175,8 @@ class Producer:
                 version = self.rl10.stat().st_mtime_ns
                 ready = proof.load(self.root / "connected", {})
                 if ready.get("version") == version and ready["connection"] != self.connection:
-                    self.binding(endpoint)
-                    require(ready["pid"] == endpoint["pid"] and ready["build"] == endpoint["build"],
+                    bound = self.binding(endpoint)
+                    require(ready["pid"] == bound["pid"] and ready["build"] == bound["build"],
                             "wrong-generation")
                     if generation:
                         now = json.loads((self.home / "daemon/identity.json").read_bytes())

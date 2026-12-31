@@ -30,6 +30,9 @@ nothing in it.
   come; without a ref, those of the last day not in a conversation yet. You
   are told unasked when one is known not to have arrived; hearing nothing
   does not say that it did.
+- If a remote spawn or stop lost its answer, `sminos peer-result` lists this
+  session's operation ids. `sminos peer-result <op-id>` asks what happened
+  without repeating the operation.
 - A remote spawn or stop refused, or a cross-machine message that never
   arrives: check the target machine's `sminos daemon policy` (`--read-only
   on`, `--peer-rpc off`, a `--ceiling` below `auto`). Those settings are
