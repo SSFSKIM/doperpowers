@@ -939,7 +939,8 @@ class Store(fleet.Fleet):
         if path in report.get("not_kept", {}):
             why = report["not_kept"][path]
             early = why.startswith("kept until 2") and why[11:27] > time.strftime("%Y-%m-%d %H:%M", time.gmtime(self.clock()))
-            fail(410, "gone", f"it was to be {why}, but is not there any more (a full disk, mostly); make it again" if early else why)
+            fail(410, "gone", f"{path} of job {job} " + (f"was to be {why}, but is not there any more (a full disk, mostly); make it again" if early else
+                                                         f"was {why}; make it again" if why.startswith("kept until 2") else f"is not kept: {why}"))
         if path not in report.get("outputs", []) and not self._workspace(row):
             fail(410, "gone", f"Job {job} no longer has {path} or its workspace.")
         serve = (m["facts"] or {}).get("serve")
@@ -1166,7 +1167,7 @@ class Store(fleet.Fleet):
                         self._hold(r, Decision(j.id, reason=why))
                         continue
                 except wire.WireError as e:
-                    self._finish(j.id, "lost", str(e))
+                    self._finish(j.id, "lost", str(e) if r["attempt"] else f"Not started: {e}")
                     continue
                 queue[j.id] = j
             jobs.append(j)

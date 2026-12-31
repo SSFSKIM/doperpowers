@@ -503,6 +503,8 @@ def outcome(job):
         return "ended because its machine had no more memory to give"
     if kind == "gpu-fault":
         return "ended by a fault on its GPU that its own work caused: a hang or a bad access, which a second run is likely to repeat"
+    if job["state"] == "lost" and (job.get("why") or "").startswith("Not started: "):
+        return f"did not start: {job['why'].removeprefix('Not started: ').rstrip('. ')}"
     if job["state"] == "lost" and not job.get("began"):
         # Not "did not run": a machine can start a command and be lost before it says so.
         return f"lost, not known to have run: {(job.get('why') or 'the coordinator has not said why').rstrip('. ')}. " \
