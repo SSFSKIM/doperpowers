@@ -460,6 +460,14 @@ class TestRecord(Pool):
             self.store.expired()
         self.assertEqual(self.wait()["keep"], [dict(job=g["job"], attempt=1, path=path)])
 
+    def test_a_job_whose_input_is_gone_says_which_and_that_it_did_not_start(self):
+        g = self.grant()
+        self.report(ended(g, not_kept={"lib": "kept until 2001-01-01 00:10 UTC", "none": "there was no such path"}))
+        self.now = 1e9
+        for path, why in (("lib", "was kept until 2001-01-01 00:10 UTC; make it again"), ("none", "is not kept: there was no such path")):
+            j = self.submit(after=[dict(job=g["job"], path=path)])
+            self.assertEqual((self.states(j), self.store.job(j)["why"]), (["lost"], f"Not started: {path} of job {g['job']} {why}"))
+
     def test_no_source_acceptance_for_commit_whose_tree_is_absent(self):
         with tempfile.TemporaryDirectory() as folder:
             def git(*args, data=b""):

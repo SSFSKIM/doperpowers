@@ -143,7 +143,7 @@ class ShowTest(ClientBase):
         self.assertEqual(len(out), 2)
         head, a, b = out[1].splitlines()
         self.assertRegex(a, r"^dc-a +on +e2 +\$0\.47 +2h00m ago +- +abc123$")
-        self.assertRegex(b, r"^dc-b +off since \S+ +e2 +not known +2h00m ago +\S.* +-$")
+        self.assertRegex(b, r"^dc-b +off since (?:\w+ )?\S+ +e2 +not known +2h00m ago +\S.* +-$")
         self.assertNotIn("dc-a", self.client("machines", "blue")[1] + self.client("machines", "--json")[1])
 
     def test_first(self):

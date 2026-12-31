@@ -309,6 +309,8 @@ class RunTest(ClientBase):
             said = self.ending(state="lost", end=None, why=why)[1]
             self.assertIn(f"lost, not known to have run: {why} Run it again if a second run is safe", said)
             self.assertNotIn("did not run", said)
+        self.assertTrue(self.ending(state="lost", end=None, why="Not started: x of job 4 was kept until then; make it again")[1].rstrip().endswith(
+            ": did not start: x of job 4 was kept until then; make it again"))
         self.assertEqual(self.ending(state="cancelled", end=None)[0], 242)
 
     def test_figures_far_too_high_are_told(self):
