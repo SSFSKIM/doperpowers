@@ -819,7 +819,7 @@ class ReviewHardening(BaseRig):
         self.assertEqual(rc_ro, sminos.EXIT_PARTIAL, out_ro + err_ro)
         self.assertIn("refuses it there", out_ro)
 
-        # 2. Earlier sent followed by failed: inbox on same writer -> reports blocker & exits 5
+        # 2. Earlier sent followed by a retryable failure on the same writer -> still owed, not partial
         def blocked_deliver(dest, member, due=True, owing=None):
             last = sminos.log_read(dest)[-1]
             earlier_ok = {"writer": last["writer"], "seq": last["seq"] - 2}
@@ -830,8 +830,8 @@ class ReviewHardening(BaseRig):
 
         with mock.patch.object(sminos, "deliver_next", side_effect=blocked_deliver):
             rc_blk, out_blk, err_blk = self.run_cli("say", "--to", "@alice @bob", "behind blocker")
-        self.assertEqual(rc_blk, sminos.EXIT_PARTIAL, out_blk + err_blk)
-        self.assertIn("pending behind an earlier undelivered message (failed: inbox)", out_blk)
+        self.assertEqual(rc_blk, 0, out_blk + err_blk)
+        self.assertIn("the daemon delivers it after retrying an earlier message", out_blk)
 
         # 3. Per-recipient OSError isolation: alice raises OSError, bob STILL delivered, exits 5
         def failing_first(dest, member, due=True, owing=None):
