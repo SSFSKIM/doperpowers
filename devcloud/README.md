@@ -515,6 +515,8 @@ Only `managed-settings.json` is required.
 - `build.env` — `DEVCLOUD_USER`, `DEVCLOUD_UID`, `DEVCLOUD_HOME`, read where
   the image is built.
 - `macs.toml` — the person's Macs, for a host that sessions move to (below);
+- `machines.md` — what lives on which of the person's machines, in their words,
+  for every session's start ("What a session hears of its machine", below);
   the driver reads it too. A `[[mac]]` for each: `names`, what `ssh <name>` is
   said with (the Macs reach each other by the first), `address`, its own on
   the tailnet, `host_key`, the line of its
@@ -532,11 +534,26 @@ moved session goes on using them and its way home starts on the host
 (`devcloudlib/macs.py`). Step 8 makes it a key of its own,
 `~/.ssh/devcloud_macs`, which never leaves it, writes every Mac's names, address
 and host key for ssh (`/etc/ssh/ssh_config.d/10-devcloud-macs.conf`,
-`/etc/devcloud/known_macs`), makes `/private/tmp`, macOS's name for `/tmp`, a
+`/etc/devcloud/known_macs`), where a connection stays open ten minutes for the
+next command (0.3 s in place of 1.7), makes `/private/tmp`, macOS's name for `/tmp`, a
 link to it, and has TCP send with BBR, which the way to a Mac at home needs. Step 10 gives `CLAUDE_CODE_SHELL` this host's path where the
 settings name a path only the Macs have. A changed `macs.toml` reaches a host
 as any other profile change does. The Macs admit the key by the driver's hand
-("The hosts' key on the Macs", below).
+("The hosts' key on the Macs", below). Taking the key's line off a Mac stops new
+connections; one that is open lasts until it was unused for ten minutes, or its
+host is gone.
+
+**What a session hears of its machine.** A host has the home path and the
+`CLAUDE.md` of the person's Mac, so a session there, most of all one moved from
+the Mac, would take a path or a tool for present that isn't. At every start,
+resume and compaction `hooks/machine.sh` says in a few lines which machine it
+is, its size, what a Linux one lacks (it looks for an NVIDIA card's driver,
+Chrome and `cua`), the machine the session ran on until now if that was
+another, and then the profile's `machines.md` as it stands. A machine's name in
+a heading there marks its section: on a Mac its `LocalHostName`, elsewhere its
+hostname, or a pattern for many (`## desk (Desk-1)`, `## cloud hosts
+(dc-*)`). A Mac without that file hears nothing. Keep the file to what a session
+would otherwise get wrong, since every one reads it.
 
 **The environment** reaches every process by who reads it: Claude Code
 settings through managed settings; credentials as files; everything else in

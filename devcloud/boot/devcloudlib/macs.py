@@ -89,12 +89,17 @@ def read(profile_dir):
 
 
 def ssh_config(macs, known=KNOWN):
-    """What every ssh on the host reads of the Macs. Each is known by an alias, so a changed address finds the same key."""
+    """What every ssh on the host reads of the Macs. Each is known by an alias, so a changed address finds the same key. The first ssh to a
+    Mac leaves its connection open for the next ones, which take 0.3 s in place of 1.7 from a cloud to a home. sshd lets ten commands share
+    one (its MaxSessions); ssh makes a connection of its own for each one more. The questions to the Mac end a connection that broke, which
+    would hold up every later command, but only after minutes: a Mac under heavy load answers late."""
     blocks = ["# Written by devcloud (boot step 8) from the profile's macs.toml; edits here are lost at the next reconcile.\n"]
     for mac in macs:
         patterns = dict.fromkeys([*mac.names, mac.address])
         blocks.append(f"Host {' '.join(patterns)}\n  HostName {mac.address}\n  Port {mac.port}\n  HostKeyAlias {_alias(mac)}\n"
-                      f"  GlobalKnownHostsFile {known}\n  IdentityFile ~/{KEY}\n  IdentitiesOnly yes\n")
+                      f"  GlobalKnownHostsFile {known}\n  IdentityFile ~/{KEY}\n  IdentitiesOnly yes\n"
+                      "  ControlMaster auto\n  ControlPath ~/.ssh/devcloud-%C\n  ControlPersist 10m\n"
+                      "  ServerAliveInterval 30\n  ServerAliveCountMax 10\n")
     return "\n".join(blocks)
 
 

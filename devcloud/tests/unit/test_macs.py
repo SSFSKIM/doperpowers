@@ -100,10 +100,13 @@ class SeatTest(Folder):
                 got = self.ssh(name)
                 self.assertEqual((got["hostname"], got["port"]), (address, "22" if address == "100.64.0.7" else "2222"))
                 self.assertEqual((got["identityfile"], got["identitiesonly"]), ("~/.ssh/devcloud_macs", "yes"))
+                self.assertEqual((got["controlmaster"], got["controlpersist"], got["serveraliveinterval"]), ("auto", "600", "30"))
+                self.assertIn("/.ssh/devcloud-", got["controlpath"])
                 found = subprocess.run(["ssh-keygen", "-F", got["hostkeyalias"], "-f", got["globalknownhostsfile"]],
                                        capture_output=True, text=True).stdout
                 self.assertIn("AAAAC3NzaDeskHostKey" if address == "100.64.0.7" else "AAAAC3NzaBookHostKey", found)
         self.assertNotIn("devcloud", self.ssh("elsewhere")["identityfile"])
+        self.assertNotIn("controlpath", self.ssh("elsewhere"))
 
     def test_the_key_is_made_once_and_is_in_the_ledger(self):
         self.seat()

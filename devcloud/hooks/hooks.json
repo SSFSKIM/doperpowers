@@ -1,6 +1,20 @@
 {
-  "description": "mods (function hooks, under CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1): the secrets guard — stored values, credential-file values and token-shaped strings are replaced by handles in every tool result, transcript row, attachment and system-prompt section the model reads, and handles in Write, Edit, MultiEdit, NotebookEdit and Bash input are restored to their exact bytes before the call runs",
+  "description": "mods (function hooks, under CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1): the secrets guard — stored values, credential-file values and token-shaped strings are replaced by handles in every tool result, transcript row, attachment and system-prompt section the model reads, and handles in Write, Edit, MultiEdit, NotebookEdit and Bash input are restored to their exact bytes before the call runs. machine.sh (SessionStart, every source): the session reads which machine it runs on, what a Linux one lacks of a Mac, the machine it ran on until now if it was moved, and the profile's machines.md, what lives where",
   "modules": [
     "./mods/register.tsx"
-  ]
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/machine.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
 }
