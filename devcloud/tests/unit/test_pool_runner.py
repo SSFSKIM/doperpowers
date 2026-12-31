@@ -478,7 +478,8 @@ class Jobs(standin.Case):
         c.until(lambda: record.locked(two) and c.now["open"], "the lock that is there now")
         change(lock=None)
         c.until(lambda: c.now.get("open"), "the machine to open without a lock")
-        self.assertEqual((record.locked(two), record.locked(m.home / "holder")), (False, False))
+        # The holder begins anew to find that there is nothing to hold (hold.py), and is `holder` once more until it has.
+        c.until(lambda: not record.locked(two) and not record.locked(m.home / "holder"), "the holder's end")
 
     def test_the_machine_is_kept_awake_by_a_file(self):
         c, file = self.c, self.base / "watched/dir/pool"
