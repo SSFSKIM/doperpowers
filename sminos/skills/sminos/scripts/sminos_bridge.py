@@ -1069,6 +1069,7 @@ class Bridge:
         self.waiters = {}        # command id → [threading.Event, result event]
         self.rpc_of = {}         # command id → the nonce of the desk RPC it carries (`rpc`), until answered or ended
         self.closing = threading.Event()
+        self.told = False        # a stop signal came (serve's handler)
         # The session's observer on the engine host's holder socket (O12
         # M4a), when serve() started one: told the verdict, read for /status.
         self.holder = None
@@ -2178,10 +2179,13 @@ def serve(session, lane=None, launch=None):
     bridge.holder = holder
 
     def on_signal(_signum, _frame):
-        raise SystemExit(0)
+        # A mark, never a raise: a raise between a `with` taking its lock and its block leaves the lock held for good,
+        # and close() below would wait for it.
+        bridge.told = True
 
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGHUP, on_signal)
+    for sig in (signal.SIGTERM, signal.SIGHUP) + ((signal.SIGINT,) if signal.getsignal(signal.SIGINT)
+                                                  is not signal.SIG_IGN else ()):
+        signal.signal(sig, on_signal)
     try:
         # The seed is read last, so the mod reads the hello after the read
         # returned: a model request it saw begin before then never streams.
@@ -2197,7 +2201,7 @@ def serve(session, lane=None, launch=None):
         idle = Idle(bridge, server, parent, path, mine)
         idle.w.wake_on_signals()   # a TERM ends its sleep whenever it comes, not at the next PATH_EVERY
         idle.run()
-    except (OSError, KeyboardInterrupt):
+    except OSError:
         pass
     finally:
         bridge.close()
@@ -2281,7 +2285,7 @@ class Idle:
             b.waiter = w
             self.timer("path")   # once at the start: a child that moved its socket over this one's meanwhile
             self.step()
-            while not b.closing.is_set():
+            while not (b.closing.is_set() or b.told):
                 for kind, token, _ in w.wait(None):
                     if kind == "read" and token == "accept":
                         self.server._handle_request_noblock()
