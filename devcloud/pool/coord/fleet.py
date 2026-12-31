@@ -47,6 +47,7 @@ ANSWER_S = 600          # for a runner to say whether it can go
 IDLE_S, DELETE_S = 900, 86400
 RERUNS = 3
 UNPAID_S = 6 * 3600     # how long after a cloud's last such refusal nothing there is let go, nor tried
+ASK_AGAIN_S = 3600      # and how long no start of its bill is asked for on a job's behalf
 LATE_LIST_S = 300       # how far a cloud's list may be behind its deletions
 HOUR_END_S = 300        # of a started hour that is paid: when an idle machine goes
 NEVER = 1e18
@@ -188,9 +189,11 @@ class Fleet:
         if what == "off":
             may = m["config"]["permissions"].get("start")
             text = " and starts when work needs it" if may else ""
-            if may and power.get("fails") and (error := power.get("error")):
-                text = ", and can't be started until its cloud account is paid again, which may take days" if error.startswith("unpaid:") else (
-                    f", and could not be started: {error[:120]}. The pool keeps trying")
+            error = may and power.get("fails") and power.get("error") or ""
+            if error.startswith("unpaid:") or may and self._unpaid(m):
+                text = ", and can't be started until its cloud account is paid again, which may take days"
+            elif error:
+                text = f", and could not be started: {error[:120]}. The pool keeps trying"
             return facts, None, ("it is switched off" + text, bool(may))
         if what in ("leaving", "stopping", "deleting", "gone"):
             return facts, None, ("it is being switched off", what == "leaving")
@@ -208,6 +211,10 @@ class Fleet:
         kinds = [r for r in self._run("SELECT * FROM kinds ORDER BY paused") if r["name"] in could]
         if not kinds:
             return None
+        kinds = [r for r in kinds if not self._refuses(self._bill(r["spec"]["account"]), now)]
+        if not kinds:
+            return dict(kind="starting", machine=None, holders=[], until=None, text="no machine is there that can take it, and none can be made "
+                        "until its cloud account is paid again, which may take days")
         if kinds[0]["paused"] > now:
             return dict(kind="starting", machine=None, holders=[], until=kinds[0]["paused"],
                         text=f"no machine can take it, and no {kinds[0]['name']} was to be had: {kinds[0]['error'][:200]}. Tried again")
@@ -219,7 +226,7 @@ class Fleet:
             k = r["spec"]
             there = self._one("SELECT count(*) FROM machines WHERE json_extract(config,'$.kind')=? AND "
                               "json_extract(config,'$.cloud') IS NOT NULL AND json_extract(power,'$.is')!='gone'", k["name"])[0]
-            if k["account"] in self.accounts and there < (k.get("most") or NEVER):
+            if k["account"] in self.accounts and there < (k.get("most") or NEVER) and not self._refuses(self._bill(k["account"]), now):
                 facts = self._kind_facts(k)
                 place = Machine(k["name"], facts, {}, ["*"] if k["projects"] == "all" else k["projects"], kind=k["name"], goes=True,
                                 ready=now + self._up_time("create", kind=k["name"]))
@@ -230,7 +237,7 @@ class Fleet:
             change = self._change(m["name"])
             stays = power["is"] == "leaving" and change and not change["step"].get("sent") and not change["step"].get("unheard")
             starts = power["is"] == "off" and not change and cfg["permissions"].get("start") and (
-                power.get("paused", 0) <= now) and cfg["cloud"]["account"] in self.accounts
+                power.get("paused", 0) <= now) and cfg["cloud"]["account"] in self.accounts and not self._refuses(self._cloud(m), now)
             if cfg["state"] == "open" and m["facts"] and (stays or starts):
                 place = Machine(m["name"], m["facts"], {}, ["*"] if cfg["projects"] == "all" else cfg["projects"], "open", m["heard"],
                                 m["workspaces"] or [], cfg.get("kind"), ready=now + (5 if stays else self._up_time("start", m)))
@@ -365,7 +372,7 @@ class Fleet:
             if refused and refused.startswith("unpaid:"):
                 self._run("INSERT INTO unpaid VALUES(?,?) ON CONFLICT(cloud) DO UPDATE SET at=max(at,excluded.at)", self._cloud(m), now)
             elif not refused and not unclear and c["what"] in ("create", "start"):
-                self._run("DELETE FROM unpaid WHERE cloud=? AND at<=?", self._cloud(m), now)      # not one a person set ahead
+                self._paid(self._cloud(m), now)
             if unclear:
                 tries = step.get("tries", 0) + 1
                 self._step(c, now + min(60, 5 * 2 ** min(tries, 5)), unclear, tries=tries)
@@ -673,9 +680,23 @@ class Fleet:
             if how and (how == "delete" or price.get("stops") is not False) and self._pays(m):
                 self._ask_to_go(m, how, "idle")
 
-    def _cloud(self, m):
-        account = m["config"]["cloud"]["account"]
+    def _bill(self, account):
         return self.providers.get(account, account)
+
+    def _cloud(self, m):
+        return self._bill(m["config"]["cloud"]["account"])
+
+    def _refuses(self, bill, now):
+        """Whether to ask for nothing on this bill: a start on it was refused within the hour because nobody pays, which goes for every machine of
+        it (asked one after the other, seven of them kept a job waiting for a minute), or a person said so ahead."""
+        return self._one("SELECT 1 FROM unpaid WHERE cloud=? AND at>?", bill, now - ASK_AGAIN_S)
+
+    def _paid(self, bill, when):
+        """One started, asked for at `when`: whatever this bill's others were refused for lack of payment may be tried at once."""
+        if self._run("DELETE FROM unpaid WHERE cloud=? AND at<=?", bill, when).rowcount:        # not one a person set ahead
+            for m in list(self._run("SELECT * FROM machines WHERE json_extract(power,'$.is')='off' AND json_extract(power,'$.error') LIKE 'unpaid:%'")):
+                if m["config"].get("cloud") and self._cloud(m) == bill:
+                    self._power(m, paused=0, fails=0, error="")
 
     def _unpaid(self, m):
         """Its cloud refused to start anything within the last six hours because nobody pays: a machine that goes doesn't come back then, and
@@ -747,7 +768,7 @@ class Fleet:
             if change:
                 self._over(change)
                 if m["config"].get("cloud"):        # its report can be here before the cloud's answer
-                    self._run("DELETE FROM unpaid WHERE cloud=? AND at<=?", self._cloud(m), change["made"])
+                    self._paid(self._cloud(m), change["made"])
             self._power(m, "on", found=power.get("found") or now, made=power.get("made") or change and change["made"] or now, fails=0, paused=0, error="", idle=None, said=None)
             kind = self._one("SELECT * FROM kinds WHERE name=?", m["config"].get("kind"))
             lacks = len(kind["spec"].get("gpus") or []) - len((m["facts"] or {}).get("gpus") or []) if kind else 0
