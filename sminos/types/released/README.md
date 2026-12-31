@@ -5,6 +5,21 @@ T2 design's Decision Log entry of 2026-12-04, `docs/doperpowers/specs/2026-11-17
 the module `sminos/skills/sminos/scripts/sminos_release.py`). `sminos/tests/test_released.py` holds sminos to it.
 A change of shape raises `v`.
 
+## An app session outside a memory release
+
+The machine’s endpoint writes `app-sessions.json` beside `rl10.json` by replacement. In
+`{"version":1,"sessions":{"<engine session id>":{"app":"<app session id>","project":"<project id>","reason":"stop"}}}`
+each engine and app occur at most once. `reason` describes a missing process, never whether one is alive:
+`stop` (by its person), `fault` (its engine failed), or `ended` (including an unexplained loss). A live process
+speaks for itself. An archived, deleted or replaced session leaves this file.
+
+Only a current local lane B record counts. This is a membership statement, never ownership or access. A
+member whose process is gone remains stopped. If the statement arrives after the local automatic
+`retired` (`reason: ended`), sminos can join it again under its own record; a move, hand-off, explicit
+retirement or different controller is not that end. A statement neither starts an engine nor asks MAWS to:
+mail waits until the person resumes it. Only an actual memory release signals the automatic wake below,
+and not after an explicit Stop. An older MAWS makes no statement; an older sminos ignores this file.
+
 ## The calls MAWS makes
 
 | call | when | what it does |

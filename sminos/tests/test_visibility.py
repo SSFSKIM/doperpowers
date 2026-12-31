@@ -601,6 +601,90 @@ class Transitions(Base):
         self.assertNotIn("unlisted", got.stdout)
 
 
+# ------------------------------------------------------------- a late declaration
+
+
+class AppRecovery(Base):
+    """A late MAWS declaration needs the current audience before the session can rejoin."""
+
+    def retired(self, shares=(B, C)):
+        stop = self.session(self.p, S, name="kept")
+        rec = self.local(S, access="private" if shares else "listed", shares=shares)
+        records.set_controller(S, "B")
+        self.reconciled()
+        stop()
+        self.reconciled()
+        end = sminos.threads_module().in_effect(sminos._own_events(self.p, S))
+        self.assertEqual((end["kind"], end["reason"]), ("retired", "ended"))
+        link = self.link()
+        link.welcomed_rl10({"t": "welcome", "capabilities": ["access", "reach"], "policy": None})
+        fed_link.members(link)
+        link.log_lane.take()
+        change = {"share": (B, None)} if shares else {"access": "private"}
+        self.now = vis.set_visibility(S, operator=False, **change)["record"]
+        self.assertGreater(self.now["policyRev"], rec.get("policyRev", 0))
+        os.makedirs(self.epdir, exist_ok=True)
+        sminos.write_json(os.path.join(self.epdir, "app-sessions.json"), {"version": 1, "sessions": {
+            S: {"app": "desk", "project": self.p.id, "reason": "stop"}}})
+        return link
+
+    def test_rejoin_waits_for_the_narrower_audience_and_uses_only_its_stream(self):
+        link = self.retired()
+        rev = self.now["policyRev"]
+        fed_link.members(link)
+        self.assertNotIn(S, link.plane.members[self.p.id], "not a member before the endpoint answers")
+        frames = [f for f in link.log_lane.take() if f.get("t") == "member" and f["session"] == S]
+        self.assertEqual([(f["lane"], f["state"], f["access"], f["owners"], f["shares"], f["policyRev"])
+                          for f in frames], [("B", "stopped", "private", [A], [{"member": C, "grade": "list"}], rev)])
+        link.dispatch({"t": "audience", **endpoint_standin.audience_frame(S, [A], [A, B, C], rev - 1)}, None)
+        fed_link.members(link)
+        self.assertNotIn(S, link.plane.members[self.p.id])
+        link.dispatch({"t": "audience", **endpoint_standin.audience_frame(S, [A], [A, C], rev)}, None)
+        fed_link.members(link)
+        self.assertIn(S, link.plane.members[self.p.id])
+        self.assertEqual([e["kind"] for e in self.events(stream(S, [A, B, C]))], ["joined", "retired"])
+        self.assertEqual(self.events(sminos.writer_id(S)), [])
+        self.assertEqual([e["kind"] for e in self.events(stream(S, [A, C]))].count("joined"), 1)
+        self.assertEqual(records.read(S), self.now)
+
+    def test_the_frame_reads_the_policy_at_publish_and_an_explicit_retirement_wins(self):
+        link = self.retired()
+        fed_link.fed(link)
+        now = vis.set_visibility(S, share=(C, None), operator=False)["record"]
+        link.publish_members(time.monotonic())
+        frame = link.members_sent[S]
+        self.assertEqual((frame["policyRev"], frame["shares"]), (now["policyRev"], []))
+        link.dispatch({"t": "audience", **endpoint_standin.audience_frame(S, [A], [A], now["policyRev"])}, None)
+        self.assertEqual(self.events(stream(S, [A])), [], "only the daemon rejoins, not the uplink")
+        sminos.lifecycle(self.p, S, "retired", by="operator", reason="retire")
+        link.publish_members(time.monotonic())   # the feed still holds the earlier automatic end
+        self.assertNotIn(S, link.members_sent)
+        fed_link.members(link)
+        self.assertNotIn(S, link.plane.members[self.p.id])
+
+    def test_terminal_takeover_invalidates_a_recovery_already_in_the_feed(self):
+        link = self.retired(shares=())
+        fed_link.fed(link)
+        records.set_controller(S, "A")
+        link.publish_members(time.monotonic())
+        self.assertFalse([f for f in link.log_lane.take() if f.get("t") == "member" and f["session"] == S])
+        link.dispatch({"t": "audience", **endpoint_standin.audience_frame(S, [A], [A], self.now["policyRev"])}, None)
+        fed_link.members(link)
+        self.assertNotIn(S, link.plane.members[self.p.id])
+
+    def test_a_later_membership_elsewhere_supersedes_the_automatic_end(self):
+        link = self.retired(shares=())
+        fed_link.members(link)
+        self.assertEqual(link.members_sent[S]["access"], "private")
+        self.audience(S, [A], [A], self.now["policyRev"])
+        elsewhere = self.project("elsewhere", hub=True)
+        sminos.lifecycle(elsewhere, S, "joined", **sminos.joined_fields("elsewhere", "set", elsewhere.root, session=S))
+        link.publish_members(time.monotonic())   # still looking at the old project's feed
+        self.assertNotIn(S, link.members_sent)
+        sminos.reconcile(self.p)
+        self.assertEqual(self.events(stream(S, [A])), [], "the old project cannot rejoin it")
+
+
 # ------------------------------------------------------------- a private record lost
 
 

@@ -49,6 +49,7 @@ changes; a sender's hold nudges the daemon, so the file changes at the tick
 that follows. No file is an empty listing. types/released/ publishes the
 shape.
 """
+import json
 import os
 import sys
 import time
@@ -76,6 +77,63 @@ def end_after():
 
 def held_path():
     return os.path.join(sminos.root(), HELD_DIR, HELD_FILE)
+
+
+# A process is not a MAWS session. The endpoint publishes the active app/engine
+# pairs beside rl10.json. This carries no rights: the local session record
+# remains the sole source, and a different controller always wins. One read
+# per cache generation, one parse per replacement; the last check under a
+# lifecycle or delivery lock looks again even within the same generation.
+_APP = [None, None, {}]
+APP_HOLDS = {"stop": "app-stop", "fault": "app-fault", "ended": "app"}
+
+
+def apps(fresh=False):
+    gen = sminos._GENERATION[0]
+    if fresh or gen != _APP[0]:
+        path = os.path.join(os.path.dirname(sminos.sibling_module("sminos_rl10").path()), "app-sessions.json")
+        try:
+            data = sminos.file_bytes(path)
+        except OSError:
+            data = None
+        if data is not _APP[1]:
+            try:
+                raw = json.loads(data) if data else {}
+                rows = raw.get("sessions") if isinstance(raw, dict) and raw.get("version") == 1 else None
+                kept = {}
+                seen = set()
+                for sid, row in (rows or {}).items():
+                    if not isinstance(row, dict) or not sminos.UUID_RE.fullmatch(sid) or not all(
+                            isinstance(row.get(k), str) and row[k] for k in ("app", "project", "reason")) or \
+                            row["reason"] not in APP_HOLDS or row["app"] in seen:
+                        raise ValueError
+                    seen.add(row["app"])
+                    kept[sid] = row
+            except (AttributeError, ValueError, RecursionError):
+                kept = {}
+            _APP[:] = [gen, data, kept]
+        else:
+            _APP[0] = gen
+    return _APP[2]
+
+
+def _app_record(sid, project, fresh):
+    row = apps(fresh).get(sid)
+    if row is None or project is not None and row["project"] != project.id:
+        return None, ""
+    records = sminos.records_module()
+    rec = records.read(sid)
+    if not rec or rec.get("session") != sid or records.lane_of(rec) != "B" or sminos.frozen(sid):
+        return None, ""
+    return rec, APP_HOLDS[row["reason"]]
+
+
+def app_hold(sid, project=None, fresh=False):
+    return _app_record(sid, project, fresh)[1]
+
+
+def keeps(project, sid, fresh=False):
+    return mark_of(sid) is not None or bool(app_hold(sid, project, fresh))
 
 
 def mark_of(session):
@@ -172,7 +230,7 @@ def listing():
             latest, joined = r.get("latest"), r.get("joined") or {}
             if not (latest and latest["kind"] == "joined" and sminos.is_self(str(joined.get("machine") or ""), sid)):
                 continue
-            if records.released(records.read(sid)) is None or answering(sid):
+            if records.released(records.read(sid)) is None or answering(sid) or app_hold(sid, p) == "app-stop":
                 continue
             to = sminos.delivery_addressees(p, events) if to is None else to
             out += [entry(p, sid, e) for e in owed_to(p, sid, to)] + (replies_to(snap, p.id, sid) or [])
@@ -250,8 +308,8 @@ def project_pass(project, view):
                 _answered(project, m.session, raw)
             continue
         mark = records.released(m.record)
-        if mark is None:
-            continue   # lane A now (a terminal's start): held, and MAWS is not asked to run it
+        if mark is None or app_hold(m.session, project) == "app-stop":
+            continue   # a terminal's start or an explicit stop supersedes an old release
         if _expired(mark):
             if sminos.absent_now(m.session):
                 sminos.daemon_log("release: %s was released %s ago and MAWS never ended it: ended" % (
@@ -347,16 +405,42 @@ def end(project, session, expect):
     return "running" if running else True
 
 
-def rejoin(project, session):
-    """A lane B session that is no thread, retired with its process (an
-    unstamped `retired` `ended` of this machine) before MAWS's mark came, is
-    a member again, joined as it was (sminos.joined_again), so the mark
-    keeps it as it keeps one marked first. Nothing when it is a member, or
-    a process runs it (its reconciliation joins it)."""
+def recovery_record(project, session, end):
+    """The current record for a late declaration, or None. Both the uplink
+    asking for its audience and the join under lock must still see the
+    exact automatic end the projection saw, not a later retirement or a
+    membership elsewhere. Only these rare recoveries scan the other logs."""
+    if sminos.under_move(session) or sminos.running_now(session) is not None:
+        return None
+    best, unread = sminos.membership_in_effect_strictly(session)
+    if unread or not best or best[0].id != project.id:
+        return None
+    e = best[1]
+    if e["kind"] != "retired" or e.get("reason") != "ended" or e.get("by") or \
+            (e["writer"], e["seq"]) != (end["writer"], end["seq"]):
+        return None
+    threads = sminos.threads_module()
+    if threads.stamped(e):
+        # A terminal MAWS took over may have ended its old thread too.
+        # The app rejoins as itself, never by reopening an ended thread.
+        old = threads.thread_of(session, fresh=True)
+        if not old or old["thread"] != e["thread"] or old["current"] != session or old.get("pending") or \
+                (old.get("ended") or {}).get("reason") != "ended" or old["opened"] != "human":
+            return None
+    return _app_record(session, project, fresh=True)[0]
+
+
+def rejoin(project, session, app_end=None):
+    """Undo an automatic end that preceded a release (unstamped only) or
+    an app declaration (`app_end`: the retirement in the projection).
+    A changed record invalidates the stream choice: try again next pass."""
     threads = sminos.threads_module()
     own = sminos._own_events(project, session)
     e = threads.in_effect(own)
-    if e is None or e["kind"] != "retired" or e.get("reason") != "ended" or threads.stamped(e):
+    if e is None or e["kind"] != "retired" or e.get("reason") != "ended" or e.get("by"):
+        return []
+    rec = recovery_record(project, session, app_end) if app_end is not None else None
+    if (app_end is not None and rec is None) or (app_end is None and threads.stamped(e)):
         return []
     fields = sminos.joined_again(own, session)
     if fields is None or sminos.session_running(session) is not None:
@@ -365,7 +449,8 @@ def rejoin(project, session):
     def guard(evs):
         now = threads.in_effect(evs)
         return now is not None and (now.get("writer"), now.get("seq")) == (e.get("writer"), e.get("seq")) \
-            and sminos.session_running(session) is None
+            and sminos.session_running(session) is None \
+            and (app_end is None or recovery_record(project, session, app_end) == rec)
     return sminos.lifecycle(project, session, "joined", guard=guard, required=False, **fields)
 
 

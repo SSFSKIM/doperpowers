@@ -63,17 +63,24 @@ Its keys come in this order: `v`, `key`, `act`, `verdict`, `delivery`, `hold`, `
 
 | `delivery` | when |
 |---|---|
-| `held` | sminos holds what is owed to the session, `hold` saying why: `lane` (MAWS stopped it to save memory, and runs it again when something is held for it), or a reason a stopped thread is not woken (`config`, `transcript`, `cwd`, `protected`, `mode`, `failed`) |
+| `held` | sminos keeps the reply until the session can take it; `hold` says why (below) |
 | `running` | a process holds the session |
 | `waking` | a stopped thread that sminos wakes for the reply, once the endpoint has passed it |
 
+`lane` alone means MAWS released the session to save memory and runs it again for mail. Set 2 adds three holds for
+MAWS sessions that mail does **not** restart: `app-stop` (stopped by its person), `app-fault` (its engine failed)
+and `app` (its engine is not running). Keep these replies held with their `words`, as for a stopped thread that
+sminos does not wake (`config`, `transcript`, `cwd`, `protected`, `mode`, `failed`). The line and all set 1 verdicts
+are unchanged.
+
 A refusal is a fact about the session on that machine, kept for the key: no session of that id is known there; it is
 on another machine; its thread has ended; its thread has gone on in another session (reply to the one it holds
-now); it is a member of no project; it is no thread, runs no process and is not released. A reply is for the
-session the press names and for no later session of its thread.
+now); it is a member of no project; it is no thread, runs no process and is neither released nor a current app
+session. An app session that rejoined after its process ended is a member in its own right, not a revival of its
+former terminal thread. A reply is for the session the press names and for no later session of its thread.
 
 `sminos words act --set` reads nothing, changes nothing, takes any caller, and prints
-`{"v":1,"door":"words","set":1,"acts":["reply"]}`. A sminos with no door exits 2 for it.
+`{"v":1,"door":"words","set":2,"acts":["reply"]}`. A sminos with no door exits 2 for it.
 
 ## Exits
 

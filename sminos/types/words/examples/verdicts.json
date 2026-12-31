@@ -27,6 +27,33 @@
  {
   "act": "reply",
   "delivery": "held",
+  "hold": "app-stop",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "v": 1,
+  "verdict": "applied",
+  "words": "recorded and held: stopped by its person; it gets this when reopened in MAWS"
+ },
+ {
+  "act": "reply",
+  "delivery": "held",
+  "hold": "app-fault",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "v": 1,
+  "verdict": "applied",
+  "words": "recorded and held: its engine failed; it gets this when reopened in MAWS"
+ },
+ {
+  "act": "reply",
+  "delivery": "held",
+  "hold": "app",
+  "key": "d0e50000-0000-4000-8000-000000000001",
+  "v": 1,
+  "verdict": "applied",
+  "words": "recorded and held: its engine is not running; it gets this when reopened in MAWS"
+ },
+ {
+  "act": "reply",
+  "delivery": "held",
   "hold": "cwd",
   "key": "d0e50000-0000-4000-8000-000000000001",
   "v": 1,
@@ -53,7 +80,7 @@
    "reply"
   ],
   "door": "words",
-  "set": 1,
+  "set": 2,
   "v": 1
  }
 ]

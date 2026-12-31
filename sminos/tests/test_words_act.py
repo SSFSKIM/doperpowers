@@ -185,6 +185,85 @@ class DoorRig(ThroughTheDoor, Asks):
         return sid, proc
 
 
+class AppReplies(DoorRig):
+    def declare(self, sid, reason, project=None):
+        path = os.path.join(os.path.dirname(asks_suite.rl10.path()), "app-sessions.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        row = {"app": "app", "project": project or self.p.id, "reason": reason}
+        sminos.write_json(path, {"version": 1, "sessions": {sid: row}})
+
+    def test_stopped_app_gets_a_reply_only_on_reopen_and_the_endpoints_word(self):
+        sid, proc = self.lane_b()
+        self.declare(sid, "stop")
+        self.end(proc)
+        self.reconcile()
+        r = self.reply(sid)
+        self.assertEqual(r["taken"]["hold"], "app-stop")
+        self.assertIn("stopped by its person", r["taken"]["words"])
+        self.assertNotIn("memory", r["taken"]["words"])
+        self.passed()
+        self.assertIsNone(self.outcome(r))
+        self.assertEqual(self.ask(self.link()), [])
+        self.assertEqual(self.resumes(sid), [])
+        self.reopen(sid, "B")
+        link = self.link()
+        [ask] = self.ask(link)
+        self.assertEqual(self.bridged(sid), [])
+        self.answer(link, ask, "words")
+        self.assertEqual(self.outcome(r), "sent")
+        self.assertEqual(len(self.bridged(sid)), 1)
+
+    def test_person_stop_is_not_a_release_even_with_an_old_mark(self):
+        sid = self.released()
+        self.declare(sid, "stop")
+        r = self.reply(sid)
+        self.assertEqual(r["taken"]["hold"], "app-stop")
+        self.assertNotIn("memory", r["taken"]["words"])
+
+    def test_rejoined_app_is_not_the_automatically_ended_thread(self):
+        sid, proc = self.live()
+        self.close(sid, proc)
+        self.reconcile()
+        self.assertTrue(sminos.threads_module().record_ended(sminos.threads_module().thread_of(sid)))
+        self.declare(sid, "fault")
+        self.reconcile()
+        self.assertTrue(self.is_member(sid))
+        before, _ = records.set_policy(sid, lambda access, shares: ("private", []))
+        r = self.reply(sid)
+        self.assertEqual(r["taken"]["hold"], "app-fault")
+        self.assertIsNone(r["thread"])
+        self.assertEqual(sminos.reply_end(r), "")
+        self.assertEqual(records.read(sid), before)
+
+    def test_the_declaration_must_still_be_for_the_joined_project_under_the_lock(self):
+        sid, proc = self.lane_b()
+        self.declare(sid, "ended")
+        self.end(proc)
+        self.reconcile()
+        r = self.reply(sid)
+        self.assertEqual(r["taken"]["hold"], "app")
+        real = words.delivery_lock
+
+        def lock(project, session):
+            self.declare(sid, "ended", "other")
+            return real(project, session)
+        line = self.line(sid)
+        with mock.patch.object(words, "delivery_lock", lock):
+            code, [v], err = self.act(line)
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertIsNone(words.read(line["key"]))
+
+    def test_a_declaration_does_not_undo_a_retirement(self):
+        sid, _ = self.live()
+        code, out = self.cli("retire", self.member(sid).alias)
+        self.assertEqual(code, 0, out)
+        records.set_controller(sid, "B")
+        self.declare(sid, "stop")
+        code, [v], err = self.act(self.line(sid))
+        self.assertEqual((code, v["verdict"]), (0, "refused"), err)
+        self.assertEqual(self.files(), [])
+
+
 # ------------------------------------------------------------ the acceptance
 
 

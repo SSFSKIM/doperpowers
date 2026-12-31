@@ -1522,7 +1522,11 @@ class Link:
         done = []
         try:
             try:
-                done = setters.complete(self.visibility_project, sessions)
+                # A snapshot is for a joined session. Reading the view to
+                # make it must not itself rejoin one awaiting this audience:
+                # that is the daemon's guarded append, not a second snapshot.
+                with sminos.no_reconcile():
+                    done = setters.complete(self.visibility_project, sessions)
             except setters.TransitionFailed as e:
                 done = e.done
                 raise
@@ -2565,6 +2569,19 @@ class Link:
                         # frame goes, and one sent before is withdrawn (`gone` below), until it reads again.
                         continue
                     current[sid] = frame
+        # A private app session automatically retired before MAWS declared it
+        # cannot rejoin without this revision's audience. Ask over RL10 alone:
+        # no presence, bridge launch or delivery row until it really joins.
+        release = sminos.release_module()
+        for sid, app in release.apps(fresh=True).items():
+            pid = app["project"]
+            if sid in seen or pid not in self.member_known or not self.visibility:
+                continue
+            row = (self.feed.rows.get(pid) or {}).get("recovering", {}).get(sid)
+            if row:
+                rec = release.recovery_record(self.member_known[pid], sid, row)
+                if rec and rec.get("access") == "private":
+                    current[sid] = member_frame(pid, feed_mod.member_of(row)._replace(record=rec), visibility=True)
         for sid, x, here in sminos.home_module().untaken():
             # It lives on another machine since its move, which the hub has not confirmed: until then it stays among
             # this machine's members as it left (X1), whatever the rows still say.

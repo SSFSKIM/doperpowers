@@ -20,7 +20,9 @@ by one counter, `gen`):
   always the whole project, so a later one subsumes an earlier one;
   `members` are the member layer's rows (sminos_members.Members.view:
   view_parts' rule, never a reconciliation), local ones only, without
-  their ages or record (wire_row);
+  their ages or record (wire_row). Optional `recovering` rows are hints
+  for RL10 alone, never members: a late app declaration can need the
+  endpoint's audience before the session may join again;
 - `touch {cls, path, project, kind}`: a fact the uplink's file-backed work
   reads (TOUCHED), a hint only: the uplink reads the file itself (N1, N2);
 - `synced {id}`: the answer to a consumer's `sync {id, project}`, after the
@@ -349,6 +351,17 @@ class Producer:
                     left = {sid: sminos._ts_epoch((view.info[sid].get("latest") or {}).get("ts"))
                             for sid in here if sid not in members and sid in view.info}
                     new = {"members": members, "here": here, "left": left}
+                    if left:
+                        apps = sminos.release_module().apps()
+                        for sid in left.keys() & apps.keys():
+                            r = view.info[sid]
+                            end, joined = r["latest"] or {}, r["joined"]
+                            if apps[sid]["project"] == pid and end.get("kind") == "retired" and \
+                                    end.get("reason") == "ended" and not end.get("by") and sminos.streams_here(project):
+                                new.setdefault("recovering", {})[sid] = {
+                                    "session": sid, "state": "stopped", "writer": end["writer"], "seq": end["seq"],
+                                    "alias": (r["renamed"] or joined).get("alias") or sid[:8],
+                                    "cwd": here[sid], "worktree": joined.get("worktree") or ""}
         with self.lock:
             old = self.rows.get(pid)
         if (old is None and new is None) or (old is not None and new is not None

@@ -11,12 +11,12 @@ handed over later, only on the machine's endpoint's word (sminos.deliver_reply).
 
 The plan resolves the line's session on this machine's records, each read strictly (G7), and refuses, as a kept
 verdict, a session no record and no row here knows, one on another machine, one whose thread has ended or has gone
-on in another session, one that is a member of no project, and one that is no thread, runs no process and is not
-released. Its intent is {"project", "session", "thread"}. The apply looks first for its own effect (K9): the
-reply's file under the key, `replies/` then synced again before it is answered for (G6), its verdict read from the
-file's `taken` (G8). Only a proven absence goes on: sminos_words.publish, which under the session's delivery lock
-makes the same checks as they stand then and holds the intent to them, then takes the number, looks and writes
-durably; then a nudge of the daemon. A read that cannot tell is no answer (sminos_doors.Unanswered), never a
+on in another session, one that is a member of no project, and one that is no thread, runs no process and is neither
+released nor a current MAWS app session. Its intent is {"project", "session", "thread"}. The apply looks first
+for its own effect (K9): the reply's file under the key, `replies/` then synced again before it is answered for
+(G6), its verdict read from the file's `taken` (G8). Only a proven absence goes on: under the session's delivery
+lock sminos_words.publish repeats the checks and holds the intent to them, then takes the number, looks and
+writes durably; then a nudge of the daemon. A read that cannot tell is no answer (sminos_doors.Unanswered), never a
 refusal; no read of the door's writes anything, and the door reads no welcome and chooses no audience. The verb is
 dispatched before the state root's migration (sminos.main), which reads and writes far more than the door does.
 """
@@ -31,7 +31,7 @@ import sminos
 doors = sminos.sibling_module("sminos_doors")
 
 DOOR = "words"
-SET = 1
+SET = 2
 ACTS = ("reply",)
 FIELDS = ("v", "key", "act", "session", "text", "press")
 ORDER = ("v", "key", "act", "verdict", "delivery", "hold", "reason", "words")
@@ -155,9 +155,15 @@ def resolve(sid):
     project = sminos.member_project_strictly(sid)
     alias = _alias(project, sid) if project is not None else ""
     label = _label(sid, alias or str((t or {}).get("alias") or ""))
-    if t is not None:
-        if threads.record_ended(t):
+    app = project is not None and sminos.release_module().app_hold(sid, project, fresh=True)
+    if threads.record_ended(t):
+        # release.rejoin recovers the app's membership, not the former terminal thread. Binding a reply to
+        # that thread would end it at once (reply_end). A retire, hand-off or pending transition still stands.
+        if not app or t["current"] != sid or t["opened"] != "human" or t.get("pending") or \
+                t["ended"].get("reason") != "ended":
             return ENDED % label
+        t = None
+    if t is not None:
         if t["current"] != sid:
             return GONE_ON % label
         if threads.reservation(t):
@@ -173,7 +179,7 @@ def resolve(sid):
             running = sminos.running_elsewhere(sid, None, whole=True)
         except OSError as e:
             raise sminos.PositionsUnread(str(e))
-        if running is None:
+        if running is None and not app:
             return NOT_RUN % label
     return project, t, alias
 

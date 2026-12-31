@@ -864,13 +864,23 @@ def hold_of(session, fresh=False):
         return Hold("move", (current_record(session, fresh) or {}).get("thread"))
     t = current_record(session, fresh)
     release = sminos.release_module()
+    app = release.app_hold(session, fresh=fresh)
+    if app == "app-stop":
+        return "" if release.answering(session, fresh) else Hold(app, (t or {}).get("thread"))
     if release.mark_of(session) is not None or release.holding(session) is not None \
             and (sminos.running_now if fresh else sminos.session_running)(session):
         # Released: held until a process's inbox answers for it, so nothing reaches a process starting up as
         # `recorded` (a session that is no thread keeps no mark to hold it owed through that). A lane A one (a
         # terminal's start) only while that process runs: one that ended before it answered is woken as any thread.
         return "" if release.answering(session, fresh) else Hold("lane", (t or {}).get("thread"))
-    if t is None or (sminos.running_now if fresh else sminos.session_running)(session):
+    if app:
+        return "" if release.answering(session, fresh) else Hold(app, (t or {}).get("thread"))
+    if (sminos.running_now if fresh else sminos.session_running)(session):
+        # A terminal takeover is no longer lane B but may still be starting.
+        if session in release.apps() and not release.answering(session, fresh):
+            return Hold("starting", (t or {}).get("thread"))
+        return ""
+    if t is None:
         return ""
     wake = sminos.wake_module()
     reason = wake.hold_reason(t, session) or ("" if wake.wake_due(t, session) else "failed")
