@@ -1,0 +1,21 @@
+{
+"test_claim": 12,
+"test_claims_review 1/3": 23,
+"test_claims_review 2/3": 19,
+"test_claims_review 3/3": 21,
+"test_config": 8,
+"test_create": 8,
+"test_fold": 2,
+"test_human": 16,
+"test_inputs_and_failures": 21,
+"test_lint": 5,
+"test_migrate 1/3": 34,
+"test_migrate 2/3": 11,
+"test_migrate 3/3": 18,
+"test_read": 9,
+"test_release": 10,
+"test_set_edge_close": 18,
+"test_settle": 38,
+"test_takeover": 8,
+"test_trust": 7
+}

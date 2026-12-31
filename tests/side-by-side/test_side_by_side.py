@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """scripts/side_by_side.py and unittest_part.py: nothing listed is left out of the shares, no test out of the parts, and
-a failure is one. And each share a gate names in .github/ci-kit.yml has its gate."""
+a failure is one. That each share has its gate is tests/ci-gates/."""
 import contextlib
 import io
 import os
@@ -92,13 +92,6 @@ class SideBySide(unittest.TestCase):
         side_by_side.retime(path, "".join("ci / x\tstep\t2027-01-01T00:00:00.0Z %s\n" % x for x in out.splitlines()))
         with open(path) as f:
             self.assertRegex(f.read(), r'(?s)"sh -c sleep 1\.2": 1.*"true": 0')
-
-    def test_each_share_of_the_sminos_suite_has_its_gate(self):
-        with open(os.path.join(ROOT, ".github", "ci-kit.yml")) as f:
-            parts = re.findall(r"SMINOS_PART=(\d)/(\d) ", f.read())
-        n = len(parts)
-        self.assertGreater(n, 0)
-        self.assertEqual(parts, [(str(k), str(n)) for k in range(1, n + 1)])
 
 
 if __name__ == "__main__":

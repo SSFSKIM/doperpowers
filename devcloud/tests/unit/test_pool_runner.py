@@ -478,7 +478,8 @@ class Jobs(standin.Case):
         c.until(lambda: record.locked(two) and c.now["open"], "the lock that is there now")
         change(lock=None)
         c.until(lambda: c.now.get("open"), "the machine to open without a lock")
-        self.assertEqual((record.locked(two), record.locked(m.home / "holder")), (False, False))
+        # The holder begins anew to find that there is nothing to hold (hold.py), and is `holder` once more until it has.
+        c.until(lambda: not record.locked(two) and not record.locked(m.home / "holder"), "the holder's end")
 
     def test_the_machine_is_kept_awake_by_a_file(self):
         c, file = self.c, self.base / "watched/dir/pool"
@@ -1469,12 +1470,12 @@ class Mac(unittest.TestCase):
 
 class Processes(unittest.TestCase):
     def test_a_mark_is_looked_for_in_the_environment_alone(self):
-        mark, script = "DEVCLOUD_ATTEMPT=test/1-1/", "import time; time.sleep(60)"
+        mark, script, since = "DEVCLOUD_ATTEMPT=test/1-1/", "import time; time.sleep(60)", time.time()
         quoting = standin.subprocess.Popen([standin.sys.executable, "-c", script, mark])
         marked = standin.subprocess.Popen([standin.sys.executable, "-c", script], start_new_session=True,
                                           env={**os.environ, "DEVCLOUD_ATTEMPT": "test/1-1/"})
         self.addCleanup(lambda: [(p.kill(), p.wait()) for p in (quoting, marked)])
-        family = procs.Family(mark, time.time())
+        family = procs.Family(mark, since)      # from before they start, as a job's: a start is known to the second or so
         end = time.monotonic() + 10
         while marked.pid not in (found := family.scan(again=True)) and time.monotonic() < end:
             time.sleep(0.05)

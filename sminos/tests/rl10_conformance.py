@@ -1306,9 +1306,15 @@ def closed(step):
 
 def check_restated(ci, si):
     """`restated` follows every line of its case's restatement on its
-    connection."""
+    connection. A session's member line restates it by naming it: one whose
+    bridge answers after `restated` is said again with its launch, and it is
+    that line the step matched."""
     conn, at = STEPS[(ci, si)]
-    later = [k for k, (n, i) in STEPS.items() if k[0] == ci and n == conn and i > at and k != (ci, si)]
+    frames = next(c for c in CONNS.values() if c.number == conn).frames
+    last = {f["session"]: f for f in frames[:at] if f.get("t") == "member"}
+    restated = {sid for sid, f in last.items() if not f.get("gone")}
+    later = [k for k, (n, i) in STEPS.items() if k[0] == ci and n == conn and i > at and k != (ci, si)
+             and not (frames[i].get("t") == "member" and frames[i]["session"] in restated)]
     if later:
         return False, "the case's restatement is before restated: not %r" % later
     return True, "the case's restatement is before restated"

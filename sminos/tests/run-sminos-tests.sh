@@ -416,10 +416,10 @@ held_mark() {   # <delivered record> <writer> <seq>: "<attempts> <whether seq is
 # its processors). A new file is a line in list_suites, anywhere. One that takes over a minute is
 # cut into parts there (`split`), or it holds up its whole share.
 SMINOS_PART="${SMINOS_PART:-all}"
-SECTIONS="fleet chat family host names daemon"
+SECTIONS="fleet views chat family host names daemon"
 section() { [ "$SMINOS_PART" = "$1" ]; }
 case "$SMINOS_PART" in
-  all | [1-9]/[1-9]) ;;
+  all | [1-9]*/[1-9]*) ;;
   *) if [[ "$SMINOS_PART" == *" "* || " $SECTIONS " != *" $SMINOS_PART "* ]]; then
        echo "SMINOS_PART is all, K/N, or one of: $SECTIONS" >&2; exit 2; fi ;;
 esac
@@ -777,7 +777,7 @@ list_suites() {
   suite "the threads status kept by daemon run: list --spawned's answer, served and today's, through a thread's life, written only when it moved, removed with its spawner, the tick withdrawing its mark (test_threads_status.py)" \
     python3 -B "$SCRIPT_DIR/test_threads_status.py"
   # M6: the thin CLI (sminos_thin, sminos_executor).
-  suite "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)" \
+  split 2 "the thin CLI: say, who, list and record served as today's, fresh against an older copy's write, no fallback after go, the caller's context, today's path when refused (test_thin.py)" \
     python3 -B "$SCRIPT_DIR/test_thin.py"
   # Ticket #911: derive's forks when the engine stalls.
   suite "derive's stalled forks: a timeout's reason from the engine's stream, three in a row pause derive --all, one probe an hour, an answer or a reset ends it (test_derive_pause.py)" \
@@ -2090,6 +2090,9 @@ assert_rc 0 "$RC" "remove exits 0"
 run "$SMINOS" list work --all
 assert_not_contains "$OUT" "scribe" "removed seat is gone"
 
+fi # fleet
+
+if section views; then
 # ---- 12b) the state word: one word per seat, from the session record ---------
 # A live seat's word comes from ~/.claude/sessions/<pid>.json plus one socket
 # connect; only a seat with no live peer asks `claude agents` (stopped when it
@@ -2483,6 +2486,8 @@ run "$SMINOS" tui --headless --width 120 --height 40
 assert_rc 0 "$RC" "fleet tui exits 0"
 assert_contains "$OUT" "sminos · fleet · " "the fleet header names the fleet"
 assert_contains "$OUT" "members · " "the focused project box is on screen even when its members fill the top of the viewport"
+mkdir -p "$TEST_ROOT/side"
+(cd "$TEST_ROOT/side" && python3 -B "$SCRIPT_DIR/seat_fixture.py" side helper >/dev/null)   # a second project on the screen
 run "$SMINOS" tui --headless --width 120 --height 160
 assert_contains "$OUT" "╭" "unfocused projects are rounded boxes"
 assert_equals "$(printf '%s\n' "$OUT" | sed -n 's/^--- focus: //p' | grep -c '/')" "0" "the default fleet focus is a project box"
@@ -2508,7 +2513,7 @@ assert_rc 2 "$RC" "tui without a terminal exits 2"
 assert_contains "$OUT" "sminos tui needs a terminal — for text use: sminos chart org" "and points at chart"
 cd "$WORK"
 
-fi # fleet
+fi # views
 
 if section chat; then
 

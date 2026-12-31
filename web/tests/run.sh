@@ -10,7 +10,10 @@ web="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "== the clipper's tests"
 # No dependency needs its install script: esbuild's only one (postinstall)
 # checks a platform binary that arrives as an optional dependency anyway.
-(cd "$web/clipper" && npm ci --ignore-scripts --no-audit --no-fund && npm test)
+# Two files at once, where `npm test` runs one: most of their time is waits (a
+# page that stalls), and more at once would slow the tests that time their work.
+(cd "$web/clipper" && npm ci --ignore-scripts --no-audit --no-fund && npm run typecheck \
+  && node --test --test-concurrency=2 'test/*.test.ts')
 
 echo "== the bundle matches its source"
 (cd "$web/clipper" && npm run build)

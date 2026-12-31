@@ -871,7 +871,10 @@ class Census(Owner):
             with open(self.run_path()) as f:
                 first = json.load(f)["pid"]
             self.assertTrue(wait_for(lambda: self.calls()), "the census asks")
-            self.pass_()
+            # This pass alone goes by a longer bound: a machine slow to start the census would have it past twice its
+            # own by now, and stopped by a reaper before it could answer.
+            with mock.patch.dict(os.environ, {"SMINOS_DEVCLOUD_TIMEOUT": "600"}):
+                self.pass_()
             with open(self.run_path()) as f:
                 self.assertEqual(json.load(f)["pid"], first, "no second census beside the first")
             self.census_done()

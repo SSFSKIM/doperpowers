@@ -42,72 +42,90 @@ gates:
       bash scripts/bump-version.sh --since "$CI_KIT_BASE" "$CI_KIT_HEAD"
     timeout: 5
 
-  # The sminos plugin's suite in nine shares of about the same time (about 2 min each on 2027-01-01), each running
+  # The sminos plugin's suite in twelve shares of about the same time (about 100 s each on 2027-01-01), each running
   # its suites side by side: run-sminos-tests.sh's list, cut by scripts/side_by_side.py. A new suite is a line in that
   # list and needs nothing here. When the shares grow long or uneven, --retime its seconds, or add a gate and count
-  # every K/N up; tests/side-by-side/ checks that each share has its gate.
+  # every K/N up; tests/ci-gates/ checks that each share has its gate.
   - name: sminos-1
-    run: SMINOS_PART=1/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=1/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: &sminos ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
   - name: sminos-2
-    run: SMINOS_PART=2/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=2/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
   - name: sminos-3
-    run: SMINOS_PART=3/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=3/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
   - name: sminos-4
-    run: SMINOS_PART=4/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=4/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
   - name: sminos-5
-    run: SMINOS_PART=5/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=5/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
   - name: sminos-6
-    run: SMINOS_PART=6/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=6/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
   - name: sminos-7
-    run: SMINOS_PART=7/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=7/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
   - name: sminos-8
-    run: SMINOS_PART=8/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=8/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
   - name: sminos-9
-    run: SMINOS_PART=9/9 bash sminos/tests/run-sminos-tests.sh
+    run: SMINOS_PART=9/12 bash sminos/tests/run-sminos-tests.sh
     timeout: 15
-    paths: ["sminos/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *sminos
 
-  # Cross-check between devcloud's `vm info` replies (devcloud/driver/info.py) and sminos's consumer
-  # (sminos/tests/test_vm_info.py); sminos_on.py was retired in Phase 3 in favor of hub/RL2 peer RPC.
+  - name: sminos-10
+    run: SMINOS_PART=10/12 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: *sminos
+
+  - name: sminos-11
+    run: SMINOS_PART=11/12 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: *sminos
+
+  - name: sminos-12
+    run: SMINOS_PART=12/12 bash sminos/tests/run-sminos-tests.sh
+    timeout: 15
+    paths: *sminos
+
+  # Where the two plugins meet, run on a change of either's side: devcloud's `vm info` replies (devcloud/driver/info.py)
+  # as sminos reads them, and sminos's `who --thread` as devcloud's driver asks it (the one unit test that runs this
+  # tree's sminos CLI).
   - name: sminos-on-devcloud
-    run: python3 -B sminos/tests/test_vm_info.py
+    run: |
+      python3 -B sminos/tests/test_vm_info.py
+      cd devcloud/tests/unit && python3 -B -m unittest test_driver_owner
     timeout: 5
-    paths: ["devcloud/driver/**"]
+    paths: ["devcloud/driver/**", "devcloud/tests/unit/test_driver_owner.py", "sminos/skills/sminos/scripts/**", "sminos/tests/test_vm_info.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
   # The idle uplink's cost on a machine of the owner's MacBook's shape, judged by its calls a second under a profiler
-  # (bench_scale.py's idle gate): a count holds on a loaded runner, where a CPU share does not. About 3 minutes.
+  # (bench_scale.py's idle gate): a count holds on a loaded runner, where a CPU share does not.
   - name: sminos-idle
-    run: python3 -B sminos/tests/bench_scale.py run sminos/skills/sminos/scripts --preset macbook --words 0 --working 30 --warmup 60 --seconds 10 --pycalls 60 --idle-gate
+    run: python3 -B sminos/tests/bench_scale.py run sminos/skills/sminos/scripts --preset macbook --words 0 --working 30 --warmup 30 --seconds 10 --pycalls 30 --idle-gate
     timeout: 10
     paths: ["sminos/**", ".github/ci-kit.yml"]
 
-  # The sminos plugin's mods (the bridge, the ask, the address), installed as the mods gate is. Then the question
-  # sheet's C1 stub (tests/output-styles/question_sheet.py): test-sheet-step.sh, above, holds its schema to the
-  # module's, and test-question-sheet-logic.py its entry rules and the evals' logic, against a fake client built of
+  # The sminos plugin's mods (the bridge, the ask, the address), installed as the mods gate is. And the question
+  # sheet's C1 stub (tests/output-styles/question_sheet.py): test-sheet-step.sh, among the mods', holds its schema to
+  # the module's, and test-question-sheet-logic.py its entry rules and the evals' logic, against a fake client built of
   # the Anthropic SDK's types (no model call).
   - name: sminos-mods
     run: |
@@ -115,20 +133,26 @@ gates:
         timeout 300 npm i -g @anthropic-ai/claude-code bun && break
         [ "$i" = 3 ] && exit 1; sleep 10
       done
-      bash sminos/tests/mods/run.sh
       python3 -m pip install -q --user --break-system-packages anthropic==0.92.0
       python3 tests/output-styles/test-question-sheet-logic.py
+      bash sminos/tests/mods/run.sh
     timeout: 15
     paths: ["sminos/**", "tests/output-styles/question_sheet*.py", "tests/output-styles/question-sheet*.py",
             "tests/output-styles/question-sheet/**", "tests/output-styles/mid_turn.py",
             "tests/output-styles/test-question-sheet-logic.py", "to-human/hooks/mods/message.tsx",
-            "output-styles/to-human.md", ".github/ci-kit.yml", ".github/workflows/**"]
+            "output-styles/to-human.md", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  # The task plugin: its CLI against a stand-in gh and sminos (task/tests/standin/), no network.
-  - name: task
-    run: bash task/tests/run.sh
+  # The task plugin: its CLI against a stand-in gh and sminos (task/tests/standin/), no network. In two shares, as the
+  # sminos suite is.
+  - name: task-1
+    run: TASK_PART=1/2 bash task/tests/run.sh
     timeout: 10
-    paths: ["task/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: &task ["task/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+
+  - name: task-2
+    run: TASK_PART=2/2 bash task/tests/run.sh
+    timeout: 10
+    paths: *task
 
   - name: claude-code
     # The hermetic tier of tests/claude-code; the rest of run-skill-tests.sh's
@@ -214,23 +238,16 @@ gates:
     timeout: 10
     paths: [".claude-plugin/**", "hooks/**", "tests/mods/**", "sminos/.claude-plugin/**", "sminos/hooks/**", "sminos/types/**", "sminos/tests/mods/**", "to-human/.claude-plugin/**", "to-human/hooks/**", "to-human/types/**", "to-human/tests/mods/**", "devcloud/.claude-plugin/**", "devcloud/hooks/**", "devcloud/types/**", "devcloud/tests/mods/**", "web/.claude-plugin/**", "web/hooks/**", "web/tests/mods/**", "antigravity/.claude-plugin/**", "antigravity/hooks/**", "antigravity/types/**", "antigravity/tests/mods/**", ".github/ci-kit.yml", ".github/workflows/**"]
 
-  # The devcloud host in five parts, run side by side (DEVCLOUD_PART in
-  # devcloud/tests/run.sh): the unit tests in two shares, and the
-  # integration cases in three parts (devcloud/tests/integration.py's PARTS),
-  # each building the image itself on its own runner (gates hand nothing on).
-  # bun runs the guard's detector: in the unit tests and the image scan.
-  # devenv/: the integration tests set up this checkout's own devenv/ on the image.
-  # sminos's scripts for the unit tests too: test_driver_owner.py runs this tree's sminos CLI for `who --thread`, so a
-  # change of its shape shows on the pull request that makes it.
+  # devcloud's unit tests in four shares (devcloud/tests/run.sh), as the sminos suite is. bun runs the guard's detector.
   - name: devcloud-unit-1
     run: |
       for i in 1 2 3; do
         timeout 300 npm i -g bun && break
         [ "$i" = 3 ] && exit 1; sleep 10
       done
-      DEVCLOUD_PART=unit-1 bash devcloud/tests/run.sh
+      DEVCLOUD_PART=unit-1/4 bash devcloud/tests/run.sh
     timeout: 15
-    paths: ["devcloud/**", "devenv/**", "sminos/skills/sminos/scripts/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: &devcloud-unit ["devcloud/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
 
   - name: devcloud-unit-2
     run: |
@@ -238,10 +255,37 @@ gates:
         timeout 300 npm i -g bun && break
         [ "$i" = 3 ] && exit 1; sleep 10
       done
-      DEVCLOUD_PART=unit-2 bash devcloud/tests/run.sh
+      DEVCLOUD_PART=unit-2/4 bash devcloud/tests/run.sh
     timeout: 15
-    paths: ["devcloud/**", "devenv/**", "sminos/skills/sminos/scripts/**", "scripts/*.py", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *devcloud-unit
 
+  - name: devcloud-unit-3
+    run: |
+      for i in 1 2 3; do
+        timeout 300 npm i -g bun && break
+        [ "$i" = 3 ] && exit 1; sleep 10
+      done
+      DEVCLOUD_PART=unit-3/4 bash devcloud/tests/run.sh
+    timeout: 15
+    paths: *devcloud-unit
+
+  - name: devcloud-unit-4
+    run: |
+      for i in 1 2 3; do
+        timeout 300 npm i -g bun && break
+        [ "$i" = 3 ] && exit 1; sleep 10
+      done
+      DEVCLOUD_PART=unit-4/4 bash devcloud/tests/run.sh
+    timeout: 15
+    paths: *devcloud-unit
+
+  # The devcloud host's integration cases in three parts (devcloud/tests/integration.py's PARTS), each building the
+  # image itself on its own runner (gates hand nothing on). bun runs the image scan's detector. devenv/: they set up this
+  # checkout's own devenv/ on the image.
+  # Their paths are what the image and the cases read, not the whole plugin: the pool, the skills and the unit tests are
+  # not among them, and most changes of devcloud are to those. plugin.json is read (one case installs the plugin) and yet
+  # left out, since every shipped change moves its version. tests/ci-gates/ holds the list to the plugin's directories: a
+  # new one is put here or named there as not read. The weekly run (workflows/ci.yml) runs all three whatever changed.
   - name: devcloud-image
     build_cache: gha
     run: |
@@ -251,19 +295,31 @@ gates:
       done
       DEVCLOUD_PART=image bash devcloud/tests/run.sh
     timeout: 30
-    paths: ["devcloud/**", "devenv/**", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: &devcloud-host
+      - "devcloud/boot/**"
+      - "devcloud/driver/**"
+      - "devcloud/hooks/**"
+      - "devcloud/image/**"
+      - "devcloud/tests/fixtures/**"
+      - "devcloud/tests/check_image.py"
+      - "devcloud/tests/integration.py"
+      - "devcloud/tests/run.sh"
+      - "devcloud/tests/scan-secrets.ts"
+      - "devenv/**"
+      - ".github/ci-kit.yml"
+      - ".github/workflows/**"
 
   - name: devcloud-host
     build_cache: gha
     run: DEVCLOUD_PART=host bash devcloud/tests/run.sh
     timeout: 30
-    paths: ["devcloud/**", "devenv/**", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *devcloud-host
 
   - name: devcloud-systemd
     build_cache: gha
     run: DEVCLOUD_PART=systemd bash devcloud/tests/run.sh
     timeout: 30
-    paths: ["devcloud/**", "devenv/**", ".github/ci-kit.yml", ".github/workflows/**"]
+    paths: *devcloud-host
 
   - name: triaging-feedback
     run: cd application-agents/triaging-feedback && npm ci && npm test
@@ -282,7 +338,7 @@ gates:
     # Fast checks of the repo as a whole: the lint script's own test, doc
     # cross-references, the version bump (per plugin), the review engine, the
     # Codex manifests and the Claude marketplace's plugins, the runner that
-    # shares suites out over gates.
+    # shares suites out over gates, and what this file promises of the gates.
     run: |
       bash tests/shell-lint/test-lint-shell.sh
       bash tests/skill-links/test-cross-doc-refs.sh
@@ -291,4 +347,5 @@ gates:
       bash tests/codex/test-marketplace-manifest.sh
       python3 tests/codex/test-native-agents.py
       python3 tests/side-by-side/test_side_by_side.py
+      python3 tests/ci-gates/test_ci_gates.py
     timeout: 10

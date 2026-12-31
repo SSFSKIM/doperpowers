@@ -13,7 +13,8 @@ A suite mostly waits, so as many run at once as there are processors (--jobs): m
 hold a real deadline. The longest start first. --shard K/N runs the K-th of N shares, cut to take about the same time;
 every suite is in exactly one. How long each takes is read from --seconds, a JSON object by the suite's key (its
 command without the interpreter or directories). A key it lacks counts as UNKNOWN: a wrong figure costs balance, never
-a test. --retime writes that file from the logs of one whole run, whose lines carry each suite's key and seconds:
+a test. --retime writes that file from the logs of a whole run, whose lines carry each suite's key and seconds; of
+several runs' together, which is better, since one runner is faster than another, the middle of each suite's:
 
     gh run view <run> --log | grep 'ci / sminos-' | scripts/side_by_side.py --retime sminos/tests/suite-seconds.json
 
@@ -27,6 +28,7 @@ import re
 import shlex
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -121,11 +123,13 @@ def run(suites, jobs, root, env, mkdir):
 
 
 def retime(path, log):
-    found = re.findall(r"  (?:ok  |FAIL) ([\d.]+) s  (.+?): ", log)
-    if not found:
+    took = {}
+    for s, k in re.findall(r"  (?:ok  |FAIL) ([\d.]+) s  (.+?): ", log):
+        took.setdefault(k, []).append(float(s))
+    if not took:
         raise SystemExit("side_by_side: no suite's line in what was read")
     with open(path, "w") as f:
-        json.dump({k: round(float(s)) for s, k in found}, f, indent=0, sort_keys=True)
+        json.dump({k: round(statistics.median(s)) for k, s in took.items()}, f, indent=0, sort_keys=True)
         f.write("\n")
 
 
