@@ -307,9 +307,10 @@ class Jobs(standin.Case):
         if not self.systemd:
             self.skipTest("only a control group's bound can be moved")
         self.machine()
-        grows = "python3 -c 'import time; held = []\nfor _ in range(40): held.append(bytearray(10 << 20)); time.sleep(.2)'"
-        # Held at its most for a while: it is measured less often where measuring is slow (Supervisor.watch).
-        grows = grows[:-1] + "\ntime.sleep(4)'"
+        # Near its claim for a while, so that it is seen there and its bound moved, then beyond it, and there for a while: it is
+        # measured less often where measuring is slow (Supervisor.watch).
+        grows = ("python3 -c 'import time; held = []\ntake = lambda n: held.extend(bytearray(10 << 20) for _ in range(n))\n"
+                 "take(17); time.sleep(5); take(23); time.sleep(4)'")
         end = self.run_job(1, grows, self.c.state({"a": "1"}), needs={"gb": 0.25})["end"]
         self.assertEqual((end["exit"], end["peak_gb"] > 0.35), (0, True), end)
 
