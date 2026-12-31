@@ -1222,6 +1222,37 @@ describe('rows', () => {
     expect((await result.findAll({ type: 'Box' })).some((box) => box.props.marginTop === 1 && box.text === '‹ fold to report')).toBe(true)
   })
 
+  test('a live group draws its fold again once the call its pill named is done', async ($, on) => {
+    mock.env(on, {})
+    mock.store(on)
+    on('ui.render', (_, e) => ({ type: 'Text', children: [String((e.props as { text?: string; hint?: string }).text ?? (e.props as { hint?: string }).hint ?? e.component)] }))
+    await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'AssistantMessage', requestId: 'm1', props: { text: '<message>Checking.</message>', isFirstOfReply: true } })
+    const live = (...running: string[]) => ({
+      calls: ['b1', 'b2'].map((id) => ({ tool_use_id: id, tool: 'Bash', input: {}, isRunning: running.includes(id), isErrored: false, isInterrupted: false })),
+      isExpanded: false, isActive: true,
+    })
+    const pillOf = (id: string) => ({ tool_use_id: id, kind: 'background_hint', hint: '(ctrl+b to run in background)' })
+    const hasFold = async (row: { find: (query: { type: 'Button'; text: string }) => Promise<unknown> }) =>
+      (await row.find({ type: 'Button', text: 'fold to report' })) !== undefined
+    const group = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'ToolGroup', requestId: 'g1', props: live('b1', 'b2') } as never)
+    await group.press({ key: 'to-human-toggle' })
+    expect(await hasFold(group)).toBe(true)
+
+    const pill = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'ToolProgress', requestId: 'b1', props: pillOf('b1') } as never)
+    await group.redraw(live('b1', 'b2') as never)
+    expect([await hasFold(group), await hasFold(pill)]).toEqual([false, true])
+
+    // The pill moves on to the next call still running, and leaves with it.
+    await pill.redraw(pillOf('b2') as never)
+    await group.redraw(live('b2') as never)
+    expect([await hasFold(group), await hasFold(pill)]).toEqual([false, true])
+    await pill.unmount()
+    await group.redraw(live() as never)
+    expect(await hasFold(group)).toBe(true)
+    await group.press({ key: 'to-human-toggle' })
+    expect(await group.find({ type: 'Button', text: 'working record' })).toBeDefined()
+  })
+
   test('an expanded group draws its fold under its last call alone, whichever of its calls the pill names', async ($, on) => {
     mock.env(on, {})
     mock.store(on)

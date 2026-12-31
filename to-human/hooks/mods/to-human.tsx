@@ -2728,11 +2728,13 @@ export function registerToHuman(on: On) {
   // it was cut, so it reads what its call's row said.
   const unsent = new Set<string>()
 
-  // The rows the engine's pill has drawn under, by the view's id for the row
-  // (a group's, for a call in one): while the row is live, the pill draws
-  // the run's end beneath itself, and a pill that first draws asks the row
-  // to draw again without it. An expanded group's last call draws its end.
-  const pills = new Set<string>()
+  // The call the engine's pill last named, by the view's id for the row it
+  // draws under (a group's, for a call in one): while that call runs, the
+  // pill draws the run's end beneath itself, and a pill that names another
+  // asks the row to draw again without it. The pill goes with its call and
+  // nothing says so, while a group stays live for the calls after it: the
+  // group draws the end again. An expanded group's last call draws its end.
+  const pills = new Map<string, string>()
 
   /**
    * Takes `call` out of whichever group held it; when that empties the group
@@ -3110,7 +3112,7 @@ export function registerToHuman(on: On) {
   // inline and is whole: it stands in the group's run, and the group's last
   // call draws the run's end where the group would, live or not: its calls
   // finish in any order, and the pill names the first one running. A
-  // standalone call still running, and a collapsed group still live, under
+  // standalone call still running, and a collapsed group whose call is, under
   // the engine's pill (`ctrl+b to run in background`) leave the run's end to
   // the pill, which draws it beneath itself: drawn by the row, the end would
   // stand between the row and its pill.
@@ -3287,7 +3289,8 @@ export function registerToHuman(on: On) {
       const { Box } = $.ui.resolve(e)
       return <Box />
     }
-    return isFolding() ? recordRow($, e, next, view, { id, closes: !e.props.isExpanded && !(e.props.isActive && pills.has(id)) }) : next(e)
+    const isUnderPill = e.props.isActive && e.props.calls.some((call) => call.isRunning && call.tool_use_id === pills.get(id))
+    return isFolding() ? recordRow($, e, next, view, { id, closes: !e.props.isExpanded && !isUnderPill }) : next(e)
   })
 
   on('ui.render', { component: 'ToolProgress' }, async ($, e, next) => {
@@ -3297,8 +3300,8 @@ export function registerToHuman(on: On) {
     if (drawsApart(view, e.props.tool_use_id, 'ToolProgress', e.props.hint) || drawsApart(view, id, 'ToolProgress', e.props.hint) || expanded.has(id)) {
       return next(e)
     }
-    if (!pills.has(id)) {
-      pills.add(id)
+    if (pills.get(id) !== e.props.tool_use_id) {
+      pills.set(id, e.props.tool_use_id)
       if (isFolding()) {
         $.ui.invalidate('ui.render')
       }
