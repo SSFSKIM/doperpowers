@@ -56,7 +56,7 @@ class Fleet:
     """Mixed into Store: `_tx`, `_run`, `_one`, `_plan` and the job's side are there."""
 
     accounts = frozenset()      # those whose secrets are here
-    providers = {}              # account -> whose cloud it is
+    providers = {}              # account -> whose cloud it is, and which bill's there
     rates = {}                  # kind -> {place: what an hour of it costs there}, of those whose price is known
     planned = None              # the planner's last question: (now, jobs, machines)
 

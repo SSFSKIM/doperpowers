@@ -338,6 +338,8 @@ The coordinator keeps accounts with their secrets in `clouds.json` (0600, beside
     tailnet_secret = "<Secret Manager id>"       # the OAuth client that may only add workers
     [[account]]
     name = "a"; provider = "gce" | "hetzner"; secret = "<Secret Manager id>"; vars = {}
+                                                 # vars.billing = "<any word>": paid by another bill than the cloud's other accounts. When a cloud refuses
+                                                 # a start because nobody pays, none of that bill's machines is let go when idle: it couldn't come back
     [[kind]]
     name = "big"; account = "a"; type = "<the cloud's>"; places = ["zone", …]; spot = true     # each place on Spot, then each on demand; "only": never on demand. The cheapest place first, else in this order
     cores = 48; gb = 188; gpus = [{name, gb}]    # until a machine of the kind has said it itself

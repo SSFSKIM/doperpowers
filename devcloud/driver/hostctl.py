@@ -179,8 +179,9 @@ def macs_key(ctx, host, word):
 
 
 def no_way_to(ctx, host, name):
-    """Why `ssh <name>`, as a session on the host says it, does not get there; "" when it does."""
-    command = f"ssh -o BatchMode=yes -o ConnectTimeout=10 {shlex.quote(name)} true"
+    """Why `ssh <name>`, as a session on the host says it, does not get there; "" when it does. By a connection of its own: one that
+    another ssh there keeps open (devcloudlib/macs.py) would answer for a key that the Mac no longer takes."""
+    command = f"ssh -o BatchMode=yes -o ConnectTimeout=10 -o ControlPath=none {shlex.quote(name)} true"
     result = ctx.remote.run(host.name, host.alias, command, user=ctx.user(), timeout=60)
     return "" if result.code == 0 else ((result.err or result.out).strip().splitlines() or [f"exit {result.code}"])[-1]
 

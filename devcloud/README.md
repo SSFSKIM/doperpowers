@@ -539,7 +539,9 @@ next command (0.3 s in place of 1.7), makes `/private/tmp`, macOS's name for `/t
 link to it, and has TCP send with BBR, which the way to a Mac at home needs. Step 10 gives `CLAUDE_CODE_SHELL` this host's path where the
 settings name a path only the Macs have. A changed `macs.toml` reaches a host
 as any other profile change does. The Macs admit the key by the driver's hand
-("The hosts' key on the Macs", below).
+("The hosts' key on the Macs", below). Taking the key's line off a Mac stops new
+connections; one that is open lasts until it was unused for ten minutes, or its
+host is gone.
 
 **What a session hears of its machine.** A host has the home path and the
 `CLAUDE.md` of the person's Mac, so a session there, most of all one moved from

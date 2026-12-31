@@ -74,9 +74,10 @@ class Fleet(Pool):
         self.store.planner = plan
         self.store.url = "http://coordinator:8733"
 
-    def manage(self, **kind):
+    def manage(self, vars={}, **kind):
         self.clouds = Clouds(self.store, lambda *a: self.cloud, lambda secret: "tskey-once", clock=lambda: self.now)
-        self.clouds.set(dict(ssh_keys=["ssh-ed25519 KEY"], tailnet="s", accounts=[dict(name="a", provider="p", secret="hidden")], kinds=[KIND | kind]))
+        self.clouds.set(dict(ssh_keys=["ssh-ed25519 KEY"], tailnet="s", accounts=[dict(name="a", provider="p", secret="hidden", vars=vars)],
+                             kinds=[KIND | kind]))
 
     def go(self, seconds=5, *attempts, **fields):
         """Time passes in steps of five seconds; the machine there is reports, unless it is off."""
@@ -329,6 +330,20 @@ class Life(Fleet):
         self.go(10, ended(g))
         self.go(1200)
         self.assertEqual((self.machine()["power"]["is"], self.store._one("SELECT at>? later FROM unpaid", self.now)["later"]), ("on", 1))
+
+    def test_an_account_with_a_bill_of_its_own_is_not_held_with_the_clouds_others(self):
+        self.manage(vars=dict(billing="other"))
+        self.store._run("INSERT INTO unpaid VALUES('p',?)", self.now + 9e5)
+        name, g = self.brought_up()
+        self.go(10, ended(g))
+        self.go(620)
+        self.go(5, leaving=dict(change=self.wait(name)["leave"]["change"], ok=True, kept_until=None))
+        self.go(60)
+        self.assertEqual(self.machine()["power"]["is"], "off")
+        self.cloud.start = mock.Mock(side_effect=No("unpaid", "no billing"))
+        self.submit(needs=dict(cores=1, gb=1), on=name)
+        self.go(30)
+        self.assertEqual([r["cloud"] for r in self.store._run("SELECT cloud FROM unpaid ORDER BY cloud")], ["p", "p/other"])
 
     def test_somebody_connected_or_work_from_outside_keeps_it(self):
         name, g = self.brought_up()
