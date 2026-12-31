@@ -5298,10 +5298,11 @@ class UplinkOnRl10(unittest.TestCase):
             plane.sminos.forget_caches()
         cls.addClassCleanup(restore)
         os.environ.pop("SMINOS_RL10", None)
+        # Made before they are named: a thread an earlier class left may write under the home named now.
+        os.makedirs(os.path.join(cls.base, "h", ".claude", "sessions"))
+        os.makedirs(os.path.join(cls.base, "s", "daemon"), mode=0o700)
         os.environ.update(HOME=os.path.join(cls.base, "h"), SMINOS_HOME=os.path.join(cls.base, "s"),
                           MAWS_USER_DATA=os.path.join(cls.base, "m"))
-        os.makedirs(os.path.join(os.environ["HOME"], ".claude", "sessions"))
-        os.makedirs(os.path.join(os.environ["SMINOS_HOME"], "daemon"), mode=0o700)
         plane.sminos.forget_caches()
 
         def reap():   # a setup that failed runs no tearDownClass: its uplink and holders end here
