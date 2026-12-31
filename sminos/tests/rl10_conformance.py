@@ -1311,7 +1311,8 @@ def check_restated(ci, si):
     that line the step matched."""
     conn, at = STEPS[(ci, si)]
     frames = next(c for c in CONNS.values() if c.number == conn).frames
-    restated = {f["session"] for f in frames[:at] if f.get("t") == "member"}
+    last = {f["session"]: f for f in frames[:at] if f.get("t") == "member"}
+    restated = {sid for sid, f in last.items() if not f.get("gone")}
     later = [k for k, (n, i) in STEPS.items() if k[0] == ci and n == conn and i > at and k != (ci, si)
              and not (frames[i].get("t") == "member" and frames[i]["session"] in restated)]
     if later:

@@ -1308,6 +1308,8 @@ class ChecksOnRl10(unittest.TestCase):
                 self.assertIsNotNone(self.r.next_due(), "and is looked at again")
                 if gap:
                     self.clock[0] += rpcs.RECONCILE_EVERY
+                    path = bridgemod.kept_path(self.bridged.sid)   # the file keeps a number of answers: by now not this one
+                    sminos.write_json(path, {**bridgemod.load_kept(self.bridged.sid), "rpcs": {}})
                     self.assertEqual([m["body"]["phase"] for m in self.op_messages()], ["end"], "the stream brought none")
                 else:
                     self.assertTrue(wait_for(lambda: len(self.op_messages(reqs)) >= 2))
@@ -1315,6 +1317,20 @@ class ChecksOnRl10(unittest.TestCase):
                     self.clock[0] += rpcs.RECONCILE_EVERY
                     self.assertEqual(len(self.op_messages()), 2, "sent once")
                 reqs.close()
+
+    def test_l_an_end_read_before_the_answer_is_taken_leaves_nothing_on_the_claim(self):
+        """A run can end before the worker that asked for it has said its id:
+        the claim is let go then, or a restart sends the end again."""
+        reqs = self.following()
+        with mock.patch.object(self.r, "take", lambda: None):   # the worker's word, late
+            asked = self.send("command", {"session": self.bridged.sid, "name": "rename", "args": "fast"})
+            self.assertTrue(wait_for(lambda: "op_id" in self.ledger().get(rpcs.op_of(asked), {})), "kept on the claim")
+            self.assertTrue(wait_for(lambda: reqs.take() or len(reqs.ops) >= 2))
+            self.r.ops(reqs.take_ops())
+        self.assertEqual(self.outcome(asked)["state"], "done")
+        self.assertEqual([m["body"]["phase"] for m in self.op_messages()], ["start", "end"])
+        self.assertEqual(self.r.op_ids, {})
+        self.assertNotIn("op_id", self.ledger()[rpcs.op_of(asked)])
 
     def claimed_before_a_stop(self):
         """A rename the bridge answered, its claim as a stop between the

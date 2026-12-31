@@ -290,6 +290,7 @@ BINDING = ("member", "device", "peer", "fingerprint", "target")   # who sent an 
 CONFLICTING = ("member", "peer", "fingerprint")   # a copy differing from its op in one of these is another operation
 UNFENCED = ("resume", "retire", "stop")   # run outside the bridge's launch fence: refused a remote context (O10 §G)
 RELOAD = "reload-plugins"
+OP_FIELDS = ("op_id", "op_name", "op_args", "op_child")   # what a claim keeps of a command until its run's end
 RECONCILE_EVERY = 1.0     # how often claims left by a stop are looked at again
 RECOVER_AFTER = 0.5       # s: an end its bridge kept is left to the bridge's stream this long (recover_ops)
 SPAWNER_WAIT_S = 15.0
@@ -1528,6 +1529,10 @@ class Rpcs:
                 self.compact_ids[cid] = (pid, sid, nonce, self.clock())
             elif kind == "op":
                 oid, pid, sid, nonce, name, text, child, op = data
+                if (sid, oid) in self.ops_ended:
+                    # Its end came before this word of its answer: kept on, a restart would send that end again.
+                    self.forget(nonce, OP_FIELDS, op)
+                    continue
                 self.op_ids[oid] = {"project": pid, "session": sid, "nonce": nonce, "at": self.clock(), "name": name,
                                     "args": text, "child": child, "op": op, "streamed": True}
 
@@ -1633,7 +1638,7 @@ class Rpcs:
         self.owe(held["project"] if held else pid, held["session"] if held else sid, "op", body)
         if e.get("phase") == "end":
             if self.op_ids.pop(oid, None) is not None:
-                self.forget(nonce, ("op_id", "op_name", "op_args", "op_child"), OP_OF[e["type"]])
+                self.forget(nonce, OP_FIELDS, OP_OF[e["type"]])
             self.ops_ended[key] = None
             while len(self.ops_ended) > OPS_ENDED_KEPT:
                 self.ops_ended.popitem(last=False)
@@ -1688,15 +1693,19 @@ class Rpcs:
         daemon saw answered (`streamed`) has its end on the bridge's stream
         too, behind its start, and the file can be read before the stream's
         reader gets there: sent from the file at once, the end would shut the
-        start out (ops_ended). So its end waits RECOVER_AFTER for the stream."""
+        start out (ops_ended). So its end, taken now, waits RECOVER_AFTER for
+        the stream. A reload's does not: its effect or its bound could end it
+        meanwhile, with less than the bridge said."""
         now = self.clock()
         self.ends_waiting = False
         for oid, op in list(self.op_ids.items()):
             if not op["session"] or op["nonce"] is None:
                 continue
-            end = ((bridge.load_kept(op["session"]).get("rpcs") or {}).get(op["nonce"]) or {}).get("end")
+            seen, end = op.get("kept") or (
+                now, ((bridge.load_kept(op["session"]).get("rpcs") or {}).get(op["nonce"]) or {}).get("end"))
             if isinstance(end, dict) and end.get("id") == oid and end.get("phase") == "end":
-                if op.get("streamed") and now - op.setdefault("kept", now) < RECOVER_AFTER:
+                if op.get("streamed") and op["name"] != RELOAD and now - seen < RECOVER_AFTER:
+                    op["kept"] = seen, end
                     self.ends_waiting = True   # looked at again next_reconcile (next_due)
                     continue
                 self.op_event(op["session"], op["project"], {**end, "type": EVENT_OF[op["op"]], "rpc": op["nonce"]})
