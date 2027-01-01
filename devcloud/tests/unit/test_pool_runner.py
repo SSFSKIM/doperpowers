@@ -1409,16 +1409,18 @@ class Cards(unittest.TestCase):
       <product_name>NVIDIA L4</product_name><fb_memory_usage><total>23034 MiB</total><reserved>300 MiB</reserved><used>5210 MiB</used>
       <free>17500 MiB</free></fb_memory_usage><utilization><gpu_util>37 %</gpu_util><memory_util>2 %</memory_util></utilization>
       <processes><process_info><gpu_instance_id>N/A</gpu_instance_id><pid>4242</pid><type>C</type><process_name>x</process_name>
-      <used_memory>2048 MiB</used_memory></process_info><process_info><pid>4242</pid><type>G</type><used_memory>1024 MiB</used_memory>
+      <used_memory>2048 MiB</used_memory></process_info><process_info><pid>4242</pid><type>C+G</type><used_memory>2048 MiB</used_memory>
       </process_info><process_info><pid>7</pid><type>G</type><used_memory>N/A</used_memory></process_info></processes></gpu></nvidia_smi_log>"""
 
     def test_what_nvidia_smi_says(self):
         self.assertEqual(gpu.parse_cards(self.XML), [{"index": 0, "name": "NVIDIA L4", "gb": 22.5, "used_gb": 5.09, "use": 0.37,
-                                                      "programs": {4242: 3.0, 7: 0.0}}])
+                                                      "programs": {4242: 2.0, 7: 0.0}}])
         self.assertEqual(gpu.parse_shares("# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    command \n"
                                           "# Idx           #    C/G      %      %      %      %      %      %    name \n"
                                           "    0       4242     C     35      3      -      -      -      -    python3        \n"
-                                          "    0          -     -      -      -      -      -      -      -    -              \n"), {4242: 0.35})
+                                          "    0       4242   C+G     35      3      -      -      -      -    python3        \n"
+                                          "    1       4242     C     20      3      -      -      -      -    python3        \n"
+                                          "    0          -     -      -      -      -      -      -      -    -              \n"), {4242: 0.55})
 
     def test_faults(self):
         self.assertEqual(gpu.fault("[  9.1] NVRM: Xid (PCI:0000:00:04): 31, pid=4242, name=x, Ch 00000008, intr 00000000. MMU Fault")[:2], (31, 4242))

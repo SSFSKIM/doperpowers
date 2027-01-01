@@ -50,8 +50,8 @@ def parse_cards(text):
         programs = {}
         for p in card.iter("process_info"):          # compute and graphics alike
             pid = p.findtext("pid", "")
-            if pid.isdigit():
-                programs[int(pid)] = programs.get(int(pid), 0.0) + _number(p.findtext("used_memory")) / 1024
+            if pid.isdigit():       # one that does both has two rows with newer drivers (620), each with all that it uses
+                programs[int(pid)] = max(programs.get(int(pid), 0.0), _number(p.findtext("used_memory")) / 1024)
         memory = card.find("fb_memory_usage")
         found.append({"index": index, "name": card.findtext("product_name", "?"),
                       "gb": round(_number(memory.findtext("total")) / 1024, 1) if memory is not None else 0.0,
@@ -79,9 +79,13 @@ def parse_shares(text):
             names = names or words
         elif names and "pid" in names and "sm" in names and len(words) >= len(names) - 1:
             pid, use = words[names.index("pid")], words[names.index("sm")]
-            if pid.isdigit() and use.isdigit():
-                found[int(pid)] = found.get(int(pid), 0.0) + int(use) / 100
-    return found
+            if pid.isdigit() and use.isdigit():     # a program's two rows on one card tell the same; on two cards it uses both
+                row = int(pid), words[0]
+                found[row] = max(found.get(row, 0.0), int(use) / 100)
+    total = {}
+    for (pid, _), use in found.items():
+        total[pid] = total.get(pid, 0.0) + use
+    return total
 
 
 # --- a Mac ---
