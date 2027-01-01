@@ -160,6 +160,18 @@ export const SUBAGENT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'PushNotification',
 ])
 
+/**
+ * How a background subagent's report reaches its caller: Claude Code counts only this call, offers
+ * it in no list a mod can read (`$.tool.list()`, `tool.offer`), and nudges a subagent that stopped
+ * without it once nothing of its own still runs. So the bridge makes the call at the nudge, with
+ * what Neon wrote last, and Neon is never told of the tool.
+ */
+const HANDBACK_TOOL = 'SubagentHandback'
+const HANDBACK_NUDGE_RE = /^\[handback-send-enforce\]/
+/** The nudge as Neon reads it, when there is no report to hand back yet. */
+const HANDBACK_NUDGE_FOR_NEON =
+  'You stopped without a report for your caller. Write it in full as your next message and stop: that message is delivered to them.'
+
 const MAX_STORE_KEYS = 2048
 const PRUNE_CHILD_STORE_BATCH = 128
 const MAX_TURN_START_TEXTS = 128
@@ -290,6 +302,8 @@ type ActiveMainTurn = {
   cancelling: boolean
   finalMessageSent: boolean
   synthesizedFinalMessage: boolean
+  /** Neon's prompt ended on a tool call: what it wrote before that is no report. */
+  endedWithoutText: boolean
   acpAccepted: boolean
   /** True only while a `turn.step` generator is actively running (between steps this is false). */
   inStep: boolean
@@ -798,6 +812,7 @@ export function buildSystemPromptAppend(opts: {
   const preambleLines = opts.isSubagent
     ? [
         'You are running as a Claude Code subagent (antigravity:neon) via Agent Client Protocol (ACP). Complete your delegated task and return your final result directly to the caller.',
+        'Your last message is your report, delivered to the caller when you stop: write it after your last tool call, with everything they need in it. No tool is needed for that.',
         'Follow the Claude Code user/project instructions (CLAUDE.md) and session context appended below, using this tool mapping:',
         '- Built-in file/web operations (Read, Edit, Write, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, search_web).',
       ]
@@ -1828,6 +1843,8 @@ export function mapMcpCallToClaudeTool(
           : {}
       return { toolName: target, input, isFinalToHumanMessage: false }
     }
+    case HANDBACK_TOOL:
+      return { error: 'No tool is needed to hand in your report: write it as your last message and stop. That message is delivered to your caller.' }
     default:
       return { error: `Unknown claude_harness tool: ${call.name}` }
   }
@@ -2319,6 +2336,59 @@ export function extractLatestUserPromptBlocks(
   }
 
   return blocks
+}
+
+/**
+ * The report to hand back for a subagent that Claude Code nudged for it: the text of its last
+ * message. Null when there is no nudge, no such text, or more to read than the nudge, all of which
+ * are Neon's to answer. `startText` is the turn's own text, which the messages may not hold yet.
+ * The message goes whole, with what Neon said between agy's own tools: a few words too many cost the
+ * caller nothing, a report left out because a small tool call came after it would.
+ */
+export function reportToHandBack(messages: readonly ApiMessage[], startText = ''): string | null {
+  let lastAssistantIdx = messages.length - 1
+  while (lastAssistantIdx >= 0 && messages[lastAssistantIdx]!.role !== 'assistant') lastAssistantIdx--
+  if (lastAssistantIdx < 0) return null
+  const arrived = messages.slice(lastAssistantIdx + 1).flatMap(m => m.content)
+  const texts = arrived
+    .filter(b => b.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '' && !isPureSystemReminder(b.text))
+    .map(b => String(b.text).trim())
+  if (texts.length === 0) texts.push(startText.trim())
+  if (arrived.some(b => b.type !== 'text') || texts.length !== 1 || !HANDBACK_NUDGE_RE.test(texts[0]!)) return null
+  const report = messages[lastAssistantIdx]!.content
+    .filter(b => b.type === 'text' && typeof b.text === 'string')
+    .map(b => String(b.text))
+    .join('\n\n')
+    .trim()
+  return report || null
+}
+
+/**
+ * A subagent's messages as Neon is to read them, in the same rows: without the hand-back calls made
+ * for it, whose report is its own last message, or the nudges they answered. A hand-back that was
+ * refused and a nudge still open say so in words that name no tool.
+ */
+export function withoutHandbacks(messages: readonly ApiMessage[]): ApiMessage[] {
+  const handbackIds = new Set<unknown>()
+  const lastAssistantIdx = messages.map(m => m.role).lastIndexOf('assistant')
+  return messages.map((msg, i) => ({
+    ...msg,
+    content: msg.content.flatMap((b): Record<string, unknown>[] => {
+      if (b.type === 'tool_use' && b.name === HANDBACK_TOOL) {
+        handbackIds.add(b.id)
+        return []
+      }
+      if (b.type === 'tool_result' && handbackIds.has(b.tool_use_id)) {
+        const answer = extractToolResultTextForHandoff(b.content)
+        const isRefused = b.is_error === true || /"success":\s*false/.test(answer)
+        return isRefused ? [{ type: 'text', text: `Your report was not delivered: ${answer}` }] : []
+      }
+      if (b.type === 'text' && typeof b.text === 'string' && HANDBACK_NUDGE_RE.test(b.text.trim())) {
+        return i > lastAssistantIdx ? [{ type: 'text', text: HANDBACK_NUDGE_FOR_NEON }] : []
+      }
+      return [b]
+    }),
+  }))
 }
 
 export function extractTrailingUserSteerBlocks(
@@ -3650,7 +3720,7 @@ async function compactMainNeonSession(
   const pausedDispatched = pausedTurn ? [...pausedTurn.dispatchedCalls] : []
   const pausedAcpSessionId = state.acpSessionId
 
-  const messages = await readApiMessages($, state.agentId)
+  const messages = withoutHandbacks(await readApiMessages($, state.agentId))
   const catalog = await currentCatalog($, state, hiddenTools)
   const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
   const modelId = await resolveActiveNeonModelId($, state)
@@ -3905,7 +3975,8 @@ async function* runMainNeonTurnStep(
 
   let catalog = await currentCatalog($, state, hiddenTools)
 
-  const messages = await readApiMessages($, state.agentId)
+  const recorded = await readApiMessages($, state.agentId)
+  const messages = isSubagent ? withoutHandbacks(recorded) : recorded
 
   const getInjectedBootstrap = (): InjectedBootstrapState => ({
     texts: state.injectedBootstrapTexts,
@@ -3925,6 +3996,27 @@ async function* runMainNeonTurnStep(
     isFirstStepForTurn ||
     (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
 
+  const report =
+    isSubagent && shouldStartFreshPrompt && !state.activeTurn?.endedWithoutText
+      ? reportToHandBack(recorded, startText)
+      : null
+  if (report !== null) {
+    const id = `${TOOL_USE_ID_PREFIX}handback_${state.loadNonce}_${++state.toolUseSeq}`
+    const input = { message: report }
+    const usage = toTurnUsage(null, modelId, state.lastContextUsed)
+    yield { kind: 'tool', index: 0, id, name: HANDBACK_TOOL }
+    yield { kind: 'input', index: 0, json: JSON.stringify(input) }
+    yield { kind: 'stop', stopReason: 'tool_use', usage }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: '',
+      toolUses: [{ name: HANDBACK_TOOL, input }],
+      stopReason: 'tool_use',
+      usage,
+    }
+  }
+
   if (shouldStartFreshPrompt) {
     try {
       await ensureMainDriverReady($, state, modelId, acpMode, catalog, messages)
@@ -3943,7 +4035,8 @@ async function* runMainNeonTurnStep(
     }
 
     state.lastSyncedMsgCount = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
-    const trimmedStart = startText?.trim() ?? ''
+    let trimmedStart = startText?.trim() ?? ''
+    if (isSubagent && HANDBACK_NUDGE_RE.test(trimmedStart)) trimmedStart = HANDBACK_NUDGE_FOR_NEON
     const isMidTurnCompactResume =
       state.compactedMidTurnId !== null && state.compactedMidTurnId === e.turnId
     state.compactedMidTurnId = null
@@ -4010,6 +4103,7 @@ async function* runMainNeonTurnStep(
         !isMidTurnCompactResume &&
         (messages.length === 0 ||
           messages[messages.length - 1]?.role !== 'user' ||
+          messages[messages.length - 1]?.content.length === 0 ||
           messages.length <= state.lastSyncedMsgCount)
           ? [...messages, { role: 'user', content: [{ type: 'text', text: trimmedStart }] }]
           : messages
@@ -4062,6 +4156,7 @@ async function* runMainNeonTurnStep(
       cancelling: false,
       finalMessageSent: false,
       synthesizedFinalMessage: false,
+      endedWithoutText: false,
       acpAccepted: false,
       inStep: true,
       done: false,
@@ -4238,6 +4333,7 @@ async function* runMainNeonTurnStep(
   let thinkingBlockIndex: number | null = null
   let textBlockIndex: number | null = null
   let stepAnswer = ''
+  let hasTextSinceTool = false
 
   turn.inStep = true
   try {
@@ -4321,6 +4417,7 @@ async function* runMainNeonTurnStep(
           textBlockIndex = nextBlockIndex++
         }
         stepAnswer += ev.text
+        if (ev.text.trim()) hasTextSinceTool = true
         turn.accumulatedText += ev.text
         yield { kind: 'text', index: textBlockIndex, text: ev.text }
         continue
@@ -4329,6 +4426,7 @@ async function* runMainNeonTurnStep(
       if (ev.type === 'agy_tool_start') {
         turn.acpAccepted = true
         turn.lastMessageId = null
+        hasTextSinceTool = false
         if (ev.toolCallId && !turn.seenAgyToolIds.has(ev.toolCallId)) {
           turn.seenAgyToolIds.add(ev.toolCallId)
           turn.agyToolCount += 1
@@ -4455,6 +4553,7 @@ async function* runMainNeonTurnStep(
       if (ev.type === 'turn_done') {
         turn.acpAccepted = true
         turn.done = true
+        turn.endedWithoutText = !hasTextSinceTool
         if (ev.lastMessageId) {
           turn.lastMessageId = ev.lastMessageId
         }
