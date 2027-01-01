@@ -796,7 +796,8 @@ describe('antigravity:neon unified bridged subagent', () => {
     const user = (...texts: string[]): Row => ({ role: 'user', content: texts.map(text => ({ type: 'text', text })) })
     const neon = (text: string): Row => ({ role: 'assistant', content: [{ type: 'text', text }] })
 
-    async function stoppedChild(messages: Row[], reply = 'The report, written late.') {
+    async function stoppedChild(messages: Row[], events?: Record<string, unknown>[]) {
+      const reply = 'The report, written late.'
       const h = makeUnifiedHarness({
         agents: [{ id: 'agent-h', type: 'antigravity:neon', name: 'listener' }],
         messagesByAgent: { 'agent-h': messages },
@@ -805,7 +806,7 @@ describe('antigravity:neon unified bridged subagent', () => {
       h.setPipeHandler((pipe, cmd) => {
         if (cmd.type === 'init') h.pushEvent(pipe, { type: 'ready', sessionId: 'acp-h', resumed: Boolean(cmd.resumeSessionId) })
         else if (cmd.type === 'prompt') {
-          h.pushEvent(pipe, { type: 'text', turnSeq: cmd.turnSeq, text: reply })
+          for (const ev of events ?? [{ type: 'text', text: reply }]) h.pushEvent(pipe, { ...ev, turnSeq: cmd.turnSeq })
           h.pushEvent(pipe, { type: 'turn_done', turnSeq: cmd.turnSeq, stopReason: 'end_turn', usage: null })
         }
       })
@@ -848,6 +849,19 @@ describe('antigravity:neon unified bridged subagent', () => {
       expect(talkedTo.prompts()[0]).not.toContain('SubagentHandback')
     })
 
+    test('is asked of Neon when it stopped on a tool call: what it said before that is no report', async () => {
+      const messages = [user('Read a.txt')]
+      const { step, prompts } = await stoppedChild(messages, [
+        { type: 'text', text: 'Let me read that.' },
+        { type: 'agy_tool_start', toolCallId: 'r', title: 'Read a.txt' },
+        { type: 'agy_tool_update', toolCallId: 'r', title: 'Read a.txt', status: 'completed' },
+      ])
+      await step('n8')
+      messages.push(neon('Let me read that.'), user(NUDGE))
+      expect((await step('n8', 1)).result.toolUses).toEqual([])
+      expect(prompts()[1]).toContain('without a report')
+    })
+
     test('goes to Neon with the reason when the hand-back was refused, in the same process or a new one', async () => {
       const refuse = (messages: Row[], r: { chunks: TurnStepChunk[] }) => {
         const use = r.chunks.find(c => c.kind === 'tool')
@@ -873,22 +887,31 @@ describe('antigravity:neon unified bridged subagent', () => {
       expect(resumed.prompts()[0]).toContain('Refused: it quotes a password.')
     })
 
-    test('is not told to Neon again when a message wakes it', async () => {
-      const { h, step, prompts } = await stoppedChild([
+    test('is not told to Neon again when a message wakes it, wherever that message is', async () => {
+      const wake = 'Now b.mp3, please.'
+      const accepted = { type: 'tool_result', tool_use_id: 'hb', content: [{ type: 'text', text: '{"success":true,"message":"Report delivered to your caller."}' }] }
+      const upToHandback: Row[] = [
         user('Listen to a.mp3'),
         neon('Two sparks.'),
         user(NUDGE),
         { role: 'assistant', content: [{ type: 'tool_use', id: 'hb', name: 'SubagentHandback', input: { message: 'Two sparks.' } }] },
-        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'hb', content: '{"success":true,"message":"Report delivered to your caller."}' }] },
-        user('Now b.mp3, please.'),
-      ])
-      h.storeMap.set('mainAcpSession:claude-sess-sub-1:agent:agent-h', {
-        value: { acpSessionId: 'acp-h', cwd: '/repo', syncedMsgCount: 2 },
-      })
-      await step('n6')
-      expect(prompts()[0]).toContain('Now b.mp3, please.')
-      expect(prompts()[0]).not.toContain('andback')
-      expect(prompts()[0]).not.toContain('Two sparks.')
+      ]
+      const ways: Row[][] = [
+        [{ role: 'user', content: [accepted] }, user(wake)],
+        [{ role: 'user', content: [accepted, { type: 'text', text: wake }] }],
+        [{ role: 'user', content: [accepted] }], // only in turn.start so far
+      ]
+      for (const syncedMsgCount of [2, 5]) {
+        for (const way of ways) {
+          const { h, step, prompts } = await stoppedChild([...upToHandback, ...way])
+          h.storeMap.set('mainAcpSession:claude-sess-sub-1:agent:agent-h', {
+            value: { acpSessionId: 'acp-h', cwd: '/repo', syncedMsgCount },
+          })
+          await h.fire('turn.start', { turnId: 'n6', agentId: 'agent-h', text: wake })
+          await step('n6')
+          expect(prompts()).toEqual([JSON.stringify([{ type: 'text', text: wake }])])
+        }
+      }
     })
 
     test('needs no tool on claude_harness: the prompt says so, and so does a call of it', () => {

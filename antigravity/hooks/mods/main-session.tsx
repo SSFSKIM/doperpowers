@@ -302,6 +302,8 @@ type ActiveMainTurn = {
   cancelling: boolean
   finalMessageSent: boolean
   synthesizedFinalMessage: boolean
+  /** Neon's prompt ended on a tool call: what it wrote before that is no report. */
+  endedWithoutText: boolean
   acpAccepted: boolean
   /** True only while a `turn.step` generator is actively running (between steps this is false). */
   inStep: boolean
@@ -1970,8 +1972,6 @@ function extractHandoffMessageText(
             hasDeliveredReport = true
           }
         }
-      } else if (block.name === HANDBACK_TOOL && succeededToolIds.has(block.id)) {
-        // The report it carried is Neon's own last message.
       } else {
         let inputStr = ''
         if (block.input !== undefined) {
@@ -2003,14 +2003,13 @@ function extractHandoffMessageText(
         recordNestedReminderCandidate(block.text, nestedCandidatesOut)
       }
       const trimmed = block.text.trim()
-      if (!trimmed || HANDBACK_NUDGE_RE.test(trimmed)) continue
+      if (!trimmed) continue
       if (skipCompactionSummary && COMPACTION_SUMMARY_RE.test(trimmed)) continue
       if (hasDeliveredReport && trimmed === 'Message sent to the human.') continue
       parts.push(trimmed)
     } else if (msg.role === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
       const toolName = toolNameById?.get(block.tool_use_id)
       if (toolName && TO_HUMAN_TOOLS.has(toolName)) continue
-      if (toolName === HANDBACK_TOOL && succeededToolIds.has(block.tool_use_id)) continue
       const resultText = extractToolResultTextForHandoff(block.content)
       if (!resultText) continue
       const label = block.is_error === true ? 'Tool error' : 'Tool result'
@@ -2343,6 +2342,8 @@ export function extractLatestUserPromptBlocks(
  * The report to hand back for a subagent that Claude Code nudged for it: the text of its last
  * message. Null when there is no nudge, no such text, or more to read than the nudge, all of which
  * are Neon's to answer. `startText` is the turn's own text, which the messages may not hold yet.
+ * The message goes whole, with what Neon said between agy's own tools: a few words too many cost the
+ * caller nothing, a report left out because a small tool call came after it would.
  */
 export function reportToHandBack(messages: readonly ApiMessage[], startText = ''): string | null {
   let lastAssistantIdx = messages.length - 1
@@ -2362,15 +2363,32 @@ export function reportToHandBack(messages: readonly ApiMessage[], startText = ''
   return report || null
 }
 
-/** What a hand-back was answered, for Neon to read: an accepted one ends the run, so a step after it means it was not. */
-function refusedHandbackBlocks(messages: readonly ApiMessage[]): AcpPromptBlock[] {
-  const last = messages[messages.length - 1]
-  const handbackIds = new Set(
-    messages[messages.length - 2]?.content.filter(b => b.type === 'tool_use' && b.name === HANDBACK_TOOL).map(b => b.id),
-  )
-  return (last?.content ?? [])
-    .filter(b => b.type === 'tool_result' && handbackIds.has(b.tool_use_id))
-    .map(b => ({ type: 'text', text: `Your report was not delivered: ${extractToolResultTextForHandoff(b.content)}` }))
+/**
+ * A subagent's messages as Neon is to read them, in the same rows: without the hand-back calls made
+ * for it, whose report is its own last message, or the nudges they answered. A hand-back that was
+ * refused and a nudge still open say so in words that name no tool.
+ */
+export function withoutHandbacks(messages: readonly ApiMessage[]): ApiMessage[] {
+  const handbackIds = new Set<unknown>()
+  const lastAssistantIdx = messages.map(m => m.role).lastIndexOf('assistant')
+  return messages.map((msg, i) => ({
+    ...msg,
+    content: msg.content.flatMap((b): Record<string, unknown>[] => {
+      if (b.type === 'tool_use' && b.name === HANDBACK_TOOL) {
+        handbackIds.add(b.id)
+        return []
+      }
+      if (b.type === 'tool_result' && handbackIds.has(b.tool_use_id)) {
+        const answer = extractToolResultTextForHandoff(b.content)
+        const isRefused = b.is_error === true || /"success":\s*false/.test(answer)
+        return isRefused ? [{ type: 'text', text: `Your report was not delivered: ${answer}` }] : []
+      }
+      if (b.type === 'text' && typeof b.text === 'string' && HANDBACK_NUDGE_RE.test(b.text.trim())) {
+        return i > lastAssistantIdx ? [{ type: 'text', text: HANDBACK_NUDGE_FOR_NEON }] : []
+      }
+      return [b]
+    }),
+  }))
 }
 
 export function extractTrailingUserSteerBlocks(
@@ -3702,7 +3720,7 @@ async function compactMainNeonSession(
   const pausedDispatched = pausedTurn ? [...pausedTurn.dispatchedCalls] : []
   const pausedAcpSessionId = state.acpSessionId
 
-  const messages = await readApiMessages($, state.agentId)
+  const messages = withoutHandbacks(await readApiMessages($, state.agentId))
   const catalog = await currentCatalog($, state, hiddenTools)
   const acpMode = mapEngineModeToAcpMode(await getEngineMode($))
   const modelId = await resolveActiveNeonModelId($, state)
@@ -3957,7 +3975,8 @@ async function* runMainNeonTurnStep(
 
   let catalog = await currentCatalog($, state, hiddenTools)
 
-  const messages = await readApiMessages($, state.agentId)
+  const recorded = await readApiMessages($, state.agentId)
+  const messages = isSubagent ? withoutHandbacks(recorded) : recorded
 
   const getInjectedBootstrap = (): InjectedBootstrapState => ({
     texts: state.injectedBootstrapTexts,
@@ -3973,12 +3992,14 @@ async function* runMainNeonTurnStep(
   const trailingSteerBlocks = isFirstStepForTurn
     ? []
     : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap, nestedReminderCandidates)
-  if (isSubagent && !isFirstStepForTurn && state.activeTurn?.done) trailingSteerBlocks.unshift(...refusedHandbackBlocks(messages))
   const shouldStartFreshPrompt =
     isFirstStepForTurn ||
     (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
 
-  const report = isSubagent && shouldStartFreshPrompt ? reportToHandBack(messages, startText) : null
+  const report =
+    isSubagent && shouldStartFreshPrompt && !state.activeTurn?.endedWithoutText
+      ? reportToHandBack(recorded, startText)
+      : null
   if (report !== null) {
     const id = `${TOOL_USE_ID_PREFIX}handback_${state.loadNonce}_${++state.toolUseSeq}`
     const input = { message: report }
@@ -4014,7 +4035,8 @@ async function* runMainNeonTurnStep(
     }
 
     state.lastSyncedMsgCount = resolveSyncedMsgCount(state.lastSyncedMsgCount, messages)
-    const trimmedStart = startText?.trim() ?? ''
+    let trimmedStart = startText?.trim() ?? ''
+    if (isSubagent && HANDBACK_NUDGE_RE.test(trimmedStart)) trimmedStart = HANDBACK_NUDGE_FOR_NEON
     const isMidTurnCompactResume =
       state.compactedMidTurnId !== null && state.compactedMidTurnId === e.turnId
     state.compactedMidTurnId = null
@@ -4081,6 +4103,7 @@ async function* runMainNeonTurnStep(
         !isMidTurnCompactResume &&
         (messages.length === 0 ||
           messages[messages.length - 1]?.role !== 'user' ||
+          messages[messages.length - 1]?.content.length === 0 ||
           messages.length <= state.lastSyncedMsgCount)
           ? [...messages, { role: 'user', content: [{ type: 'text', text: trimmedStart }] }]
           : messages
@@ -4098,11 +4121,6 @@ async function* runMainNeonTurnStep(
       if (isFirstStepForTurn && rawPromptBlocks.length === 0 && trimmedStart && !isMidTurnCompactResume) {
         rawPromptBlocks.push({ type: 'text', text: trimmedStart })
       }
-    }
-    if (isSubagent) {
-      rawPromptBlocks = rawPromptBlocks.map(b =>
-        b.type === 'text' && HANDBACK_NUDGE_RE.test(b.text.trim()) ? { type: 'text', text: HANDBACK_NUDGE_FOR_NEON } : b,
-      )
     }
     state.resumedOnInit = false
     // Nested instruction files an earlier turn found but could not hand over open this prompt.
@@ -4138,6 +4156,7 @@ async function* runMainNeonTurnStep(
       cancelling: false,
       finalMessageSent: false,
       synthesizedFinalMessage: false,
+      endedWithoutText: false,
       acpAccepted: false,
       inStep: true,
       done: false,
@@ -4314,6 +4333,7 @@ async function* runMainNeonTurnStep(
   let thinkingBlockIndex: number | null = null
   let textBlockIndex: number | null = null
   let stepAnswer = ''
+  let hasTextSinceTool = false
 
   turn.inStep = true
   try {
@@ -4397,6 +4417,7 @@ async function* runMainNeonTurnStep(
           textBlockIndex = nextBlockIndex++
         }
         stepAnswer += ev.text
+        if (ev.text.trim()) hasTextSinceTool = true
         turn.accumulatedText += ev.text
         yield { kind: 'text', index: textBlockIndex, text: ev.text }
         continue
@@ -4405,6 +4426,7 @@ async function* runMainNeonTurnStep(
       if (ev.type === 'agy_tool_start') {
         turn.acpAccepted = true
         turn.lastMessageId = null
+        hasTextSinceTool = false
         if (ev.toolCallId && !turn.seenAgyToolIds.has(ev.toolCallId)) {
           turn.seenAgyToolIds.add(ev.toolCallId)
           turn.agyToolCount += 1
@@ -4531,6 +4553,7 @@ async function* runMainNeonTurnStep(
       if (ev.type === 'turn_done') {
         turn.acpAccepted = true
         turn.done = true
+        turn.endedWithoutText = !hasTextSinceTool
         if (ev.lastMessageId) {
           turn.lastMessageId = ev.lastMessageId
         }
