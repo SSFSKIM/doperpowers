@@ -599,6 +599,11 @@ export const VIDEO_ROUTE_BUILDS: readonly { readonly build: string; readonly on:
     on: '2026-12-24',
     run: "the rerun on the second Mac at MAWS 947946cd99 (spikes/protocol-probe/qsheet-c9-reprobe.mjs), both kinds of session, the stand-in model: valid, authorization no, provenance pass, compaction pass, a read carried as a reference to its path; same",
   },
+  {
+    build: '2.1.358',
+    on: '2027-01-01',
+    run: "the rerun on the second Mac at MAWS 5669996ed4 (spikes/protocol-probe/qsheet-c9-reprobe.mjs), both kinds of session, the stand-in model: valid, authorization no, provenance pass, compaction pass, a read carried as a reference to its path; same",
+  },
 ]
 
 /** Whether the engine's build (`$.session.version()`'s `version`, compared whole) is one the route is on for. */
