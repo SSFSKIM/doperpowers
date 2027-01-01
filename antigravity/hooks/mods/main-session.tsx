@@ -160,6 +160,18 @@ export const SUBAGENT_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'PushNotification',
 ])
 
+/**
+ * How a background subagent's report reaches its caller: Claude Code counts only this call, offers
+ * it in no list a mod can read (`$.tool.list()`, `tool.offer`), and nudges a subagent that stopped
+ * without it once nothing of its own still runs. So the bridge makes the call at the nudge, with
+ * what Neon wrote last, and Neon is never told of the tool.
+ */
+const HANDBACK_TOOL = 'SubagentHandback'
+const HANDBACK_NUDGE_RE = /^\[handback-send-enforce\]/
+/** The nudge as Neon reads it, when there is no report to hand back yet. */
+const HANDBACK_NUDGE_FOR_NEON =
+  'You stopped without a report for your caller. Write it in full as your next message and stop: that message is delivered to them.'
+
 const MAX_STORE_KEYS = 2048
 const PRUNE_CHILD_STORE_BATCH = 128
 const MAX_TURN_START_TEXTS = 128
@@ -798,6 +810,7 @@ export function buildSystemPromptAppend(opts: {
   const preambleLines = opts.isSubagent
     ? [
         'You are running as a Claude Code subagent (antigravity:neon) via Agent Client Protocol (ACP). Complete your delegated task and return your final result directly to the caller.',
+        'Your last message is your report, delivered to the caller when you stop: write it after your last tool call, with everything they need in it. No tool is needed for that.',
         'Follow the Claude Code user/project instructions (CLAUDE.md) and session context appended below, using this tool mapping:',
         '- Built-in file/web operations (Read, Edit, Write, WebSearch mentioned in instructions): use your own built-in Antigravity tools (read_file, edit_file, write_file, search_web).',
       ]
@@ -1828,6 +1841,8 @@ export function mapMcpCallToClaudeTool(
           : {}
       return { toolName: target, input, isFinalToHumanMessage: false }
     }
+    case HANDBACK_TOOL:
+      return { error: 'No tool is needed to hand in your report: write it as your last message and stop. That message is delivered to your caller.' }
     default:
       return { error: `Unknown claude_harness tool: ${call.name}` }
   }
@@ -1955,6 +1970,8 @@ function extractHandoffMessageText(
             hasDeliveredReport = true
           }
         }
+      } else if (block.name === HANDBACK_TOOL && succeededToolIds.has(block.id)) {
+        // The report it carried is Neon's own last message.
       } else {
         let inputStr = ''
         if (block.input !== undefined) {
@@ -1986,13 +2003,14 @@ function extractHandoffMessageText(
         recordNestedReminderCandidate(block.text, nestedCandidatesOut)
       }
       const trimmed = block.text.trim()
-      if (!trimmed) continue
+      if (!trimmed || HANDBACK_NUDGE_RE.test(trimmed)) continue
       if (skipCompactionSummary && COMPACTION_SUMMARY_RE.test(trimmed)) continue
       if (hasDeliveredReport && trimmed === 'Message sent to the human.') continue
       parts.push(trimmed)
     } else if (msg.role === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
       const toolName = toolNameById?.get(block.tool_use_id)
       if (toolName && TO_HUMAN_TOOLS.has(toolName)) continue
+      if (toolName === HANDBACK_TOOL && succeededToolIds.has(block.tool_use_id)) continue
       const resultText = extractToolResultTextForHandoff(block.content)
       if (!resultText) continue
       const label = block.is_error === true ? 'Tool error' : 'Tool result'
@@ -2319,6 +2337,40 @@ export function extractLatestUserPromptBlocks(
   }
 
   return blocks
+}
+
+/**
+ * The report to hand back for a subagent that Claude Code nudged for it: the text of its last
+ * message. Null when there is no nudge, no such text, or more to read than the nudge, all of which
+ * are Neon's to answer. `startText` is the turn's own text, which the messages may not hold yet.
+ */
+export function reportToHandBack(messages: readonly ApiMessage[], startText = ''): string | null {
+  let lastAssistantIdx = messages.length - 1
+  while (lastAssistantIdx >= 0 && messages[lastAssistantIdx]!.role !== 'assistant') lastAssistantIdx--
+  if (lastAssistantIdx < 0) return null
+  const arrived = messages.slice(lastAssistantIdx + 1).flatMap(m => m.content)
+  const texts = arrived
+    .filter(b => b.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '' && !isPureSystemReminder(b.text))
+    .map(b => String(b.text).trim())
+  if (texts.length === 0) texts.push(startText.trim())
+  if (arrived.some(b => b.type !== 'text') || texts.length !== 1 || !HANDBACK_NUDGE_RE.test(texts[0]!)) return null
+  const report = messages[lastAssistantIdx]!.content
+    .filter(b => b.type === 'text' && typeof b.text === 'string')
+    .map(b => String(b.text))
+    .join('\n\n')
+    .trim()
+  return report || null
+}
+
+/** What a hand-back was answered, for Neon to read: an accepted one ends the run, so a step after it means it was not. */
+function refusedHandbackBlocks(messages: readonly ApiMessage[]): AcpPromptBlock[] {
+  const last = messages[messages.length - 1]
+  const handbackIds = new Set(
+    messages[messages.length - 2]?.content.filter(b => b.type === 'tool_use' && b.name === HANDBACK_TOOL).map(b => b.id),
+  )
+  return (last?.content ?? [])
+    .filter(b => b.type === 'tool_result' && handbackIds.has(b.tool_use_id))
+    .map(b => ({ type: 'text', text: `Your report was not delivered: ${extractToolResultTextForHandoff(b.content)}` }))
 }
 
 export function extractTrailingUserSteerBlocks(
@@ -3921,9 +3973,28 @@ async function* runMainNeonTurnStep(
   const trailingSteerBlocks = isFirstStepForTurn
     ? []
     : extractTrailingUserSteerBlocks(messages, getInjectedBootstrap(), newlyForwardedBootstrap, nestedReminderCandidates)
+  if (isSubagent && !isFirstStepForTurn && state.activeTurn?.done) trailingSteerBlocks.unshift(...refusedHandbackBlocks(messages))
   const shouldStartFreshPrompt =
     isFirstStepForTurn ||
     (state.activeTurn !== null && state.activeTurn.done && trailingSteerBlocks.length > 0)
+
+  const report = isSubagent && shouldStartFreshPrompt ? reportToHandBack(messages, startText) : null
+  if (report !== null) {
+    const id = `${TOOL_USE_ID_PREFIX}handback_${state.loadNonce}_${++state.toolUseSeq}`
+    const input = { message: report }
+    const usage = toTurnUsage(null, modelId, state.lastContextUsed)
+    yield { kind: 'tool', index: 0, id, name: HANDBACK_TOOL }
+    yield { kind: 'input', index: 0, json: JSON.stringify(input) }
+    yield { kind: 'stop', stopReason: 'tool_use', usage }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: '',
+      toolUses: [{ name: HANDBACK_TOOL, input }],
+      stopReason: 'tool_use',
+      usage,
+    }
+  }
 
   if (shouldStartFreshPrompt) {
     try {
@@ -4027,6 +4098,11 @@ async function* runMainNeonTurnStep(
       if (isFirstStepForTurn && rawPromptBlocks.length === 0 && trimmedStart && !isMidTurnCompactResume) {
         rawPromptBlocks.push({ type: 'text', text: trimmedStart })
       }
+    }
+    if (isSubagent) {
+      rawPromptBlocks = rawPromptBlocks.map(b =>
+        b.type === 'text' && HANDBACK_NUDGE_RE.test(b.text.trim()) ? { type: 'text', text: HANDBACK_NUDGE_FOR_NEON } : b,
+      )
     }
     state.resumedOnInit = false
     // Nested instruction files an earlier turn found but could not hand over open this prompt.

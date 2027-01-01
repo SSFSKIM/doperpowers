@@ -170,6 +170,11 @@ function parseTimeoutEnv(name, fallback) {
 }
 
 const RPC_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_RPC_TIMEOUT_MS', 30_000)
+/**
+ * Bound on agy's first answer, which waits for the program itself to start: milliseconds as a rule,
+ * minutes on a computer out of memory or processors, where giving up early only starts it again.
+ */
+const START_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_RPC_TIMEOUT_MS', 5 * 60_000)
 const PROMPT_TIMEOUT_MS = parseTimeoutEnv('AGY_MAIN_PROMPT_TIMEOUT_MS', 30 * 60_000)
 const CANCEL_WAIT_MS = parseTimeoutEnv('AGY_MAIN_CANCEL_TIMEOUT_MS', parseTimeoutEnv('AGY_MAIN_CANCEL_WAIT_MS', 5_000))
 /** Bound on letting agy settle after claude_message(final: true) so /rewind can record a messageId. */
@@ -1117,7 +1122,7 @@ async function initializeAgyProcess(cwd) {
     protocolVersion: 1,
     clientCapabilities: {},
     clientInfo: { name: 'claude-code-antigravity-plugin', version: PLUGIN_VERSION },
-  })
+  }, START_TIMEOUT_MS)
   const caps = initRes && typeof initRes === 'object' ? initRes.agentCapabilities : null
   const httpCap = Boolean(caps?.mcpCapabilities?.http || caps?.mcp_capabilities?.http)
   agySupportsHttpMcp = httpCap
