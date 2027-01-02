@@ -84,6 +84,34 @@ class CoordinatorTest(ClientBase):
         self.assertRegex(err, rf"^job {first} on blue: exit 5; used 5 of 8 cores, 9\.5 of 16 GB; waited \S+, prepared a new checkout "
                               r"in \S+, ran 30s\n$")
 
+    def test_source_larger_than_memory_has_a_way_in_and_out(self):
+        """A large source goes by way of the disk, one there is no room for is refused with what to do, and a pack ends with whoever waited for it."""
+        (self.work / "film.bin").write_bytes(big := os.urandom(12_000_000))
+        with mock.patch("pool.coord.server.SOURCE_ROOM_GB", 1e9):
+            code, _, err = self.client("run", "--detach", "--", "make")
+        self.assertEqual(code, 240)
+        self.assertRegex(err, r"no room for 12 MB of source.*--after")
+        number = int(self.client("run", "--detach", "--", "make")[1])
+        commit = self.store.job(number)["commit"]
+        kept = next(path.parent for path in (self.tmp / "state").rglob("HEAD"))
+        self.assertEqual(git(kept, "show", f"{commit}:film.bin"), big)
+        wire.call(self.url, self.runner, "POST", "/v1/runner/wait", {"incarnation": "boot/store", "seen": -1, "wait": 0})
+        asked = {"project": self.store.job(number)["project"], "commit": commit, "have": []}
+        self.assertGreater(len(wire.request(self.url, self.runner, "POST", "/v1/runner/source", asked)[2]), len(big))
+        left, stuck = threading.Event(), threading.Event()
+
+        def pack(project, commit, have, gone):
+            stuck.set()
+            while not gone():
+                time.sleep(.02)
+            left.set()
+            raise ConnectionAbortedError
+        with mock.patch.object(self.store.sources, "pack", pack):
+            with self.assertRaises(wire.Unreachable):
+                wire.request(self.url, self.runner, "POST", "/v1/runner/source", asked, timeout=.5)
+            self.assertTrue(stuck.is_set() and left.wait(5))
+        self.assertEqual(os.listdir(self.store.sources.root), [kept.name])
+
     def test_a_machine_that_is_not_heard_from(self):
         """What the client reads of one, and that its name isn't given away while it may be at work."""
         number = self.client("run", "--detach", "--cores", "1", "--gb", "1", "--", "x")[1].strip()

@@ -2,6 +2,7 @@
 
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import time
@@ -101,9 +102,9 @@ class SourceTest(unittest.TestCase):
             self.send(commit, [self.base])
         closure = self.sources.closure
 
-        def meanwhile(repo, commits, beside, aside=False):
-            packed = closure(repo, commits, beside, aside)
-            if aside:
+        def meanwhile(repo, commits, beside):
+            packed = closure(repo, commits, beside)
+            if not beside:
                 self.sources.receive("p", made[0], b"")         # an old one again, which was not to stay
                 self.send(made[-1], [self.base])
             return packed
@@ -133,6 +134,23 @@ class SourceTest(unittest.TestCase):
             self.sources.receive("p", self.base, pack)
         self.assertEqual(self.sources.have("p"), [])
         self.sources.receive("p", self.base, pack)
+        self.assertTrue(self.whole(self.base))
+
+    def test_a_pack_nobody_waits_for_ends(self):
+        self.base = self.state(0)
+        self.send(self.base)
+        slow = pathlib.Path(self.sources.root) / "git"
+        slow.write_text("#!/bin/sh\ncase \"$*\" in *pack-objects*) exec sleep 60;; esac\nexec " + shutil.which("git") + ' "$@"\n')
+        slow.chmod(0o755)
+        begun = time.monotonic()
+        with mock.patch.dict(os.environ, PATH=f"{self.sources.root}:{os.environ['PATH']}"), self.assertRaises(ConnectionAbortedError):
+            self.sources.pack("p", self.base, [], gone=lambda: True)
+        self.assertLess(time.monotonic() - begun, 20)
+        for _ in range(source.SENDING):                         # and lets go of its place
+            self.assertTrue(self.sources.sending.acquire(blocking=False))
+        self.assertFalse(self.sources.sending.acquire(blocking=False))
+        for _ in range(source.SENDING):
+            self.sources.sending.release()
         self.assertTrue(self.whole(self.base))
 
 

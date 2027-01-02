@@ -31,7 +31,7 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 
 | Request | Answer |
 |---|---|
-| `POST /v1/jobs` — body: one line of JSON (`Submission`), then the pack's bytes | `{"id": 412}`; `409 {"code": "need-source", "have": [<commit>…]}` when objects are missing: `have` is what the coordinator holds of that project, newest first |
+| `POST /v1/jobs` — body: one line of JSON (`Submission`), then the pack's bytes | `{"id": 412}`; `409 {"code": "need-source", "have": [<commit>…]}` when objects are missing: `have` is what the coordinator holds of that project, newest first; `413 {"code": "no-room"}` for more than 10 MB that its disk has no room for (2 GB stay free) |
 | `GET /v1/jobs?state=&project=&limit=`, `GET /v1/jobs/<id>` | `Job` objects |
 | `GET /v1/jobs/<id>/log?from=<byte>&wait=<s>` | the bytes from there, with `X-Next: <byte>`, `X-State: <state>` and, once final, `X-End: <json>`. Held up to `wait` seconds while nothing is new. Before the job runs, `X-Reason` says why it waits |
 | `POST /v1/jobs/<id>/cancel` | the `Job` |

@@ -23,19 +23,28 @@ WHOLE_S = 6 * 86400                         # at most this often do old ones go,
 _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
-def git(repo, *args, data=b"", aside=False, out=subprocess.PIPE):
-    """`aside`: work that takes minutes, beside a coordinator that must answer: one processor at most, and little memory."""
-    small = ["-c", "pack.threads=1", "-c", "pack.windowMemory=100m", "-c", "core.packedGitLimit=256m"] if aside else []
-    return subprocess.run(["git", "-c", "gc.auto=0", "-c", "core.fsync=committed,reference", *small, *args],
-                          cwd=repo, input=data, stdout=out, stderr=subprocess.PIPE, check=True,
-                          env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")}).stdout
+# The coordinator's machine is small, and packs hold pictures and weights: git compares those with each other in memory, a few GB of it. Files over
+# the threshold it passes on as they are, in pieces.
+SMALL = ("pack.threads=1", "pack.windowMemory=100m", "core.packedGitLimit=128m", "core.bigFileThreshold=8m")
+SENDING = 3                                 # packs for machines made at once
+
+
+def command(*args, settings=()):
+    return dict(args=["git", *(word for setting in ("gc.auto=0", "core.fsync=committed,reference", *SMALL, *settings) for word in ("-c", setting)), *args],
+                env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+
+
+def git(repo, *args, data=b""):
+    """What it printed. `data`: bytes, or a file that is read from where it stands."""
+    given = dict(stdin=data) if hasattr(data, "fileno") else dict(input=data)
+    return subprocess.run(**command(*args), **given, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
 
 
 class Sources:
     def __init__(self, root):
         self.root = root / "repos"
         self.root.mkdir(exist_ok=True)
-        self.locks, self.lock = {}, threading.Lock()
+        self.locks, self.lock, self.sending = {}, threading.Lock(), threading.Semaphore(SENDING)
 
     def alone(self, repo):
         """One project's submissions one after another; another's don't wait for the hundreds of megabytes of a first one."""
@@ -69,6 +78,7 @@ class Sources:
         return list(dict.fromkeys([*found[:STATES], *parents, *found[STATES:]]))
 
     def receive(self, project, commit, pack):
+        """`pack`: a file, or bytes."""
         if not _SHA.fullmatch(commit):
             raise ValueError("not a git object id")
         repo = self.repo(project)
@@ -103,8 +113,9 @@ class Sources:
                     pass
         raise wire.WireError(409, dict(code="need-source", error="Send the missing source objects.", have=self.offer(project)))
 
-    def pack(self, project, commit, have):
-        """A file, for a machine's first one of a project is the whole of it: a few of those in memory at once were more than there is."""
+    def pack(self, project, commit, have, gone=lambda: False):
+        """A file, for a machine's first one of a project is the whole of it: a few of those in memory at once were more than there is.
+        `gone`: whether nobody waits for it any more. Who waited too long asks again, and one that went on beside its repetition would make that one slower still."""
         known = set(self.have(project))
         if commit not in known:
             raise wire.WireError(410, dict(code="gone", error="The source state is missing."))
@@ -112,13 +123,41 @@ class Sources:
         for again in True, False:
             out = tempfile.TemporaryFile(dir=self.root)
             try:
-                git(self.repo(project), "pack-objects", "--stdout", "--revs", data=asked.encode(), out=out)
+                self._send(self.repo(project), asked.encode(), out, gone)
                 out.seek(0)
                 return out
             except BaseException as e:
                 out.close()
                 if not (again and isinstance(e, subprocess.CalledProcessError)):        # a pack it had begun to read was rolled up
                     raise
+
+    def _send(self, repo, asked, out, gone):
+        while not self.sending.acquire(timeout=1):
+            if gone():
+                raise ConnectionAbortedError("nobody waits for this pack")
+        try:
+            with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as given:
+                given.write(asked)
+                given.seek(0)
+                # What came as a difference goes on as one; to look for more takes longer than it saves.
+                made = subprocess.Popen(**command("pack-objects", "-q", "--stdout", "--revs", settings=["pack.window=0"]), cwd=repo, stdin=given, stdout=out, stderr=said)
+                try:
+                    while True:
+                        try:
+                            code = made.wait(timeout=1)
+                            break
+                        except subprocess.TimeoutExpired:
+                            if gone():
+                                raise ConnectionAbortedError("nobody waits for this pack") from None
+                finally:
+                    if made.poll() is None:
+                        made.kill()
+                        made.wait()
+                if code:
+                    said.seek(0)
+                    raise subprocess.CalledProcessError(code, "git pack-objects", stderr=said.read())
+        finally:
+            self.sending.release()
 
     def tidy(self, needed, now=None):
         """Once in a while. `needed`: the commits of the jobs that have not ended; those of jobs submitted since then have new refs."""
@@ -130,7 +169,7 @@ class Sources:
                     path.unlink()
             try:
                 if len(list((repo / "objects/pack").glob("*.pack"))) > PACKS:
-                    git(repo, "repack", "-d", "-q", "--geometric=2", aside=True)        # it lets go of no object, so it needs nobody to wait
+                    git(repo, "repack", "-d", "-q", "--geometric=2")        # it lets go of no object, so it needs nobody to wait
                 last = repo / "let-go"              # as old as the last time it was done to the end
                 if not last.exists() or now - last.stat().st_mtime > every:
                     self.let_go(repo, needed, now - kept)
@@ -148,7 +187,7 @@ class Sources:
             before_packs, (stay, old) = {path.stem for path in at.glob("*.pack")}, self.staying(repo, needed, before)
         if not old and not begun.exists():
             return
-        new = {self.closure(repo, stay, [], aside=True)}
+        new = {self.closure(repo, stay, [])}
         with self.alone(repo):
             now, old = self.staying(repo, needed, before)
             if came := [sha for sha in now if sha not in set(stay)]:        # renewed ones among them
@@ -171,7 +210,7 @@ class Sources:
         old = {ref for ref, sha in refs[STATES:] if int(ref.split("/")[2].split("-")[0]) < before * 1e9 and sha not in needed}
         return [sha for ref, sha in refs if ref not in old], sorted(old)
 
-    def closure(self, repo, commits, beside, aside=False):
+    def closure(self, repo, commits, beside):
         """Everything of these commits that is not in those `beside` them, as a pack; its name."""
         asked = "".join([*(f"{sha}\n" for sha in commits), *(f"^{sha}\n" for sha in beside)])
-        return "pack-" + git(repo, "pack-objects", "--revs", "--delta-base-offset", "-q", "objects/pack/pack", data=asked.encode(), aside=aside).decode().split()[-1]
+        return "pack-" + git(repo, "pack-objects", "--revs", "--delta-base-offset", "-q", "objects/pack/pack", data=asked.encode()).decode().split()[-1]

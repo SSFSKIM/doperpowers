@@ -10,10 +10,12 @@ import os
 import pathlib
 import re
 import secrets
+import select
 import shutil
 import socket
 import subprocess
 import tarfile
+import tempfile
 import threading
 import time
 import traceback
@@ -28,6 +30,7 @@ from .fleet import ZIPPED
 from .store import encode, fail
 
 ROOM_GB = 5     # stays free on the coordinator's disk, whatever outputs it is given
+SOURCE_ROOM_GB = 2      # and whatever source, but for the small ones
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -114,6 +117,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status, payload, headers = response
         except wire.WireError as e:
             status, payload, headers = e.status, e.body, {}
+        except ConnectionError:         # whoever asked is gone
+            self.close_connection = True
+            return
         except (TypeError, KeyError, ValueError, OverflowError, AttributeError) as e:
             status, payload, headers = 400, dict(error=f"Invalid request: {e}.", code="invalid"), {}
         except Exception:
@@ -175,6 +181,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         query = dict(urllib.parse.parse_qsl(target.query))
         if path == "/v1/runner/output" and not get:
             return self.keep(name, query, size, token)
+        if path == "/v1/jobs" and not get:
+            return self.submitted(size)
         data = self.rfile.read(size)
         if len(data) != size:
             self.close_connection = True
@@ -200,9 +208,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if match := re.fullmatch(r"/v1/jobs/([0-9]+)(/log)?", path):
                 job = number(match[1])
                 return self.log(job, query) if match[2] else (200, store.job(job), {})
-        elif path == "/v1/jobs":
-            line, _, pack = data.partition(b"\n")
-            return 200, store.submit(json.loads(line), pack), {}
         elif path == "/v1/runner/log":
             return 200, store.append(name, number(query["job"]), number(query["attempt"]), number(query["at"]), data, token), {}
         else:
@@ -212,7 +217,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/v1/runner/wait":
                 return self.wait(name, body, token)
             if path == "/v1/runner/source":
-                return 200, store.source(name, body["project"], body["commit"], body["have"], token), {}
+                return 200, store.source(name, body["project"], body["commit"], body["have"], token, self.gone), {}
             if path == "/v1/runner/trouble":
                 return 200, store.trouble(name, body["text"], token) or {}, {}
             if path == "/v1/profile":
@@ -240,6 +245,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/v1/first":
                 return 200, store.first(body), {}
         fail(404, "not-known", "No such request.")
+
+    def gone(self):
+        """Whether whoever asked has closed the connection."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
+
+    def submitted(self, size):
+        """A line about the job, and its source, which goes by way of the disk: it can be larger than this machine's memory."""
+        store = self.server.store
+        room = size < 10e6 or shutil.disk_usage(store.sources.root).free - 2 * size > SOURCE_ROOM_GB * 1e9
+        line = self.rfile.readline(size)
+        with tempfile.TemporaryFile(dir=store.sources.root) as pack:
+            left = there = size - len(line)
+            while left and (piece := self.rfile.read(min(left, 1 << 20))):
+                left -= len(piece)
+                if room:        # read either way: who is still sending would not see the answer
+                    pack.write(piece)
+            if left:
+                self.close_connection = True
+                fail(400, "length", "Request body incomplete.")
+            if not room:
+                fail(413, "no-room", f"The coordinator's disk has no room for {size / 1e6:.0f} MB of source. Leave out what the job doesn't read (--only), or "
+                                     "have a job make or fetch the large files, keep them with --out, and read them with --after.")
+            pack.seek(0)
+            return 200, store.submit(json.loads(line), pack if there else b""), {}
 
     def keep(self, machine, query, size, token):
         """An output of a machine that is about to go, onto this disk."""

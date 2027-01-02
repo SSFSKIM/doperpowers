@@ -100,7 +100,8 @@ def install(path, listen, cache=None):
         # Hundreds of threads that wait, each with some of the memory it once used: malloc's many heaps came to 1.3 GB in two hours, most of
         # it swapped out, and answers that needed it back took longer than those who asked would wait.
         heaps = "Environment=MALLOC_ARENA_MAX=2\n"
-        units = {"devcloud-coord.service": ("devcloud pool coordinator", args, heaps)}
+        units = {# A git that took too much memory ends alone.
+            "devcloud-coord.service": ("devcloud pool coordinator", args, heaps + "OOMPolicy=continue\n")}
         if config.exists():
             units["devcloud-cache.service"] = ("devcloud pool: what its machines compiled", [sys.executable, "-m", "pool.coord.cache", "--dir", str(path)],
                                                heaps + "Nice=5\nMemoryMax=700M\n")
