@@ -46,6 +46,8 @@ def serve(path, address):
             shutil.rmtree(left, ignore_errors=True)
         for left in path.glob("kept/*/*.part"):      # and outputs that were on their way to it
             left.unlink()
+        for left in path.glob("repos/*.git/objects/pack/*tmp*"):     # packs that a git of it was writing
+            left.unlink()
         with closing(Store(path)) as store:
             host = f"[{address[0]}]" if ":" in address[0] else address[0]
             store.url = f"http://{host}:{address[1]}"

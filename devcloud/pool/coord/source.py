@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ def watched(repo, *args, data, stop, out=subprocess.DEVNULL, settings=()):
             given.write(data)
             given.seek(0)
             data = given
-        made = subprocess.Popen(**command(*args, settings=settings), cwd=repo, stdin=data, stdout=out, stderr=said)
+        made = subprocess.Popen(**command(*args, settings=settings), cwd=repo, stdin=data, stdout=out, stderr=said, start_new_session=True)
         try:
             while True:
                 try:
@@ -61,7 +62,7 @@ def watched(repo, *args, data, stop, out=subprocess.DEVNULL, settings=()):
         finally:
             if made.poll() is None:
                 begun = unfinished(made.pid)
-                made.kill()
+                os.killpg(made.pid, signal.SIGKILL)         # `repack` has another git at work
                 made.wait()
                 for path in begun:
                     path.unlink(missing_ok=True)
@@ -77,14 +78,20 @@ def no_room(status):
 
 
 def unfinished(pid):
-    """The packs this git has begun to write (Linux alone tells); `tidy` finds others a day later."""
+    """The packs this git, or one that it started, has begun to write (Linux alone tells); others go when the coordinator starts."""
     found = []
+    try:
+        children = pathlib.Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    except OSError:
+        children = []
+    for child in children:
+        found += unfinished(child)
     for fd in pathlib.Path(f"/proc/{pid}/fd").glob("*"):
         try:
             path = pathlib.Path(os.readlink(fd))
         except OSError:
             continue
-        if path.name.startswith("tmp_pack") and path.parent.name == "pack":
+        if path.name.startswith(("tmp_pack", ".tmp-")) and path.parent.name == "pack":
             found.append(path)
     return found
 
@@ -148,7 +155,7 @@ class Sources:
                 try:
                     if pack:
                         # It adds the objects that the differences are to, which can be many times what came.
-                        watched(repo, "index-pack", "--stdin", "--fix-thin", data=pack, stop=lambda: no_room(413) if self.full() else None)
+                        watched(repo, "index-pack", "--stdin", "--fix-thin", data=pack, stop=lambda: self.full() and no_room(413))
                     if git(repo, "cat-file", "-t", commit).strip() == b"commit":
                         # Check connectivity too: index-pack alone accepts e.g. a commit without its tree.
                         objects = git(repo, "rev-list", "--objects", "--no-object-names",
@@ -200,6 +207,10 @@ class Sources:
         """The record of all jobs is on this disk too."""
         return shutil.disk_usage(self.root).free < FLOOR_GB * 1e9
 
+    def short(self):
+        """For what can wait: packs rolled up are there twice until it is done."""
+        return OSError("the disk is too full to roll up packs") if self.full() else None
+
     def tidy(self, needed, now=None):
         """Once in a while. `needed`: the commits of the jobs that have not ended; those of jobs submitted since then have new refs."""
         disk, now = shutil.disk_usage(self.root), now or time.time()
@@ -210,12 +221,14 @@ class Sources:
                     path.unlink()
             try:
                 if len(list((repo / "objects/pack").glob("*.pack"))) > PACKS:
-                    git(repo, "repack", "-d", "-q", "--geometric=2")        # it lets go of no object, so it needs nobody to wait
+                    watched(repo, "repack", "-d", "-q", "--geometric=2", data=b"", stop=self.short)        # it lets go of no object, so it needs nobody to wait
                 last = repo / "let-go"              # as old as the last time it was done to the end
                 if not last.exists() or now - last.stat().st_mtime > every:
                     self.let_go(repo, needed, now - kept)
                     last.touch()
                     os.utime(last, (now, now))
+            except OSError as error:
+                print(f"{repo.name}: {error}", file=sys.stderr, flush=True)
             except subprocess.CalledProcessError as error:
                 print(f"{repo.name}: {error}: {error.stderr.decode(errors='replace').strip()[-300:]}", file=sys.stderr, flush=True)
 
@@ -254,4 +267,7 @@ class Sources:
     def closure(self, repo, commits, beside):
         """Everything of these commits that is not in those `beside` them, as a pack; its name."""
         asked = "".join([*(f"{sha}\n" for sha in commits), *(f"^{sha}\n" for sha in beside)])
-        return "pack-" + git(repo, "pack-objects", "--revs", "--delta-base-offset", "-q", "objects/pack/pack", data=asked.encode()).decode().split()[-1]
+        with tempfile.TemporaryFile() as name:
+            watched(repo, "pack-objects", "--revs", "--delta-base-offset", "-q", "objects/pack/pack", data=asked.encode(), out=name, stop=self.short)
+            name.seek(0)
+            return "pack-" + name.read().decode().split()[-1]

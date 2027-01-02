@@ -149,6 +149,9 @@ class SourceTest(unittest.TestCase):
         with mock.patch.dict(os.environ, PATH=f"{self.sources.root}:{os.environ['PATH']}"), mock.patch.object(source, "FLOOR_GB", 1e9), \
                 self.assertRaises(wire.WireError) as full:
             self.sources.pack("p", self.base, [])
+        with mock.patch.dict(os.environ, PATH=f"{self.sources.root}:{os.environ['PATH']}"), mock.patch.object(source, "FLOOR_GB", 1e9), \
+                self.assertRaisesRegex(OSError, "too full"):
+            self.sources.closure(self.sources.repo("p"), [self.base], [])
         self.assertEqual((full.exception.status, full.exception.body["code"]), (503, "no-room"))
         for _ in range(source.SENDING):                         # and lets go of its place
             self.assertTrue(self.sources.sending.acquire(blocking=False))
