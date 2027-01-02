@@ -92,6 +92,11 @@ Give the coordinator keys that can do no more than this. On Google Cloud that is
 service account whose role is bound to instances and disks named `dcp-*`; a
 Hetzner key reaches its whole project, so use a project for the pool alone.
 
+The coordinator keeps every project's source states for a week under
+`~/.local/share/devcloud-pool-coord/state/repos`, tens of GB for large
+projects, and its record beside them. On a small disk, make `repos` a symbolic
+link to a directory on a larger one while the coordinator is stopped.
+
 **When the coordinator's machine is lost**, put the newest copy
 (`~/.local/share/devcloud-pool-record/record.sqlite`) at
 `~/.local/share/devcloud-pool-coord/state/record.sqlite` on another one, run

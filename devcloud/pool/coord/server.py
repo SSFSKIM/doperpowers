@@ -10,10 +10,12 @@ import os
 import pathlib
 import re
 import secrets
+import select
 import shutil
 import socket
 import subprocess
 import tarfile
+import tempfile
 import threading
 import time
 import traceback
@@ -25,9 +27,11 @@ from . import hosts
 from .login import Logins
 from .report import report
 from .fleet import ZIPPED
+from .source import no_room
 from .store import encode, fail
 
 ROOM_GB = 5     # stays free on the coordinator's disk, whatever outputs it is given
+SOURCE_ROOM_GB = 2      # and whatever source, but for the small ones
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -39,7 +43,7 @@ class Server(http.server.ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.store, self.clouds, self.logins = store, clouds, Logins(store)
         self.next_tick = time.monotonic() + wire.REPORT_S
-        self.room, self.promised = threading.Lock(), 0       # for outputs on their way here
+        self.room, self.promised, self.coming = threading.Lock(), 0, 0        # for outputs and sources on their way here
 
     def service_actions(self):
         if time.monotonic() >= self.next_tick:
@@ -114,6 +118,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status, payload, headers = response
         except wire.WireError as e:
             status, payload, headers = e.status, e.body, {}
+        except ConnectionError:         # whoever asked is gone
+            self.close_connection = True
+            return
         except (TypeError, KeyError, ValueError, OverflowError, AttributeError) as e:
             status, payload, headers = 400, dict(error=f"Invalid request: {e}.", code="invalid"), {}
         except Exception:
@@ -175,6 +182,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         query = dict(urllib.parse.parse_qsl(target.query))
         if path == "/v1/runner/output" and not get:
             return self.keep(name, query, size, token)
+        if path == "/v1/jobs" and not get:
+            return self.submitted(size)
         data = self.rfile.read(size)
         if len(data) != size:
             self.close_connection = True
@@ -200,9 +209,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if match := re.fullmatch(r"/v1/jobs/([0-9]+)(/log)?", path):
                 job = number(match[1])
                 return self.log(job, query) if match[2] else (200, store.job(job), {})
-        elif path == "/v1/jobs":
-            line, _, pack = data.partition(b"\n")
-            return 200, store.submit(json.loads(line), pack), {}
         elif path == "/v1/runner/log":
             return 200, store.append(name, number(query["job"]), number(query["attempt"]), number(query["at"]), data, token), {}
         else:
@@ -212,7 +218,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/v1/runner/wait":
                 return self.wait(name, body, token)
             if path == "/v1/runner/source":
-                return 200, store.source(name, body["project"], body["commit"], body["have"], token), {}
+                return 200, store.source(name, body["project"], body["commit"], body["have"], token, self.gone), {}
             if path == "/v1/runner/trouble":
                 return 200, store.trouble(name, body["text"], token) or {}, {}
             if path == "/v1/profile":
@@ -240,6 +246,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/v1/first":
                 return 200, store.first(body), {}
         fail(404, "not-known", "No such request.")
+
+    def gone(self):
+        """Whether whoever asked has closed the connection."""
+        try:
+            now = select.poll()         # select() knows no descriptor above 1023
+            now.register(self.connection, select.POLLIN)
+            return bool(now.poll(0)) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
+            return True
+
+    def submitted(self, size):
+        """A line about the job, and its source, which goes by way of the disk: it can be larger than this machine's memory."""
+        server, store = self.server, self.server.store
+        with server.room:
+            free = shutil.disk_usage(store.sources.root).free - server.coming - 2 * size        # here, and in the pack it becomes
+            room = size < 10e6 or free > SOURCE_ROOM_GB * 1e9
+            taken = 2 * size * room
+            server.coming += taken          # counted twice while its bytes arrive, which errs on the safe side
+        try:
+            line = self.rfile.readline(size)
+            with tempfile.TemporaryFile(dir=store.sources.root) as pack:
+                left = there = size - len(line)
+                while left and (piece := self.rfile.read(min(left, 1 << 20))):
+                    left -= len(piece)
+                    if room:        # read either way: who is still sending would not see the answer
+                        pack.write(piece)
+                if left:
+                    self.close_connection = True
+                    fail(400, "length", "Request body incomplete.")
+                pack.seek(0)
+                try:
+                    return 200, store.submit(json.loads(line), pack if there and room else b""), {}
+                except wire.WireError as e:
+                    if room or e.body.get("code") != "need-source":     # the job may be here already, or its source
+                        raise
+                    raise no_room(413) from None
+        finally:
+            with server.room:
+                server.coming -= taken
 
     def keep(self, machine, query, size, token):
         """An output of a machine that is about to go, onto this disk."""

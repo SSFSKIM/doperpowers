@@ -31,7 +31,7 @@ reader doesn't know is ignored; a wire version it doesn't know is refused with t
 
 | Request | Answer |
 |---|---|
-| `POST /v1/jobs` — body: one line of JSON (`Submission`), then the pack's bytes | `{"id": 412}`; `409 {"code": "need-source", "have": [<commit>…]}` when objects are missing: `have` is what the coordinator holds of that project, newest first |
+| `POST /v1/jobs` — body: one line of JSON (`Submission`), then the pack's bytes | `{"id": 412}`; `409 {"code": "need-source", "have": [<commit>…]}` when objects are missing: `have` is what the coordinator holds of that project, newest first; `413 {"code": "no-room"}` when its disk has no room for it (2 GB stay free) |
 | `GET /v1/jobs?state=&project=&limit=`, `GET /v1/jobs/<id>` | `Job` objects |
 | `GET /v1/jobs/<id>/log?from=<byte>&wait=<s>` | the bytes from there, with `X-Next: <byte>`, `X-State: <state>` and, once final, `X-End: <json>`. Held up to `wait` seconds while nothing is new. Before the job runs, `X-Reason` says why it waits |
 | `POST /v1/jobs/<id>/cancel` | the `Job` |
@@ -105,7 +105,7 @@ The runner holds one `wait` open and posts a `report` whenever something of its 
 |---|---|
 | `POST /v1/runner/report` (`Report`) | `{"generation": 7, "acked": [[412, 1]], "gaps": [{"job", "attempt", "at": <byte>}]}`: attempts done with, and logs to be sent again from a byte |
 | `POST /v1/runner/wait` `{"incarnation", "seen": <n>, "wait": 25}` | `{"generation": 7, "n": <n>, "grants": [Grant…], "stop": [[411, 1]…], "keep": [{"job", "attempt", "path"}…], "reserved": ["<workspace>"…], "login_ca": "<public key>" or null}`. The whole list as it stands, sent at once when it is not the one `seen`: nothing depends on a message having arrived |
-| `POST /v1/runner/source` `{"project", "commit", "have": [<commit>…]}` | a pack |
+| `POST /v1/runner/source` `{"project", "commit", "have": [<commit>…]}` | a pack; `503 {"code": "no-room"}` while the coordinator's disk has no room to make it. A runner that closes the connection ends the work on it |
 | `POST /v1/runner/log?job=&attempt=&at=<byte>` + bytes | `{"at": <next byte>}`; bytes the coordinator has already are dropped, a gap is refused with where it stands |
 
 A log gap is `409 {"code": "gap", "at": <byte>}`. An end is in `acked` only once the coordinator has committed it **and** has the log up to

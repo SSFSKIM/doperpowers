@@ -565,13 +565,13 @@ class Store(fleet.Fleet):
             needed = {r["submission"]["commit"] for r in self._run(_CURRENT + "WHERE " + _LIVE) if r["submission"].get("commit")}
         self.sources.tidy(needed)
 
-    def source(self, machine, project, commit, have, token=None):
+    def source(self, machine, project, commit, have, token=None, gone=lambda: False):
         with self._tx(False):
             self._runner(machine, token)
             if not any(r["submission"]["project"] == project and r["submission"]["commit"] == commit
                        for r in self._run(_CURRENT + "WHERE " + _ACTIVE + " AND a.machine=?", machine)):
                 fail(403, "forbidden", "No grant for this source state.")
-        return self.sources.pack(project, commit, have)
+        return self.sources.pack(project, commit, have, gone)
 
     def _finish(self, job, state, why="", ended=None):
         self._run("UPDATE jobs SET state=?,ended=?,why=?,reason=NULL,estimate=NULL WHERE id=?",
