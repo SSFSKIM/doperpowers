@@ -5,6 +5,7 @@ Every submission brings a pack of its own, completed with the objects it is a di
 so that nothing can come to lean on what is about to go."""
 
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 # the threshold it passes on as they are, in pieces.
 SMALL = ("pack.threads=1", "pack.windowMemory=100m", "core.packedGitLimit=128m", "core.bigFileThreshold=8m")
 SENDING = 3                                 # packs for machines made at once
+FLOOR_GB = 1                                # free on the disk: below it git writes no further pack, in or out
 
 
 def command(*args, settings=()):
@@ -35,9 +37,56 @@ def command(*args, settings=()):
 
 
 def git(repo, *args, data=b""):
-    """What it printed. `data`: bytes, or a file that is read from where it stands."""
-    given = dict(stdin=data) if hasattr(data, "fileno") else dict(input=data)
-    return subprocess.run(**command(*args), **given, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+    """What it printed."""
+    return subprocess.run(**command(*args), input=data, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+
+
+def watched(repo, *args, data, stop, out=subprocess.DEVNULL, settings=()):
+    """`git` for what can write much or take long; `data`: bytes, or a file that is read from where it stands. It is ended as
+    soon as `stop` gives an exception, which is raised."""
+    with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as given:
+        if isinstance(data, bytes):
+            given.write(data)
+            given.seek(0)
+            data = given
+        made = subprocess.Popen(**command(*args, settings=settings), cwd=repo, stdin=data, stdout=out, stderr=said)
+        try:
+            while True:
+                try:
+                    code = made.wait(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if why := stop():
+                        raise why from None
+        finally:
+            if made.poll() is None:
+                begun = unfinished(made.pid)
+                made.kill()
+                made.wait()
+                for path in begun:
+                    path.unlink(missing_ok=True)
+        if code:
+            said.seek(0)
+            raise subprocess.CalledProcessError(code, args, stderr=said.read())
+
+
+def no_room(status):
+    return wire.WireError(status, dict(code="no-room", error=(
+        "The coordinator's disk has no room for this source. Leave out what the job doesn't read (--only), or have a job make or fetch the large "
+        "files, keep them with --out, and read them with --after.")))
+
+
+def unfinished(pid):
+    """The packs this git has begun to write (Linux alone tells); `tidy` finds others a day later."""
+    found = []
+    for fd in pathlib.Path(f"/proc/{pid}/fd").glob("*"):
+        try:
+            path = pathlib.Path(os.readlink(fd))
+        except OSError:
+            continue
+        if path.name.startswith("tmp_pack") and path.parent.name == "pack":
+            found.append(path)
+    return found
 
 
 class Sources:
@@ -98,7 +147,8 @@ class Sources:
             if (repo / "HEAD").exists():        # without a pack too: it can be a commit behind another source state
                 try:
                     if pack:
-                        git(repo, "index-pack", "--stdin", "--fix-thin", data=pack)
+                        # It adds the objects that the differences are to, which can be many times what came.
+                        watched(repo, "index-pack", "--stdin", "--fix-thin", data=pack, stop=lambda: no_room(413) if self.full() else None)
                     if git(repo, "cat-file", "-t", commit).strip() == b"commit":
                         # Check connectivity too: index-pack alone accepts e.g. a commit without its tree.
                         objects = git(repo, "rev-list", "--objects", "--no-object-names",
@@ -132,32 +182,23 @@ class Sources:
                     raise
 
     def _send(self, repo, asked, out, gone):
-        while not self.sending.acquire(timeout=1):
+        def stop():
             if gone():
-                raise ConnectionAbortedError("nobody waits for this pack")
+                return ConnectionAbortedError("nobody waits for this pack")
+            if self.full():
+                return no_room(503)
+        while not self.sending.acquire(timeout=1):
+            if why := stop():
+                raise why
         try:
-            with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as given:
-                given.write(asked)
-                given.seek(0)
-                # What came as a difference goes on as one; to look for more takes longer than it saves.
-                made = subprocess.Popen(**command("pack-objects", "-q", "--stdout", "--revs", settings=["pack.window=0"]), cwd=repo, stdin=given, stdout=out, stderr=said)
-                try:
-                    while True:
-                        try:
-                            code = made.wait(timeout=1)
-                            break
-                        except subprocess.TimeoutExpired:
-                            if gone():
-                                raise ConnectionAbortedError("nobody waits for this pack") from None
-                finally:
-                    if made.poll() is None:
-                        made.kill()
-                        made.wait()
-                if code:
-                    said.seek(0)
-                    raise subprocess.CalledProcessError(code, "git pack-objects", stderr=said.read())
+            # What came as a difference goes on as one; to look for more takes longer than it saves.
+            watched(repo, "pack-objects", "-q", "--stdout", "--revs", settings=["pack.window=0"], data=asked, out=out, stop=stop)
         finally:
             self.sending.release()
+
+    def full(self):
+        """The record of all jobs is on this disk too."""
+        return shutil.disk_usage(self.root).free < FLOOR_GB * 1e9
 
     def tidy(self, needed, now=None):
         """Once in a while. `needed`: the commits of the jobs that have not ended; those of jobs submitted since then have new refs."""

@@ -27,6 +27,7 @@ from . import hosts
 from .login import Logins
 from .report import report
 from .fleet import ZIPPED
+from .source import no_room
 from .store import encode, fail
 
 ROOM_GB = 5     # stays free on the coordinator's disk, whatever outputs it is given
@@ -42,7 +43,7 @@ class Server(http.server.ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.store, self.clouds, self.logins = store, clouds, Logins(store)
         self.next_tick = time.monotonic() + wire.REPORT_S
-        self.room, self.promised = threading.Lock(), 0       # for outputs on their way here
+        self.room, self.promised, self.coming = threading.Lock(), 0, 0        # for outputs and sources on their way here
 
     def service_actions(self):
         if time.monotonic() >= self.next_tick:
@@ -249,29 +250,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def gone(self):
         """Whether whoever asked has closed the connection."""
         try:
-            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
-        except (OSError, ValueError):
+            now = select.poll()         # select() knows no descriptor above 1023
+            now.register(self.connection, select.POLLIN)
+            return bool(now.poll(0)) and not self.connection.recv(1, socket.MSG_PEEK)
+        except OSError:
             return True
 
     def submitted(self, size):
         """A line about the job, and its source, which goes by way of the disk: it can be larger than this machine's memory."""
-        store = self.server.store
-        room = size < 10e6 or shutil.disk_usage(store.sources.root).free - 2 * size > SOURCE_ROOM_GB * 1e9
-        line = self.rfile.readline(size)
-        with tempfile.TemporaryFile(dir=store.sources.root) as pack:
-            left = there = size - len(line)
-            while left and (piece := self.rfile.read(min(left, 1 << 20))):
-                left -= len(piece)
-                if room:        # read either way: who is still sending would not see the answer
-                    pack.write(piece)
-            if left:
-                self.close_connection = True
-                fail(400, "length", "Request body incomplete.")
-            if not room:
-                fail(413, "no-room", f"The coordinator's disk has no room for {size / 1e6:.0f} MB of source. Leave out what the job doesn't read (--only), or "
-                                     "have a job make or fetch the large files, keep them with --out, and read them with --after.")
-            pack.seek(0)
-            return 200, store.submit(json.loads(line), pack if there else b""), {}
+        server, store = self.server, self.server.store
+        with server.room:
+            free = shutil.disk_usage(store.sources.root).free - server.coming - 2 * size        # here, and in the pack it becomes
+            room = size < 10e6 or free > SOURCE_ROOM_GB * 1e9
+            taken = 2 * size * room
+            server.coming += taken          # counted twice while its bytes arrive, which errs on the safe side
+        try:
+            line = self.rfile.readline(size)
+            with tempfile.TemporaryFile(dir=store.sources.root) as pack:
+                left = there = size - len(line)
+                while left and (piece := self.rfile.read(min(left, 1 << 20))):
+                    left -= len(piece)
+                    if room:        # read either way: who is still sending would not see the answer
+                        pack.write(piece)
+                if left:
+                    self.close_connection = True
+                    fail(400, "length", "Request body incomplete.")
+                pack.seek(0)
+                try:
+                    return 200, store.submit(json.loads(line), pack if there and room else b""), {}
+                except wire.WireError as e:
+                    if room or e.body.get("code") != "need-source":     # the job may be here already, or its source
+                        raise
+                    raise no_room(413) from None
+        finally:
+            with server.room:
+                server.coming -= taken
 
     def keep(self, machine, query, size, token):
         """An output of a machine that is about to go, onto this disk."""

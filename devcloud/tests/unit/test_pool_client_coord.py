@@ -90,8 +90,14 @@ class CoordinatorTest(ClientBase):
         with mock.patch("pool.coord.server.SOURCE_ROOM_GB", 1e9):
             code, _, err = self.client("run", "--detach", "--", "make")
         self.assertEqual(code, 240)
-        self.assertRegex(err, r"no room for 12 MB of source.*--after")
-        number = int(self.client("run", "--detach", "--", "make")[1])
+        self.assertRegex(err, r"no room for this source.*--after")
+        number = int(self.client("run", "--detach", "--key", "b" * 32, "--", "make")[1])
+        link = Link(self.url, json.loads(self.settings.read_text())["token"])
+        self.addCleanup(link.close)
+        was = self.store._row(number)["submission"]
+        again = json.dumps({**was, "needs": was["asked"]}).encode() + b"\n" + bytes(12_000_000)
+        with mock.patch("pool.coord.server.SOURCE_ROOM_GB", 1e9):       # one that is here already is told so, room or not
+            self.assertEqual(json.loads(link.ask("POST", "/v1/jobs", again)[1])["id"], number)
         commit = self.store.job(number)["commit"]
         kept = next(path.parent for path in (self.tmp / "state").rglob("HEAD"))
         self.assertEqual(git(kept, "show", f"{commit}:film.bin"), big)
